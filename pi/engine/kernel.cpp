@@ -36,6 +36,7 @@ static boolean SdWriteWhole (const char *pPath, const char *pData, unsigned n)
 #include "usb_box.h"	// which USB MIDI device is the host link
 #include "hello_gate.h"	// an A4's hello before it is the host link
 #include "link1.h"	// the second box's USB MIDI: the engine's slot 1
+#include "teensy_target.h"	// CTeensyTarget::TakeReboot (usbreboot=1 through the relay)
 #include "usb_mode.h"	// the USB-C mode: CLASS COMPLIANT or OVERBRIDGE (usb=mirror)
 #include "ob_follow.h"	// CObFollow::HaltResets (/status "usbhalt")
 static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build without usb=mirror (CSidecarGadget::MirrorBuilt)
@@ -1248,6 +1249,7 @@ void CKernel::Run (void)
 		if (m_pSidecar != 0) m_pSidecar->SetLinkTcp (m_pTransport == &m_Tcp);	// usbmidi=os:emu follows the host
 		if (s_bRebootRequested) StopAndReboot ("the flasher's magic");
 		if (m_pSidecar != 0 && m_pSidecar->TakeReboot ()) StopAndReboot ("asked on the USB-C MIDI port (usbreboot=1)");
+		if (CTeensyTarget::TakeReboot ()) StopAndReboot ("asked on the Teensy relay's MIDI port (usbreboot=1)");
 		if (g_Guard.FatalWhy () != 0) StopAndReboot (g_Guard.FatalWhy ());
 		if (m_pWifi->TakeReboot ()) StopAndReboot ("the Wi-Fi settings (a join, or a failed one's revert)");
 		if (bridge::take_restart ()) StopAndReboot ("another device's state folder");
