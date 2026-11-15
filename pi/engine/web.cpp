@@ -22,6 +22,7 @@
 #include "blackbox_pi.h"
 #include "midibridge_pi.h"
 #include "wifi_conf.h"
+#include "teensy_flash.h"	// the Pi writes the Teensy relay's program: /teensy/put, /teensy/flash, /teensy/state
 #include "hosted/web_page.h"	// build.sh: www/index.html as WebPage[] (a raw string)
 #include "hosted/web_page_gz.h"	// build.sh: the same, gzip -9n, as WebPageGz[] (what "/" sends)
 
@@ -370,7 +371,8 @@ static boolean Open (const char *pPath)
 // in one place, so the Content-Type and the body can never disagree.
 static boolean WantsText (const char *pPath)
 {
-	return strncmp (pPath, "/fs/", 4) == 0 || strcmp (pPath, "/cmd") == 0;
+	return strncmp (pPath, "/fs/", 4) == 0 || strcmp (pPath, "/cmd") == 0
+	       || strcmp (pPath, "/teensy/put") == 0 || strcmp (pPath, "/teensy/flash") == 0;
 }
 
 // The session token a request carries: the X-Sidecar-Auth header (what the page sends: a header cannot be set by
@@ -749,6 +751,48 @@ THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, cons
 				if (!FormValue (pFormData, "on", On, sizeof On) || (On[0] != '0' && On[0] != '1') || On[1]) return HTTPBadRequest;
 				WifiReply (w->Power (On[0] == '1'), 409, pBuffer, pLength, ppContentType);
 			}
+		}
+		else return HTTPNotFound;
+	}
+	else if (strncmp (pPath, "/teensy/", 8) == 0)		// the Teensy relay's program (teensy_flash.h, docs/teensy-flash.md)
+	{
+		// paired (the gate above), and the writes from this page or a tool (the lenient same-origin check, as /cmd):
+		// the PC's tools/teensy_flash.py sends a build without a browser
+		const char *op = pPath + 8;
+		char Num[24];
+		if (strcmp (op, "state") == 0)
+		{
+			int n = teensy_flash::StateJson ((char *) pBuffer, *pLength);
+			if (n <= 0) return HTTPInternalServerError;
+			*pLength = n;
+			*ppContentType = "application/json";
+		}
+		else if (!FromPage (m_pNet, GetRequestHost (), GetRequestOrigin (), GetRequestReferer (), FALSE))
+		{
+			fsweb::Result rf = {403, "refused: not from this page (the same-origin check)"};
+			Reply (rf, pBuffer, pLength, ppContentType);
+		}
+		else if (strcmp (op, "put") == 0)		// off=, total=, crc= ; the chunk as the multipart's one part (as /update/put)
+		{
+			const char *pHead;
+			const u8 *pData = 0;
+			unsigned nData = 0;
+			if (!GetMultipartFormPart (&pHead, &pData, &nData)) { pData = (const u8 *) ""; nData = 0; }
+			u64 nOff = FormValue (pParams, "off", Num, sizeof Num) ? ParseU64 (Num) : 0;
+			u64 nTotal = FormValue (pParams, "total", Num, sizeof Num) ? ParseU64 (Num) : 0;
+			u32 nCrc = FormValue (pParams, "crc", Num, sizeof Num) ? (u32) ParseU64 (Num) : 0;
+			fsweb::Result r = {400, "bad request"};
+			teensy_flash::Put (nOff, nTotal, nCrc, pData, nData, &r);
+			Reply (r, pBuffer, pLength, ppContentType);
+		}
+		else if (strcmp (op, "flash") == 0)		// expect= (body or query): the build the relay must name afterwards
+		{
+			char Expect[24];
+			if (!FormValue (pFormData, "expect", Expect, sizeof Expect) && !FormValue (pParams, "expect", Expect, sizeof Expect))
+				Expect[0] = 0;
+			fsweb::Result r = {400, "bad request"};
+			teensy_flash::Start (Expect, &r);
+			Reply (r, pBuffer, pLength, ppContentType);
 		}
 		else return HTTPNotFound;
 	}
