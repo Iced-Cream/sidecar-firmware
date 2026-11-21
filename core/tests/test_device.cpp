@@ -138,10 +138,10 @@ int main() {
     File f;
     CHECK(fs.mkdir("/.rytm/store") && f.open("/.rytm/store/P.txt", kWrite) && f.write("x", 1) == 1);
     f.close();
-    CHECK(f.open("/.rytm/wifi.txt", kWrite));
+    CHECK(f.open("/.sidecar/wifi.txt", kWrite));
     f.close();
     CHECK(exists_on_card(tmpl, "/.boxtest/store/P.txt") && !exists_on_card(tmpl, "/.rytm/store/P.txt"));
-    CHECK(exists_on_card(tmpl, "/.rytm/wifi.txt") && !exists_on_card(tmpl, "/.boxtest/wifi.txt"));
+    CHECK(exists_on_card(tmpl, "/.sidecar/wifi.txt") && !exists_on_card(tmpl, "/.boxtest/wifi.txt"));
     CHECK(f.open("/.rytm/store/P.txt", kRead));   // the engine's own path reads it back
     f.close();
     {   // the Rytm's slot, named: its own folder, at the same time

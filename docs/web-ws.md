@@ -232,7 +232,7 @@ The server's first message:
 
 ## Serving the new app from the Pi
 
-From the card: `GET /next/<file>` reads `SD:/.rytm/www-next/<file>` (`pi/engine/webnext_path.h`; `/next` and `/next/`
+From the card: `GET /next/<file>` reads `SD:/.sidecar/www-next/<file>` (`pi/engine/webnext_path.h`; `/next` and `/next/`
 are `index.html`). No kernel growth, and an app update needs no kernel.
 
 - The `.gz` sibling is sent when there is one (`Content-Encoding: gzip`), else the file itself.
@@ -250,7 +250,7 @@ Over the network (the USB-C cable, Ethernet or Wi-Fi; the same port and pairing 
 cd web-next && npm run build && cd .. && SIDECAR_HOST=<the Sidecar> uv run --with pyserial python pi/circle/sdboot.py web
 ```
 
-Every file of `web-next/dist` goes to `.rytm/www-next/<path>` (`PUT www-next/<path>`, sdfiles.h: the folders made,
+Every file of `web-next/dist` goes to `.sidecar/www-next/<path>` (`PUT www-next/<path>`, sdfiles.h: the folders made,
 each file read back and checked, the old one replaced), with a `.gz` beside each text file, the page itself last.
 About 155 files, 9.5 s over the USB-C cable. Old hashed assets stay on the card (small; a card copy below clears them).
 
@@ -260,5 +260,5 @@ Putting it on the card (the card in a reader, or the Pi's own card while it is o
 cd web-next && npm run build && npm run card -- /Volumes/<the card>
 ```
 
-`scripts/card.mjs` replaces `.rytm/www-next/` as a whole, gzips the text files (about 164 KB in all, the largest file
+`scripts/card.mjs` replaces `.sidecar/www-next/` as a whole, gzips the text files (about 164 KB in all, the largest file
 51 KB) and stops on a name the Pi would refuse. The fonts' and Vue's licences ship in `licenses/` (THIRD_PARTY_LICENSES).

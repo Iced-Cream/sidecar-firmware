@@ -4,7 +4,7 @@
 #include "kernel.h"
 #include "idlewait.h"
 #include "mbtrace.h"
-#include "blackbox_pi.h"	// the black box (2026-10-30): the whole log appended to /.rytm/blackbox.log
+#include "blackbox_pi.h"	// the black box (2026-10-30): the whole log appended to /.sidecar/blackbox.log
 #include "crumb.h"		// the crash breadcrumb (2026-10-29): kept over a watchdog reset, reported here at the next boot
 
 static volatile unsigned s_nTempC;	// the SoC temperature as the stats line last read it (once a second); /status and the UI show this
@@ -171,7 +171,7 @@ static void CrumbPanic (void)
 }
 static u32 s_nPmRsts;			// PM_RSTS as this boot found it (crumb.h's report)
 
-// The previous boot's breadcrumb on the card, /.rytm/prevboot.txt: the report's lines, then its whole log tail. Once,
+// The previous boot's breadcrumb on the card, /.sidecar/prevboot.txt: the report's lines, then its whole log tail. Once,
 // 60 s into the boot (a card that hangs a write would not hang every boot at once: no reboot loop), in its own section
 // (41): skipped when the previous boot's core 0 died there. A planned reboot's (an update, the page's reboot) keeps the
 // file there: the last crash's.
@@ -181,12 +181,12 @@ static void CrumbToCard (CLogger *pLogger)
 	if (!crumb::had_prev ()) return;
 	if (crumb::PrevPlanned ())
 	{
-		pLogger->Write (From, LogNotice, "crumb: the previous boot ended with a planned reboot: /.rytm/prevboot.txt kept (the last crash's)");
+		pLogger->Write (From, LogNotice, "crumb: the previous boot ended with a planned reboot: /.sidecar/prevboot.txt kept (the last crash's)");
 		return;
 	}
 	if (crumb::PrevDiedIn (41))
 	{
-		pLogger->Write (From, LogWarning, "crumb: the previous boot hung writing /.rytm/prevboot.txt: not written again");
+		pLogger->Write (From, LogWarning, "crumb: the previous boot hung writing /.sidecar/prevboot.txt: not written again");
 		return;
 	}
 	crumb::Section Cs (41);
@@ -198,8 +198,8 @@ static void CrumbToCard (CLogger *pLogger)
 	}, s_nPmRsts, 0);
 	n += (unsigned) core_snprintf (s_Text + n, 128, "---- the previous boot's log, its last %u KB ----\n", crumb::kLog / 1024);
 	n += crumb::PrevLog (s_Text + n, sizeof s_Text - n);
-	boolean bOK = SdWriteWhole ("/.rytm/prevboot.txt", s_Text, n);
-	pLogger->Write (From, bOK ? LogNotice : LogWarning, "crumb: the previous boot's report and log (%u bytes) %s /.rytm/prevboot.txt",
+	boolean bOK = SdWriteWhole ("/.sidecar/prevboot.txt", s_Text, n);
+	pLogger->Write (From, bOK ? LogNotice : LogWarning, "crumb: the previous boot's report and log (%u bytes) %s /.sidecar/prevboot.txt",
 			n, bOK ? "in" : "NOT written to");
 }
 
@@ -331,7 +331,7 @@ boolean CKernel::Initialize (void)
 #endif
 	// the network: one stack on one device (Circle), Ethernet (static: the direct cable has no DHCP server) or, with
 	// wifi=1 and a stored network, Wi-Fi (DHCP unless wifi.txt has ip=); mDNS: sidecar.local on either (web.h)
-	m_pWifi = new CWifi;				// reads /.rytm/wifi.txt (the card is mounted by bridge::begin)
+	m_pWifi = new CWifi;				// reads /.sidecar/wifi.txt (the card is mounted by bridge::begin)
 	CWifi::TMode WifiMode = m_pWifi->BootMode (&m_Options);
 	if (WifiMode != CWifi::ModeOff && !m_pWifi->StartChip ()) WifiMode = CWifi::ModeOff;
 	if (WifiMode == CWifi::ModeNet)
@@ -677,7 +677,7 @@ boolean CKernel::Core0Command (const char *pCmd, void *pParam)
 				return TRUE;
 			}
 			pThis->SetClock (n);
-			pThis->m_bSaveClock = TRUE;	// into /.rytm/cpu.txt (audit 2026-10-26: it was never saved)
+			pThis->m_bSaveClock = TRUE;	// into /.sidecar/cpu.txt (audit 2026-10-26: it was never saved)
 		}
 		pThis->m_Logger.Write (From, LogNotice, "cpu: setting %u MHz, ARM clock %u MHz", pThis->m_nClockSetting,
 				       pThis->m_nClockMHz);
@@ -686,14 +686,14 @@ boolean CKernel::Core0Command (const char *pCmd, void *pParam)
 	return pThis->m_pSidecar != 0 && pThis->m_pSidecar->Command (pCmd);
 }
 
-// cpumhz= into /.rytm/cpu.txt (the default, 1500, leaves it empty)
+// cpumhz= into /.sidecar/cpu.txt (the default, 1500, leaves it empty)
 void CKernel::SaveClock (void)
 {
 	m_bSaveClock = FALSE;
 	CString s;
 	if (m_nClockSetting != 1500) s.Format ("cpumhz=%u\n", m_nClockSetting);
-	boolean bOK = SdWriteWhole ("/.rytm/cpu.txt", (const char *) s, s.GetLength ());
-	m_Logger.Write (From, bOK ? LogNotice : LogWarning, "/.rytm/cpu.txt %s", bOK ? "written" : "NOT written");
+	boolean bOK = SdWriteWhole ("/.sidecar/cpu.txt", (const char *) s, s.GetLength ());
+	m_Logger.Write (From, bOK ? LogNotice : LogWarning, "/.sidecar/cpu.txt %s", bOK ? "written" : "NOT written");
 }
 
 void CKernel::MIDIPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
@@ -959,7 +959,7 @@ void CKernel::ReadPower (boolean bLog)
 	}
 }
 
-// The CPU clock option (cpuclock.h: 1500 / 1200 / 1000 MHz). cpumhz= in /.rytm/cpu.txt (an older card's /.rytm/display.txt
+// The CPU clock option (cpuclock.h: 1500 / 1200 / 1000 MHz). cpumhz= in /.sidecar/cpu.txt (an older card's /.sidecar/display.txt
 // before there is one), cmdline.txt's wins; read before the boot bench. 1500 is the board's full clock (the Pi 4's 1500; a Pi 5 keeps its own maximum).
 // The Sidecar device's remembered pair (core/device/usbpair.h, port step S8c): /.sidecar/usbpair.txt through the format
 // registry (core/fmt "usbpair"; a newer or damaged file is refused and left alone). usbpair=0 in cmdline.txt ignores it
@@ -1001,7 +1001,7 @@ void CKernel::LoadClock (boolean bCard)
 		FIL f;
 		UINT n = 0;
 		Text[0] = 0;
-		if (f_open (&f, "SD:/.rytm/cpu.txt", FA_READ) == FR_OK || f_open (&f, "SD:/.rytm/display.txt", FA_READ) == FR_OK)
+		if (f_open (&f, "SD:/.sidecar/cpu.txt", FA_READ) == FR_OK || f_open (&f, "SD:/.sidecar/display.txt", FA_READ) == FR_OK)
 		{
 			f_read (&f, Text, sizeof Text - 1, &n);
 			f_close (&f);
@@ -1255,7 +1255,7 @@ void CKernel::Run (void)
 #if RASPPI >= 5 && !defined (SIDECAR_NO_GADGET)
 		if (m_nTestSecs == 0 || m_bTestCard)
 #endif
-		blackbox_pi::Poll ();						// the log to /.rytm/blackbox.log (its own crumb section, 42)
+		blackbox_pi::Poll ();						// the log to /.sidecar/blackbox.log (its own crumb section, 42)
 		if (m_bSaveClock) SaveClock ();
 		paircode_pi::Poll ();			// the Rytm's SIDECAR MENU > WEB UI asks: a new code, forget, web on / off
 		char Link[40];

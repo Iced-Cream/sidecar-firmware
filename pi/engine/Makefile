@@ -17,7 +17,7 @@ OBJS += midibridge_pi.o        # the Rytm MIDI bridge (midibridge_pi.h; the port
 OBJS += usbnet_pi.o            # the USB-C network (usbnet_pi.h; the portable parts are ncm_ntb.h, dhcpd_lite.h, usbnet_cfg.h)
 # the volumes besides the card and the storage bench (docs/STORAGE.md): Circle's side; the logic is hosted (PORT_SRC)
 OBJS += stor_pi.o
-OBJS += blackbox_pi.o          # the black box: the log to /.rytm/blackbox.log (blackbox.h)
+OBJS += blackbox_pi.o          # the black box: the log to /.sidecar/blackbox.log (blackbox.h)
 # FatFs's disk layer in place of Circle's addon/fatfs/diskio.cpp (linked before libfatfs.a, so the archive's diskio.o
 # is never pulled in): the USB drives' transfers kept to the 64 KB TRB rule below FatFs (stor_diskio.cpp)
 OBJS += stor_diskio.o
@@ -46,7 +46,7 @@ endif
 # clock, the processor slots, the device hello, the card's atomic writes and the RAM store, the card queue, 51 STORE
 # and the Pi-side locks, the card browse, the USB-A MIDI devices; sha256 for the pairing code and the file service.
 CORE_SRC := $(addprefix $(CORE)/,generic/generic.cpp screen/screen.cpp pistatus/pistatus.cpp clock/clock.cpp proc/proc.cpp hooks.cpp ui/canvas.cpp \
-            msamp/cardq.cpp lib/sha256.cpp device/device.cpp device/digitakt.cpp device/a4.cpp browse/browse.cpp devmidi/devmidi.cpp)
+            msamp/cardq.cpp lib/sha256.cpp device/device.cpp device/sidecar_dir.cpp device/digitakt.cpp device/a4.cpp browse/browse.cpp devmidi/devmidi.cpp)
 CORE_SRC += $(wildcard $(CORE)/fmt/*.cpp) $(wildcard $(CORE)/store/*.cpp) $(wildcard $(CORE)/kv/*.cpp) $(wildcard $(CORE)/locks/*.cpp) $(CORE)/route/route.cpp $(CORE)/dsp/dsp.cpp $(CORE)/bulk/bulk.cpp $(wildcard $(CORE)/bundle/*.cpp) $(CORE)/code/loader.cpp $(CORE)/code/code.cpp $(CORE)/noteroute/noteroute.cpp
 CORE_SRC += $(wildcard $(CORE)/pidisplay/*.cpp)   # the Pi-attached display (S8k): stack, soft keys, touch calibration
 CORE_SRC += $(addprefix $(CORE)/,usbaout/usbaout.cpp msamp/sfz.cpp msamp/elmulti.cpp wavetable/tables.cpp samples/samples.cpp)   # USB-A out rules (S8b), the voice-graphs line (S8f)

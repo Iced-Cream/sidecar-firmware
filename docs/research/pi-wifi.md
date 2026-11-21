@@ -50,7 +50,7 @@ which is shared and must be rebuilt.
 - **Scan:** `Control ("escan N")`, then `ReceiveScanResult`. The PoC parses the escan BSS records as `driver_circle`
   does (SSID, RSSI, channel), keeps the strongest per SSID (24 at most), logs only SSIDs, and puts them in
   `/status`. While wpa_supplicant runs it owns the scan queue, so a joined Pi does not scan in the PoC.
-- **WPA2-PSK:** wpa_supplicant with a generated `SD:/.rytm/wpa.conf`: the SSID in hex, `psk=` as the 64-hex PMK
+- **WPA2-PSK:** wpa_supplicant with a generated `SD:/.sidecar/wpa.conf`: the SSID in hex, `psk=` as the 64-hex PMK
   (PBKDF2-SHA1 from hostap's `sha1-pbkdf2.c`), `key_mgmt=WPA-PSK`, `scan_ssid=1`, `country=`. The passphrase itself is
   never written by `wifi=join`. It is never logged: web `/cmd` logs `wifi=join:...`, and an over-long serial line
   is redacted too. WPA3/SAE: not in Circle's build (no SAE objects in `Makefile.circle`) (inferred).
@@ -119,7 +119,7 @@ robustness on reconnects (Circle's port, little used); no WPA3.
 
 - cmdline.txt `wifi=0` (default) | `scan` | `1`. With no `wifi=` in cmdline.txt, wifi.txt's `on=1` means `1`.
   `wifi=1` without a stored network acts as `scan`.
-- `/.rytm/wifi.txt`: `on= ssid= psk= country= [band=2g|5g|any] [ip= netmask= gw= dns=]`. `band=` (default 2g; console `wifi=band:`) sets the network block's `freq_list`: measured 2026-10-17, on a 5 GHz DFS channel (5530 MHz) the handshake completed but DHCP never answered.
+- `/.sidecar/wifi.txt`: `on= ssid= psk= country= [band=2g|5g|any] [ip= netmask= gw= dns=]`. `band=` (default 2g; console `wifi=band:`) sets the network block's `freq_list`: measured 2026-10-17, on a 5 GHz DFS channel (5530 MHz) the handshake completed but DHCP never answered.
 - Console (serial `:` and web `/cmd`, use POST): `wifi`, `wifi=scan`, `wifi=on`, `wifi=off`,
   `wifi=join:SSID:PASS`. The SSID ends at the first `:`. on, off and join apply at the next boot; `wifi=on` in the off
   mode also starts the chip for scans now.

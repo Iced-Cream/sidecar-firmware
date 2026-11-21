@@ -8,6 +8,7 @@
 #include "core_port.h"
 #include "device/audio.h"
 #include "device/device.h"
+#include "device/sidecar_dir.h"
 #include "devmidi/devmidi.h"
 #include "dsp/dsp.h"
 #include "fmt/fmt.h"
@@ -86,6 +87,7 @@ bool begin() {
   bool card = fs.begin();
   browse::begin(card);
   if (!card) return false;
+  sidecar_dir::migrate();   // first: the Pi's own files out of /.rytm into /.sidecar, once (core/device/sidecar_dir.h)
   device::boot();      // first: every read below is of this box's state folder (core/device/device.h)
   fmt::sweep_boot();   // every atomic write's .prev / .tmp left by a power cut
   return true;
