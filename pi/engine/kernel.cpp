@@ -247,6 +247,9 @@ boolean CKernel::Initialize (void)
 	// locklead=N: frames a stamped route gain lands after the earliest tick of its block (core/route/route.h; 0..4800)
 	core::route::set_lead ((int) m_Options.GetAppOptionDecimal ("locklead", core::route::kLead));
 	BootStep (3);
+	// a slot whose box left stays that box's this long after its edits are saved (core/device/device.h g_hold_ms): a box
+	// knocked off the hub a moment (a plug on the other port, AO2) comes back to its slot and route
+	core::device::g_hold_ms = (u32) m_Options.GetAppOptionDecimal ("slothold", 5000);
 	m_Usb.SetSend (m_Options.GetAppOptionDecimal ("tohost", 1) != 0);	// tohost=0: the replies dropped, as before
 	LoadClock (bCard);				// the CPU clock option (cpumhz=)
 	// fifo=: the target for every link; without it each link's own (UseLink: FifoUsb, FifoTcp)
@@ -447,8 +450,8 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 	// the box USB-C shows and the one the Teensy relay shows ("none": none chosen yet / not there), and whether a relay is up
 	s.Format (",\"mirror\":{\"prefer\":\"%s\",\"first\":\"%s\",\"usbc\":\"%s\",\"relay\":\"%s\",\"relayUp\":%s}",
 		  mirror_assign::prefer_name (CObUsb::MirrorPrefer ()), CObUsb::MirrorRelayFirst () ? "relay" : "usbc",
-		  CObUsb::UsbcSlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::UsbcSlot ()) != 0 ? mirror_assign::slot_name (CObUsb::UsbcSlot ()) : "none",
-		  CObUsb::RelaySlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::RelaySlot ()) != 0 ? mirror_assign::slot_name (CObUsb::RelaySlot ()) : "none",
+		  CObUsb::UsbcSlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::UsbcSlot ()) != 0 ? CObUsb::SlotName (CObUsb::UsbcSlot ()) : "none",
+		  CObUsb::RelaySlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::RelaySlot ()) != 0 ? CObUsb::SlotName (CObUsb::RelaySlot ()) : "none",
 		  CTeensyTarget::Relaying () ? "true" : "false");
 	pOut->Append (s);
 	{	// the USB endpoints a transfer error halted and the engine reset since boot (ep_halt.h, circle-midi-reset.patch): the Rytm's
@@ -813,7 +816,7 @@ void CKernel::UpdateMIDI (void)
 			((CUSBMIDIDevice *) p)->RegisterPacketHandler (HelloPacketHandler);
 			link1::SetDevice ((CUSBMIDIDevice *) p);
 			const char *pBox = p->GetProperty (CDevice::PropertyProduct);
-			m_Logger.Write (From, LogNotice, "midi: %s (%s): the second box's link, its hello takes slot 1", pBox != 0 && *pBox ? pBox : "an Elektron box", (const char *) Name);
+			m_Logger.Write (From, LogNotice, "midi: %s (%s): the second box's link, its hello takes a slot", pBox != 0 && *pBox ? pBox : "an Elektron box", (const char *) Name);
 			continue;
 		}
 		if (Box == UsbBoxOther)
@@ -913,6 +916,7 @@ void CKernel::LogStats (void)
 		m_Usb.MIDIOutDropped () + m_Tcp.MIDIOutDropped () + g_nToHostFull + bridge::to_host_dropped (), nTemp);
 	static unsigned s_nPowerTick;
 	if (++s_nPowerTick % 10 == 0) { mbtrace::Scope Mb (1); ReadPower (FALSE); }
+	else if (g_bObPowerAsk) { g_bObPowerAsk = FALSE; mbtrace::Scope Mb (1); ReadPower (TRUE); }	// a box dropped: was it the supply? (AO2)
 	if (s_nPowerTick % 10 == 5)
 	{
 		MeasureClock ();

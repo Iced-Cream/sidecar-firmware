@@ -16,9 +16,13 @@
 // State: a box with a state_dir keeps its projects, settings and pools there, not in /.rytm, so two devices' state never
 // mixes (shared content stays shared: /Samples, /Plugins, /JUNO, /DX7, ...). The engine's "/.rytm/..." literals stay as
 // they are: the one path function of each port (platform_pi.cpp full, platform_host.cpp host_path) passes them through
-// state_path. Two slots (docs/device-profiles.md "Several devices"): slot 0 is the Rytm's, in /.rytm from the first file
-// on; a box takes slot 1 at its hello, in its own folder from then on, on whichever transport it spoke (slot_of). Nothing
-// restarts. Each file call is in the folder of the slot in hand (device::Scope), or of the card request's (CardScope). The
+// state_path. Two slots (docs/device-profiles.md "Several devices"; design decided 2026-11-21): slots by attach order, folders
+// by box type. A box takes the lowest free slot at its hello (or its USB enumeration on the Pi, claim), on whichever
+// transport it spoke (slot_of); the Rytm's hello is its 35, or its USB id. Any two different box types in either order; no
+// file stores a slot number. At boot slot 0 is presumed the Rytm's (a lone stock Rytm says nothing first): its first message
+// confirms it, and a box's hello before that takes slot 0 instead. A box that leaves (release) frees its slot and its slot's
+// services are reset (core/generic slot_left); the other box stays where it is; a box that comes back finds its folder.
+// Nothing restarts. Each file call is in the folder of the slot in hand (device::Scope), or of the card request's (CardScope). The
 // Pi's own files are in /.sidecar whatever the box (core/device/sidecar_dir.h): no box's folder holds them.
 #pragma once
 #include <stdint.h>
@@ -30,7 +34,7 @@ namespace device {
 constexpr uint8_t kCmdHello = 0x4F;
 constexpr uint8_t kProto = 1;
 constexpr uint16_t kIdRytm = 1;
-enum Status : uint8_t { kUnknown = 0, kOk = 1, kBadProto = 2, kRestart = 3, kWait = 4 };   // kRestart: no longer sent (a restart for a folder, before slots); kWait: slot 1 is another box's, go on saying hello
+enum Status : uint8_t { kUnknown = 0, kOk = 1, kBadProto = 2, kRestart = 3, kWait = 4 };   // kRestart: no longer sent (a restart for a folder, before slots); kWait: no slot free (two other boxes, or a slot whose box left still kept for it), go on saying hello
 constexpr int kMaxParams = 16;
 constexpr int kMaxMessage = 44;   // the engine's longest report: 0x04 with P1..P16 and the sound tag
 constexpr uint8_t kCmdControls = 0x50;   // a box's controls report: head 50 <track> { <value> <fraction> } x Controls::n F7
@@ -128,7 +132,13 @@ bool add(const Profile* p);            // one more known box (false: id taken, t
 // What one connected box has chosen: its profile, its state folder, its output, its counts. One Link per box on USB, kLinks
 // at most (docs/device-profiles.md, "Several devices"). Link 0 is the one a single box has always had.
 struct Link {
-  const Profile* box;                     // the box in use; null: the Rytm
+  const Profile* box;                     // the box in use; null: the Rytm, or no box (held null)
+  const Profile* held;                    // who holds the slot (rytm() for the Rytm); null: free
+  const Profile* was;                     // whose folder state is: the slot's last holder (kept after it leaves: its queued writes land there)
+  bool presumed;                          // held by the Rytm presumed at boot, not yet heard from (a box's hello takes the slot)
+  bool parting;                           // its holder left: its slot's services reset at the next idle pass, no other box takes it yet
+  bool holding;                           // its holder left: kept for it a while yet (g_hold_ms), no other box takes it
+  uint32_t left_ms;                       // when its holder left (now_ms)
   const char* state;                      // the state folder when it is not /.rytm; null: /.rytm
   void (*out)(const uint8_t*, int);       // the platform's to_rytm while a box is in use
   uint32_t dropped;
@@ -140,8 +150,8 @@ struct Link {
 constexpr int kLinks = 2;
 extern Link g_links[kLinks];
 // The control core's link in hand: whose message is being handled, whose state is being saved. Outside any Scope it is g_base,
-// the slot the engine's own work is for (its pages, its reports, its saves): slot 1 while a box has it and no Rytm is on USB
-// (a box alone, as it always was), else slot 0, so everything that never names a link is what it always was.
+// the slot the engine's own work is for (the single-instance services, the web's page): slot 0 while it is held, else the slot
+// that is (a box alone in slot 1: its partner in slot 0 left), so everything that never names a link is what it always was.
 extern Link* g_cur;
 extern Link* g_base;
 extern int g_depth;   // Scopes open (the control core's)
@@ -169,24 +179,51 @@ struct CardScope {   // around one card request, on whichever core runs it
 // The platform's sender for link 1.. (its box's USB MIDI), null when it goes. Link 0's is hooks.to_rytm as ever. While only link 0
 // is up and it is a Rytm, hooks.to_rytm stays the platform's own; otherwise it sends to the link in hand (Scope).
 void set_out(int link, void (*out)(const uint8_t*, int));
-void hello(Link& l, const uint8_t* d, int len);   // a whole 4F, on the slot in hand
-// The slot transport t's message is for: 0 the platform's host link (the Rytm's USB MIDI, the emulator's TCP link), 1 a second
-// Elektron box's USB MIDI. A box's hello takes slot 1 for its transport; a Rytm's 35 gives it back to slot 0. -1: a box's hello
-// while slot 1 is another box's (answered kWait). core::gen::sysex_link calls it for each message.
+void hello(Link& l, const uint8_t* d, int len);   // a whole 4F, on the slot in hand (slot_of has claimed it): answered kOk
+uint8_t hello_status(const uint8_t* d, int len);   // a refused hello's answer: kUnknown, kBadProto or kWait (no slot free)
+// Attach order (decided 2026-11-21). claim: the slot box p holds (null or rytm(): the Rytm), else the lowest free one, which
+// it now holds (its folder from now on; a presumed Rytm gives slot 0 up to the first box); -1: none free. Called at a hello
+// (slot_of) and, on the Pi, when the box's USB device enumerates (ob_usb): the same box type is the same slot both ways.
+// release: slot s's box left (its USB device gone, its transport down): its transports route nowhere, its slot's services
+// are reset (hooks: g_slot_left), the other slot does not move. Control core.
+int claim(const Profile* p);
+void release(int s);
+// Called by release with the slot's index, in that slot's Scope, before it is freed (core/generic: the slot's clock, note
+// routes, processor slots and screen clients reset). Null: nothing.
+extern void (*g_slot_left)(int s);
+// How long a slot whose box left stays that box's (ms; 0: none, freed at once). A box that drops off the bus for a moment and
+// comes back (a plug on the hub's other port knocked it off, unit run AO2) keeps its slot and route. The Pi's cmdline
+// slothold= (ms, default 5000); 0 in the host tests.
+extern uint32_t g_hold_ms;
+int slot_held_by(const Profile* p);    // the slot box p (null: the Rytm) holds, -1 none
+inline bool held(int s) { return s >= 0 && s < kLinks && __atomic_load_n(&g_links[s].held, __ATOMIC_RELAXED) != nullptr; }
+bool rytm_at(int s);                   // slot s is held by the Rytm
+int rytm_slot();                       // the Rytm's slot, -1 none
+// The slot transport t's message is for: 0 the platform's host link (the USB-C box's MIDI, the emulator's TCP link), 1 the other
+// box's (link1: its USB MIDI, or the Teensy relay's). A hello claims a slot for its transport, a Rytm's 35 the Rytm's (her first
+// other message only confirms the slot 0 presumed hers at boot). -1: none (a hello refused: core::gen::sysex_link answers it
+// with hello_status; else the message is dropped: a transport goes nowhere until a hello or a 35). With d null it only says
+// where t goes now.
 int slot_of(int t, const uint8_t* d, int len);
+// The slot transport t carries now (slot_of's answer for a message that is not a hello or a 35). Two loads, any core.
+int route_of(int t);
 void (*tx(int t))(const uint8_t*, int);   // transport t's sender
-// Transport t's device went (the host link's USB MIDI removed; transport 1's goes by set_out(1, null)): a box it had in slot 1
-// leaves it and the transport is slot 0's again, so a Rytm plugged into it next is the Rytm (a box with a remote UI keeps
-// slot 1 against a 35 while it is there)
+// Transport t's device went (the host link's USB MIDI removed; transport 1's goes by set_out(1, null)): the slot it carried is
+// released (its box left), and the transport goes nowhere until its next hello or 35
 void transport_gone(int t);
 void reset();                          // back to the Rytm and /.rytm, as a fresh boot (tests)
 uint32_t dropped();                    // messages from the box not translated, and messages to it filtered
 
 void boot();                           // engine_begin: nothing to choose any more (slot 0 is /.rytm)
-bool leaving();                        // false: no change of folder ever waits (no restart)
+bool leaving();                        // a slot whose box left has not had its services reset yet
 bool step(bool settled = true);        // false: nothing to do (kept for the engine's idle saves)
-// The Pi's Overbridge driver (core 0): a Rytm is on USB, or gone. Kept for the platform; slot 0 is the Rytm's whatever it says.
+// A Rytm is on USB (claim), or gone (release): the control core's (the tests'). The Pi's driver uses usb_attach / usb_detach.
 void rytm_on_usb(bool on);
+// The Pi's Overbridge driver, core 0, when box p's USB device enumerates: the slot its stream is (its slot already, else the
+// lowest one a hello could take now), reserved for p at once; the control core makes it p's at its next step (claim). -1: none
+// (two other boxes: it keeps its MIDI, no audio). usb_detach: slot s's device is gone; the control core releases it.
+int usb_attach(const Profile* p);
+void usb_detach(int s);
 constexpr uint32_t kSettleMs = 10000;
 // The sequencer played voice vi, or let it go (vel 0; note -1: every note held there, one off each): a box with note_out hears it as MIDI; its mod's report of that very note is dropped (kEchoMs): the voice plays once.
 void box_note(int vi, int note, int vel);

@@ -1,6 +1,6 @@
 // core/tests/test_a4_generic.cpp - the Analog Four MKII (core/device/a4.h) on the generic engine, as an A4 over link=tcp
-// or USB reaches it: its hello answered kOk at once, the A4 in slot 1 with its state in /.a4 from then on (no restart since
-// two slots, port plan S2; nothing written to /.rytm/device); every generic service answers it through its output filter: 51 STORE
+// or USB reaches it: its hello answered kOk at once, the A4 alone in slot 0 (attach order, S4: the first box, the presumed
+// Rytm giving it up) with its state in /.a4 from then on (no restart since two slots, port plan S2; nothing written to /.rytm/device); every generic service answers it through its output filter: 51 STORE
 // (HELLO / WRITE / READ, the records in /.a4/store and none in /.rytm/store), the remote screen (its 36 hello is the
 // Rytm's 35: the link reset and the connect splash; a client's page opened by its 30, drawn, keys and encoders), 0D a
 // card folder answered 0E, the step clock's 2C / 2D; a message no service sends it is filtered; its audio row is the
@@ -78,14 +78,14 @@ int main() {
   CHECK(device::kA4.audio && device::kA4.audio->in_channels == 8 && device::kA4.audio->channels == 6);
   CHECK(device::kA4.features & device::kRemoteUi);
 
-  // its hello: kOk at once, slot 1, its own folder; nothing restarts and no choice is written
+  // its hello: kOk at once, slot 0 (the first box), its own folder; nothing restarts and no choice is written
   CHECK(gen::begin());
   CHECK(kv::link::attach_generic());
   CHECK(!device::foreign());
   in(hello_a4());
   CHECK(g_out.size() == 1 && g_out[0][4] == device::kCmdHello && g_out[0][8] == device::kOk);
-  CHECK(device::foreign() && device::active().id == device::kIdA4 && device::cur().index == 1 && !strcmp(device::cur().state, "/.a4"));
-  CHECK(clock::slot(1).tracks() == device::kA4.tracks);   // its slot's clock has the A4's tracks from its hello on
+  CHECK(device::foreign() && device::active().id == device::kIdA4 && device::cur().index == 0 && !strcmp(device::cur().state, "/.a4"));
+  CHECK(clock::slot(0).tracks() == device::kA4.tracks);   // its slot's clock has the A4's tracks from its hello on
   for (int k = 0; k < 200; ++k) gen::idle_save();
   CHECK(g_restarts == 0 && !exists(card + "/.rytm/device") && exists(card + "/.a4"));
   in(hello_a4());   // its periodic hello: the same
@@ -159,37 +159,34 @@ int main() {
   to_rytm(juno, 8);
   CHECK(g_out.empty() && device::dropped() == d0 + 1);
 
-  // a Rytm on USB as well (its stream's USB id): the base slot is the Rytm's, slot 0. The A4 keeps slot 1 and its folder; until
-  // the other services are per box (port plan S8) its messages reach none of them (counted), but its step clock is its own
-  // slot's (S8a): slot 1's clock ticks, the base slot's (the Rytm's) does not
+  // a Rytm on USB as well (its stream's USB id): attach order, the second box, slot 1; the A4 keeps slot 0, its folder and
+  // the base (the single-instance services stay its), and its step clock is its own slot's (S8a)
   device::rytm_on_usb(true);
   device::step();
-  CHECK(device::g_base == &device::g_links[0] && device::g_links[1].box == &device::kA4);
+  CHECK(device::g_base == &device::g_links[0] && device::g_links[0].box == &device::kA4 && device::rytm_slot() == 1);
   run(200);
   uint32_t other = gen::stats().other_slot, ticks0 = clock::slot(0).stats().ticks, ticks1 = clock::slot(1).stats().ticks;
   in({clock::kTickCmd, 1, 0, 0, 0, 7, 1, 5, 3, 16, 1});
-  CHECK(gen::stats().other_slot == other && clock::stats().ticks == ticks0 && clock::slot(1).stats().ticks == ticks1 + 1);
-  CHECK(clock::slot(1).step_of(5, &st, &ln, &sp) && st == 3 && !clock::step_of(5, &st, &ln, &sp));
+  CHECK(gen::stats().other_slot == other && clock::stats().ticks == ticks0 + 1 && clock::slot(1).stats().ticks == ticks1);
+  CHECK(clock::slot(0).step_of(5, &st, &ln, &sp) && st == 3 && clock::step_of(5, &st, &ln, &sp));
   // its track count is the A4's: a tick past its tracks reaches no listener
-  CHECK(clock::slot(1).tracks() == device::kA4.tracks && clock::slot(0).tracks() == clock::kTracks);
-  uint32_t off = clock::slot(1).stats().off_track;
+  CHECK(clock::slot(0).tracks() == device::kA4.tracks && clock::slot(1).tracks() == clock::kTracks);
+  uint32_t off = clock::slot(0).stats().off_track;
   in({clock::kTickCmd, 1, 0, 0, 0, 8, 1, device::kA4.tracks, 1, 16, 1});
-  CHECK(clock::slot(1).stats().off_track == off + 1);
-  in({0x51, 1, 0});   // another service's message: still counted as the other slot's
-  CHECK(gen::stats().other_slot == other + 1);
-  in(hello_a4());   // its hello is still its slot's own: answered
+  CHECK(clock::slot(0).stats().off_track == off + 1);
+  in(hello_a4());   // its hello: answered
   CHECK(g_out.back()[4] == device::kCmdHello && g_out.back()[8] == device::kOk);
-  device::rytm_on_usb(false);   // the Rytm gone: the A4's slot is the base again; the base calls read its clock
+  device::rytm_on_usb(false);   // the Rytm gone: slot 1 free, the A4 still slot 0 and the base
   device::step();
-  CHECK(device::g_base == &device::g_links[1] && clock::base_slot() == 1);
-  ticks1 = clock::stats().ticks;
+  CHECK(device::g_base == &device::g_links[0] && clock::base_slot() == 0 && !device::held(1));
+  ticks0 = clock::stats().ticks;
   in({clock::kTickCmd, 1, 0, 0, 0, 9, 1, 5, 4, 16, 1});
-  CHECK(gen::stats().other_slot == other + 1 && clock::stats().ticks == ticks1 + 1 && clock::step_of(5, &st, &ln, &sp) && st == 4);
+  CHECK(gen::stats().other_slot == other && clock::stats().ticks == ticks0 + 1 && clock::step_of(5, &st, &ln, &sp) && st == 4);
 
-  // a 35 on its transport: a box with a remote UI keeps slot 1 (its own screen hello is 36), the 35 dropped; nothing restarts
+  // a 35 on its transport: a box with a remote UI keeps its slot (its own screen hello is 36), the 35 dropped; nothing restarts
   d0 = device::dropped();
   in({0x35, 1, 0, 100, 3});
-  CHECK(device::foreign() && device::g_links[1].box == &device::kA4 && device::dropped() == d0 + 1 && !device::leaving() && g_restarts == 0);
+  CHECK(device::foreign() && device::g_links[0].box == &device::kA4 && device::dropped() == d0 + 1 && !device::leaving() && g_restarts == 0);
 
   printf("test_a4_generic: PASS\n");
   return 0;

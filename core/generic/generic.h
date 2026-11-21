@@ -37,8 +37,9 @@ void set_store(StoreFn f);               // 51..53's handler (core/kv's attach_g
 // dropped: Sidecar messages (F0 7D 52 54) no service took; foreign: other SysEx the Rytm sent (its own replies to a
 // computer's requests, which the router passes on to the computer): not for the engine, so not dropped; other_slot: a box's
 // messages while its slot is not the base slot (core/device/device.h g_base), whose box alone the services serve until they
-// are per box (port plan S8)
-struct Stats { uint32_t messages, dropped, hellos; uint8_t last_dropped; uint32_t foreign, other_slot; };
+// are per box (port plan S8); unrouted: messages on a transport that goes nowhere yet (attach order: before its box's
+// hello or 35, or after its box left)
+struct Stats { uint32_t messages, dropped, hellos; uint8_t last_dropped; uint32_t foreign, other_slot, unrouted; };
 Stats stats();
 }  // namespace gen
 }  // namespace core

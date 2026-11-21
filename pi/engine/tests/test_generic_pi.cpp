@@ -60,14 +60,17 @@ int main() {
   char out[400];
   CHECK(bridge::generic_command("gen", out, sizeof out));
   CHECK(strstr(out, "project \"KIT\"") && strstr(out, "dropped 1 (last 01)"));
-  // the box slots in /status (port plan S2): the Rytm on USB in slot 0 (the base), slot 1 empty; then an A4's hello on the
-  // second box's transport takes slot 1 in /.a4, and a stock box's stream with no hello is named by its stream
+  // the box slots in /status (port plan S2, S4 attach order): the Rytm in slot 0 (presumed at boot, her messages above
+  // confirm it; the base), slot 1 free (no folder, no transport); then an A4's hello on the second box's transport takes slot
+  // 1 in /.a4; when it leaves, slot 1 shows leaving until the next idle pass
   {
     char js[512];
     const char* none[2] = {nullptr, nullptr};
     CHECK(bridge::slots_json(js, sizeof js, none, true) > 0);
     CHECK(strstr(js, "{\"slot\":0,\"box\":\"Rytm\",\"name\":\"Analog Rytm MKII\",\"hello\":false,\"folder\":\"/.rytm\",\"stream\":null,\"base\":true"));
-    CHECK(strstr(js, "{\"slot\":1,\"box\":null,\"name\":null,\"hello\":false,\"folder\":\"/.rytm\",\"stream\":null,\"base\":false"));
+    CHECK(strstr(js, "{\"slot\":1,\"box\":null,\"name\":null,\"hello\":false,\"folder\":null,\"stream\":null,\"base\":false,"
+                      "\"presumed\":false,\"leaving\":false,\"kept\":false,\"transport\":-1"));
+    CHECK(strstr(js, "\"base\":true,\"presumed\":false,\"leaving\":false,\"kept\":false,\"transport\":0"));
     static std::vector<std::vector<uint8_t>> out1;
     core::device::set_out(1, [](const uint8_t* m, int n) { out1.emplace_back(m, m + n); });
     const uint8_t h[] = {0xF0, 0x7D, 0x52, 0x54, 0x4F, 1, 0, 3, 1, 'A', '4', 0xF7};
@@ -76,10 +79,12 @@ int main() {
     const char* st[2] = {"Analog Rytm MKII", "Analog Four MKII"};
     CHECK(bridge::slots_json(js, sizeof js, st, true) > 0);
     CHECK(strstr(js, "{\"slot\":1,\"box\":\"A4\",\"name\":\"Analog Four MKII\",\"hello\":true,\"folder\":\"/.a4\",\"stream\":\"Analog Four MKII\""));
-    core::device::set_out(1, nullptr);   // its USB MIDI gone: slot 1 free; a stock A4's stream alone names it
+    CHECK(strstr(js, "\"transport\":1,"));
+    core::device::set_out(1, nullptr);   // its USB MIDI gone: slot 1 left (the Rytm stays slot 0)
     const char* st2[2] = {nullptr, "Analog Four MKII"};
     CHECK(bridge::slots_json(js, sizeof js, st2, false) > 0);
-    CHECK(strstr(js, "{\"slot\":0,\"box\":null,") && strstr(js, "{\"slot\":1,\"box\":\"A4\",\"name\":\"Analog Four MKII\",\"hello\":false,\"folder\":\"/.rytm\""));
+    CHECK(strstr(js, "{\"slot\":0,\"box\":\"Rytm\",") && strstr(js, "{\"slot\":1,\"box\":null,\"name\":null,\"hello\":false,\"folder\":null,"
+                                                          "\"stream\":\"Analog Four MKII\",\"base\":false,\"presumed\":false,\"leaving\":true"));
   }
   // 51 STORE (core/kv, wired by bridge::begin): the companion's HELLO is answered at the next idle_save
   g_out.clear();
@@ -157,12 +162,15 @@ int main() {
   bridge::rytm_gone();
   aret::In(0, I, 8);
   aret::Fill(0, O, 8);
-  CHECK(add.resets == resets + 1);
+  CHECK(add.resets > resets);   // (attach order: the slot's own reset as its box leaves, slot_left, and its route's device change)
   CHECK(bridge::generic_command("proc", out, sizeof out) && strstr(out, "1:ADD"));
   n = bridge::generic_json(js, sizeof js);
   CHECK(n > 0 && strstr(js, "\"slots\":[null,\"ADD\",null,null]"));
   core::proc::clear_slot(0, 1);
   CHECK(!aret::Wanted(0));
+  // the Rytm back (attach order: her transport went nowhere once her USB MIDI was gone; her 35 takes her slot again)
+  in({0x35, 1, 0, 100, 3});
+  CHECK(core::device::rytm_slot() == 0 && core::device::route_of(0) == 0);
 
   // the route (core/route): 51 ROUTE BD stem (IN 2) -> MAIN L (OUT 0) at unity; answered 60 with point 0; after the ramp
   // OUT 0 carries BD's IN (1 << 30) on top of what was there; UNROUTE fades it out and nothing is kept again

@@ -1,9 +1,9 @@
 // core/tests/test_device.cpp - the device profiles and the hello (core/device/device.h) in the generic engine: the Rytm
 // the default; an unknown hello or another protocol told so; a known box taken at its hello (its output filtered, its
 // reports translated into the engine's 0x04 / 0x03 / 0x11 by its table, its other messages dropped); the Rytm's 35
-// giving the link back; two slots (S2 of the generic two-box port): a box's hello takes slot 1 in its own folder at once (no
-// restart, nothing written), on the host link or the second box's transport, a second box answered kWait while slot 1 is
-// taken; each slot's answers to its own transport; the Digitakt's and the A4's profiles registered.
+// giving the link back; two slots by attach order (S2, S4 of the generic two-box port): a box's hello takes the lowest free
+// slot in its own folder at once (no restart, nothing written), on the host link or the second box's transport; each slot's
+// answers to its own transport; the Digitakt's and the A4's profiles registered. test_attach_order has the order's cases.
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
@@ -121,7 +121,8 @@ int main() {
   device::reset();
   CHECK(!device::foreign() && hooks.to_rytm == ::out);
 
-  // a box with a state folder of its own: its folder from its hello on, in slot 1; nothing restarts, no choice is written;
+  // a box with a state folder of its own: its folder from its hello on, in slot 0 (the first box: the presumed Rytm's slot);
+  // nothing restarts, no choice is written;
   // the Rytm's folder not touched, the Pi's files stay
   static const device::Profile kBox2 = [] { device::Profile p = kBox; p.id = kBoxId + 1; p.state_dir = "/.boxtest"; return p; }();
   CHECK(device::add(&kBox2));
@@ -130,7 +131,7 @@ int main() {
   g_out.clear();
   send(hello(kBoxId + 1));
   CHECK(g_out.size() == 1 && g_out[0][8] == device::kOk && device::foreign() && device::active().id == kBoxId + 1);
-  CHECK(device::cur().index == 1 && !strcmp(device::cur().state, "/.boxtest") && !device::g_links[0].state);
+  CHECK(device::cur().index == 0 && !strcmp(device::cur().state, "/.boxtest") && !device::g_links[1].state);
   for (int k = 0; k < 100; ++k) gen::idle_save();
   CHECK(g_restarts == 0 && !exists_on_card(tmpl, "/.rytm/device"));
   {
@@ -144,42 +145,39 @@ int main() {
     CHECK(exists_on_card(tmpl, "/.sidecar/wifi.txt") && !exists_on_card(tmpl, "/.boxtest/wifi.txt"));
     CHECK(f.open("/.rytm/store/P.txt", kRead));   // the engine's own path reads it back
     f.close();
-    {   // the Rytm's slot, named: its own folder, at the same time
-      device::Scope s0(device::g_links[0]);
+    {   // a free slot (no folder: /.rytm's paths as they are), named, at the same time
+      device::Scope s1(device::g_links[1]);
       CHECK(!fs.exists("/.rytm/store/P.txt"));
     }
   }
   g_out.clear();
   send(hello(kBoxId + 1));   // its periodic hello: the same
   CHECK(g_out.size() == 1 && g_out[0][8] == device::kOk);
-  // a Rytm plugged in now: its 35 gives the transport back to slot 0, which is /.rytm; no restart
+  // a Rytm plugged in now on the same transport: the box before it left (slot 0 still its until the next idle pass), the
+  // Rytm takes the free slot 1, /.rytm, and is the base; no restart
   send(sidecar({0x35, 1, 0, 100, 3}));
-  CHECK(!device::foreign() && !device::cur().state && hooks.to_rytm == ::out && g_restarts == 0);
+  CHECK(!device::foreign() && !device::cur().state && device::cur().index == 1 && hooks.to_rytm == ::out && g_restarts == 0);
+  CHECK(!device::held(0) && !strcmp(device::g_links[0].state, "/.boxtest"));   // (its folder kept for writes still queued)
   {
     char b[64];
     const char* p = "/.rytm/store/P.txt";
     CHECK(device::state_path(p, b, sizeof b) == p);   // the Rytm's paths: the very pointer
   }
 
-  // Two transports at once: the Rytm on the host link (slot 0), a box on the second box's USB MIDI (transport 1, slot 1).
-  // Each is handled as its own slot's, in its own folder, and each slot's answers go back on its own transport.
+  // Two transports at once: the Rytm on the host link (slot 0, her 35 first), a box on the second box's USB MIDI (transport 1,
+  // slot 1). Each is handled as its own slot's, in its own folder, and each slot's answers go back on its own transport.
   {
     static std::vector<std::vector<uint8_t>> out1;
     out1.clear();
     device::reset();
     device::set_out(1, [](const uint8_t* m, int n) { out1.emplace_back(m, m + n); });
     auto send1 = [](const std::vector<uint8_t>& m) { gen::sysex_link(1, m.data(), (int)m.size()); };
+    send(sidecar({0x35, 1, 0, 100, 3}));   // the Rytm's hello on the host link: slot 0 hers
+    CHECK(device::rytm_slot() == 0 && !device::g_links[0].presumed);
     g_out.clear();
     send1(hello(kBoxId + 1));
     CHECK(g_out.empty() && out1.size() == 1 && out1[0][8] == device::kOk);   // the answer on the box's own transport
     CHECK(device::g_links[1].box == &kBox2 && !strcmp(device::g_links[1].state, "/.boxtest") && !device::g_links[0].box);
-    send(sidecar({0x35, 1, 0, 100, 3}));   // the Rytm's hello on the host link: slot 0, the box keeps slot 1
-    CHECK(device::g_links[1].box == &kBox2 && !device::g_links[0].box);
-    {   // a box's hello on the host link while slot 1 is the other box's: it waits, nothing changes
-      g_out.clear(), out1.clear();
-      send(hello(kBoxId));
-      CHECK(g_out.size() == 1 && g_out[0][8] == device::kWait && out1.empty() && device::g_links[1].box == &kBox2);
-    }
     {   // the engine's messages: to the slot in hand, through that box's filter (kBox takes 15 only)
       g_out.clear(), out1.clear();
       { device::Scope s1(device::g_links[1]); to_rytm(juno, 8); to_rytm(other, 8); }
@@ -194,23 +192,25 @@ int main() {
       { device::Scope s0(device::g_links[0]); CHECK(fs.mkdir("/.rytm/store") && f.open("/.rytm/store/Q.txt", kWrite) && f.write("0", 1) == 1); f.close(); }
       CHECK(exists_on_card(tmpl, "/.boxtest/store/Q.txt") && exists_on_card(tmpl, "/.rytm/store/Q.txt"));
     }
-    device::set_out(1, nullptr);   // the second box's USB MIDI gone: slot 1 free again
-    CHECK(!device::g_links[1].box);
+    device::set_out(1, nullptr);   // the second box's USB MIDI gone: slot 1 free again, the Rytm stays slot 0
+    CHECK(!device::held(1) && device::rytm_slot() == 0);
+    for (int k = 0; k < 3; ++k) gen::idle_save();
     g_out.clear();
-    send(hello(kBoxId));           // now a box on the host link takes slot 1
-    CHECK(g_out.size() == 1 && g_out[0][8] == device::kOk && device::g_links[1].box == &kBox);
+    send(hello(kBoxId));           // a box on the host link now: the Rytm there left, the box takes the lowest free slot
+    CHECK(g_out.size() == 1 && g_out[0][8] == device::kOk && device::slot_held_by(&kBox) >= 0 && device::rytm_slot() < 0);
     device::reset();
-    // a lone A4 as the host link (the Pi's kernel.cpp): its hello takes slot 1 for transport 0. Its remote UI keeps the slot
-    // against a 35 while it is there; once its USB MIDI goes (transport_gone), a Rytm plugged in there is slot 0's again
+    // a lone A4 as the host link (the Pi's kernel.cpp): its hello takes slot 0 for transport 0. Its remote UI keeps the slot
+    // against a 35 while it is there; once its USB MIDI goes (transport_gone), a Rytm plugged in there takes a slot of her own
     g_out.clear();
     send(hello(device::kIdA4));
-    CHECK(g_out.size() == 1 && g_out[0][8] == device::kOk && device::g_links[1].box == &device::kA4 && device::cur().index == 1);
+    CHECK(g_out.size() == 1 && g_out[0][8] == device::kOk && device::g_links[0].box == &device::kA4 && device::cur().index == 0);
     send(sidecar({0x35, 1, 0, 100, 3}));
-    CHECK(device::g_links[1].box == &device::kA4);
+    CHECK(device::g_links[0].box == &device::kA4);
     device::transport_gone(0);
-    CHECK(!device::g_links[1].box && device::cur().index == 0);
+    CHECK(!device::held(0) && !device::held(1) && device::route_of(0) == -1);
+    for (int k = 0; k < 3; ++k) gen::idle_save();
     send(sidecar({0x35, 1, 0, 100, 3}));
-    CHECK(!device::foreign() && device::cur().index == 0 && !device::g_links[1].box && hooks.to_rytm == ::out);
+    CHECK(!device::foreign() && device::cur().index == 0 && device::rytm_slot() == 0 && hooks.to_rytm == ::out);
     device::reset();
   }
 

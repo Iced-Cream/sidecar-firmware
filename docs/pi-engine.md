@@ -112,6 +112,7 @@ Measured 2026-10-16 (Pi 4 4GB, the card in the Pi, the Rytm attached, no Etherne
 | `usbmidi=os:off\|os:emu\|os:on` | os:off | OS updates through the USB-C MIDI port ("OS upgrades" below) |
 | `usbreboot=1` | 0 | the computer's `F0 7D 52 54 7E "REBOOT" F7` on the USB-C MIDI port reboots the Pi |
 | `usb=mirror` | sidecar | Pi 4, own use only: the USB-C side shows the computer the attached box itself (its descriptors, audio, async channel, MIDI and requests relayed; `docs/usb-mirror.md`) instead of the Sidecar device, which comes back when the box has been gone `mirrorhold=S` seconds (10); Overbridge shows the unit's name with `mirrorname=` (default " (SC)"). Never a public default |
+| `slothold=MS` | 5000 | two boxes (docs/device-profiles.md "Several devices"): how long a slot whose box left stays that box's; a box knocked off the bus for a moment comes back to its own slot and route. 0: freed at once |
 | `uac2test=1` `midifake=1` | 0 | the gadget's test tones and fake MIDI (`sidecar_gadget.h`) |
 | `uac2lr=0\|1` | 1 | Windows' shared mode: the Sidecar device's channels 1-2 marked front left / right (bmChannelConfig 0x3), the IN terminal a line connector, and IN alt 2 = MAIN L/R only (2 channels; alt 1 stays all 12). 0: the old layout (all raw, a microphone terminal, no alt 2). T191/T194 [hw]: with the old layout and with the mask alone, shared mode gave L == R |
 | `nvme=0` | 1 | skips the Pi 5's NVMe SSD (`docs/STORAGE.md`) |
