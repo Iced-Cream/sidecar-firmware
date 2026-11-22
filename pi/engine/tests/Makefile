@@ -9,7 +9,7 @@ SRC := ../midi_in.cpp ../emu_proto.cpp
 # test_gadget_ep0: Circle's DWC2 sources read cntpct_el0 inline once (the iso late stamp); on another host than arm64 that
 # read becomes 0 in the test's copy (build/dwc), so it runs there too. It needs CIRCLE_BUILD (a clean Circle tree).
 HOST_ARM := $(filter arm64 aarch64,$(shell uname -m))
-NOT_HERE := test_ws.cpp $(if $(CIRCLE_BUILD),,test_gadget_ep0.cpp)
+NOT_HERE := test_ws.cpp $(if $(CIRCLE_BUILD),,test_gadget_ep0.cpp test_midi_rxqueue.cpp)
 TESTS := $(patsubst %.cpp,build/%,$(filter-out $(NOT_HERE),$(wildcard test_*.cpp))) build/test_stor_fatfs_exfat build/test_stor_fatfs_lfn3
 CORE := ../../../core
 .PHONY: all clean fatfs-mac
@@ -146,6 +146,25 @@ build/fatfs-%/ff.h: $(FATFS_SRC)/ff.c $(FATFS_SRC)/ffconf.h
 	cp $(FATFS_SRC)/ff.c $(FATFS_SRC)/ff.h $(FATFS_SRC)/diskio.h $(FATFS_SRC)/ffunicode.c $(dir $@)
 	sed $(FATFS_HOST) $(if $(filter exfat,$*),$(STOR_EXFAT_SED),) $(FATFS_SRC)/ffconf.h > $(dir $@)ffconf.h
 FATFS_DEPS = test_stor_fatfs.cpp ../stor_vol.cpp ../stor_vol.h check.h
+# the USB MIDI host's IN requests (test_midi_rxqueue.cpp, pi/circle/circle-midi-rxqueue.patch): Circle's usbmidihost.cpp with
+# the engine's patch stack (pi/engine/build.sh's order), copied into build/umh and patched there; built for the xHCI
+# (RASPPI 4: both buffers in flight, no pause after a zero-length packet) and the DWHCI (RASPPI 3: Circle's behaviour)
+UMH_PATCHES := ../../circle/spike2/circle-xhci-urbqueue.patch $(addprefix ../../circle/,circle-midi-async.patch circle-xhci-dropurbs.patch \
+	       circle-midi-reset.patch circle-midi-reset2.patch circle-usb-urb-free.patch circle-midi-async512.patch circle-midi-rxqueue.patch)
+build/umh/.patched: $(UMH_PATCHES)
+	@test -f $(DWC_ROOT)/lib/usb/usbmidihost.cpp || { echo "test_midi_rxqueue: no Circle at $(DWC_ROOT) (CIRCLE_BUILD=.../pi/circle/build)"; exit 1; }
+	@rm -rf build/umh && mkdir -p build/umh/lib/usb
+	@cp -R $(DWC_ROOT)/include build/umh/ && cp $(DWC_ROOT)/lib/usb/usbmidihost.cpp $(DWC_ROOT)/lib/usb/xhciendpoint.cpp $(DWC_ROOT)/lib/usb/usbmidi.cpp \
+	  $(DWC_ROOT)/lib/usb/usbrequest.cpp build/umh/lib/usb/
+	@# a patch already in the checkout (pi/circle/build.sh puts spike2's into pi/circle/build/circle) is not applied again
+	@cd build/umh && for p in $(UMH_PATCHES); do patch -s -f -R -p1 --dry-run < ../../$$p >/dev/null 2>&1 || patch -s -p1 < ../../$$p || exit 1; done
+	@touch $@
+UMH_CXX = $(CXX) -std=c++17 -O1 -g -Wall -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -fno-exceptions -fno-rtti \
+	  -DAARCH=64 -Ibuild/umh/include -I.
+build/test_midi_rxqueue: test_midi_rxqueue.cpp build/umh/.patched check.h
+	$(UMH_CXX) -DRASPPI=4 -o $@ $< build/umh/lib/usb/usbmidihost.cpp
+	$(UMH_CXX) -DRASPPI=3 -o $@_dwhci $< build/umh/lib/usb/usbmidihost.cpp
+	./$@_dwhci
 build/test_stor_fatfs: build/fatfs-fat/ff.h $(FATFS_DEPS)
 	cc -O1 -g -w -c -o build/fatfs-fat/ff.o build/fatfs-fat/ff.c && cc -O1 -g -w -c -o build/fatfs-fat/ffunicode.o build/fatfs-fat/ffunicode.c
 	$(CXX) $(CXXFLAGS) -Ibuild/fatfs-fat -o $@ test_stor_fatfs.cpp ../stor_vol.cpp build/fatfs-fat/ff.o build/fatfs-fat/ffunicode.o

@@ -15,6 +15,8 @@ PT=$R/pi/engine/tests
 skip=(test_ws)   # the /ws API's voice topics are not on the generic line (pi/engine/tests/Makefile NOT_HERE)
 case $(uname -m) in arm64|aarch64) ;; *) skip+=(test_gadget_ep0);; esac   # Circle's DWC2 sources read cntpct_el0 inline
 [ -f "$R/pi/circle/build/circle/addon/fatfs/ff.c" ] || skip+=(test_stor_fatfs test_stor_fatfs_exfat test_stor_fatfs_lfn3)
+[ -f "$R/pi/circle/build/circle/lib/usb/gadget/dwusbgadgetendpoint.cpp" ] || skip+=(test_gadget_ep0)   # patches a copy of Circle's gadget sources
+[ -f "$R/pi/circle/build/circle/lib/usb/usbmidihost.cpp" ] || skip+=(test_midi_rxqueue)   # patches a copy of Circle's usbmidihost.cpp
 tests=()
 for f in "$PT"/test_*.cpp test_stor_fatfs_exfat test_stor_fatfs_lfn3; do
   t=$(basename "$f" .cpp)
