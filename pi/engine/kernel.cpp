@@ -402,12 +402,13 @@ void CKernel::WebHealth (CString *pOut, void *pParam)
 }
 
 // /status's members (core 0: a web task), the generic engine's. Plain reads of state other cores write: a stale value at worst.
-// A Rytm is in slot 0: its stream, or its USB MIDI as the host link (a lone A4's is not). /status's slots and the Pi
-// display's slot names (core 0)
+// A Rytm is attached: its stream in either slot (attach order), or its USB MIDI as the host link (a lone A4's is not).
+// /status's slots and the Pi display's slot names (core 0): the slot 0 presumed hers at boot is shown only then
 static boolean RytmPresent (CDevice *pHost)
 {
-	return CObUsb::Box (0) != 0 || (pHost != 0 && usb_box (pHost->GetProperty (CDevice::PropertyVendor),
-							       pHost->GetProperty (CDevice::PropertyProduct)) == UsbBoxHost);
+	for (unsigned k = 0; k < CObUsb::Slots; k++)
+		if (CObUsb::Box (k) != 0 && CObUsb::Box (k)->Audio () == &core::out::kRytmMk2) return TRUE;
+	return pHost != 0 && usb_box (pHost->GetProperty (CDevice::PropertyVendor), pHost->GetProperty (CDevice::PropertyProduct)) == UsbBoxHost;
 }
 
 void CKernel::WebStatus (CString *pOut, void *pParam)
@@ -448,11 +449,12 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 	}
 	// usb=mirror with two boxes (mirror_assign.h): prefer (cmdline mirror=), first (mirrorfirst=: the route filled first),
 	// the box USB-C shows and the one the Teensy relay shows ("none": none chosen yet / not there), and whether a relay is up
-	s.Format (",\"mirror\":{\"prefer\":\"%s\",\"first\":\"%s\",\"usbc\":\"%s\",\"relay\":\"%s\",\"relayUp\":%s}",
+	// and midiSlots: the slot of the host link's box and of link1's (-1 none), which the MIDI routes follow (attach order)
+	s.Format (",\"mirror\":{\"prefer\":\"%s\",\"first\":\"%s\",\"usbc\":\"%s\",\"relay\":\"%s\",\"relayUp\":%s,\"midiSlots\":[%d,%d]}",
 		  mirror_assign::prefer_name (CObUsb::MirrorPrefer ()), CObUsb::MirrorRelayFirst () ? "relay" : "usbc",
 		  CObUsb::UsbcSlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::UsbcSlot ()) != 0 ? CObUsb::SlotName (CObUsb::UsbcSlot ()) : "none",
 		  CObUsb::RelaySlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::RelaySlot ()) != 0 ? CObUsb::SlotName (CObUsb::RelaySlot ()) : "none",
-		  CTeensyTarget::Relaying () ? "true" : "false");
+		  CTeensyTarget::Relaying () ? "true" : "false", CObUsb::MidiSlot (0), CObUsb::MidiSlot (1));
 	pOut->Append (s);
 	{	// the USB endpoints a transfer error halted and the engine reset since boot (ep_halt.h, circle-midi-reset.patch): the Rytm's
 		// Overbridge IN / OUT, an A4's, the Rytm's USB MIDI OUT; refused: resets the controller refused (tried again 1 s later);
@@ -499,8 +501,8 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 	{
 		static char Gen[4096];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points a box), the slots, dsp, the remote screen
 		if (bridge::generic_json (Gen, sizeof Gen) > 0) { pOut->Append (","); pOut->Append (Gen); }
-		// the box slots (core/device/device.h, port plan S2): slot 0 the Rytm's, slot 1 another box's; each slot's stream
-		char Slots[512];
+		// the box slots (core/device/device.h, port plan S2 / S4): by attach order, each slot's holder and stream
+		char Slots[1024];
 		const char *Stream[2];
 		for (unsigned i = 0; i < 2; i++) Stream[i] = CObUsb::Box (i) != 0 && CObUsb::Box (i)->Audio () != 0 ? CObUsb::Box (i)->Audio ()->name : 0;
 		const boolean bRytm = RytmPresent (k->m_pMIDI);	// the host link's USB MIDI: a Rytm's, or a lone A4's (UpdateMIDI)
@@ -705,10 +707,11 @@ void CKernel::MIDIPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 	// event packet's MIDI bytes, its header byte is the one before them in the endpoint's buffer
 	// (usbmidi=os: on or emu: only while USB is the host; under link=tcp the emulator's MIDI goes to the computer, tcp_link.cpp)
 	CSidecarGadget *pSidecar = CSidecarGadget::Get ();
-	// (the A4 on USB-C: the computer talks to the A4, through link 1's tap below; the Rytm's goes to the relay, if it shows it)
-	if (pSidecar != 0 && !(pSidecar->Mirror () && CObUsb::GadgetSlot () == 1) && (!pSidecar->OsUpdate () || CObUsb::Active ()))
+	// (USB-C showing the other box, whichever slot: the computer talks to that box, through link 1's tap below; the host
+	// link's MIDI goes to the relay, if it shows its box)
+	if (pSidecar != 0 && !(pSidecar->Mirror () && !CObUsb::UsbcShowsHostLink ()) && (!pSidecar->OsUpdate () || CObUsb::Active ()))
 		pSidecar->FromRytmMIDI (pPacket - 1);
-	// the Rytm on the Teensy relay (CObUsb::RelaySlot 0): its MIDI to the relay's computer, as to USB-C's otherwise
+	// the host link's box on the Teensy relay (CObUsb::RelayShowsHostLink, any slot): its MIDI to the relay's computer
 	if (CTeensyTarget::ShowsRytm ()) CTeensyTarget::RytmTap (pPacket - 1);	// (its own usbmidi=os: gate inside)
 	midibridge_pi::FromRytm (pPacket, nLength);	// and to the Rytm MIDI bridge's client, if one is connected
 	if (!CObUsb::Active ()) return;	// the TCP link is the host: a real Rytm's MIDI is not the engine's
@@ -723,8 +726,8 @@ void CKernel::MIDIPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 static CDevice *volatile s_pHelloBox;
 static volatile boolean s_bHelloHeard;				// it has the mod: its hello came
 static HelloGate s_HelloGate;
-// usb=mirror with the A4 on USB-C (CObUsb::GadgetSlot 1): the box of slot 1 is the one on USB-C, its MIDI to the computer as the
-// Rytm's is otherwise (xHCI IRQ, through link1's tap); the computer's MIDI goes to it from core 0's loop (link1::FromComputer)
+// usb=mirror with link1's box on USB-C (CObUsb::UsbcShowsLink1, whichever slot it holds): its MIDI to the computer as the host
+// link's is otherwise (xHCI IRQ, through link1's tap); the computer's MIDI goes to it from core 0's loop (link1::FromComputer)
 static void GadgetTap (const uint8_t *pEventPacket)
 {
 	CSidecarGadget *pSidecar = CSidecarGadget::Get ();
@@ -805,9 +808,12 @@ void CKernel::UpdateMIDI (void)
 		if (bKnown) continue;
 		TUsbBox Box = BoxOf (p);
 		// a lone A4 (no host link, no Rytm streaming) is the host link, as on S0b: the computer's MIDI, usbmidi=os and the MIDI
-		// bridge reach it there; its hello still takes slot 1 (core/device/device.h slot_of). A Rytm after it is the second box's
-		// link, its 35 there slot 0. Routes that follow each box's MIDI come with port plan S4 (#40, #32).
-		if (Box == UsbBoxHello && m_pMIDI == 0 && s_pHelloBox == 0 && CObUsb::Box (0) == 0) Box = UsbBoxHost;
+		// bridge reach it there; its hello takes a slot by attach order (core/device/device.h slot_of: slot 0 when it came
+		// first). A Rytm after it is the second box's link (link1). The MIDI routes follow each box's MIDI (CObUsb::MidiSlot, #40)
+		boolean bRytmStreams = FALSE;
+		for (unsigned k = 0; k < CObUsb::Slots; k++)
+			bRytmStreams |= CObUsb::Box (k) != 0 && CObUsb::Box (k)->Audio () == &core::out::kRytmMk2;
+		if (Box == UsbBoxHello && m_pMIDI == 0 && s_pHelloBox == 0 && !bRytmStreams) Box = UsbBoxHost;
 		if (Box == UsbBoxHello || (Box == UsbBoxHost && m_pMIDI != 0))	// an A4, or a second box beside the host link's
 		{
 			if (s_pHelloBox != 0) continue;			// one second box at a time: another waits for that one to go
@@ -1220,10 +1226,11 @@ void CKernel::Run (void)
 		{ mbtrace::Scope Mb (12, 200); if (m_pSidecar != 0) m_pSidecar->Poll (); }
 		{ mbtrace::Scope Mb (13, 200); UpdateMIDI (); }
 		CObUsb::PollAssign ();			// usb=mirror with two boxes: who goes where, USB-C first (mirror_assign.h)
-		// the A4's USB MIDI (link1) to the computer of whichever port shows it: USB-C (GadgetTap above) or the relay
-		link1::SetTap (CObUsb::GadgetSlot () == 1 ? GadgetTap
-			       : CObUsb::RelaySlot () == 1 && CTeensyTarget::Relaying () ? CTeensyTarget::MidiTap : 0);
-		if (CObUsb::GadgetSlot () == 1)		// the A4 on USB-C: the computer's MIDI to the A4, not the Rytm
+		CObUsb::SetMidiDevices (m_pMIDI, link1::Device ());	// which slot's box each MIDI transport is (attach order)
+		// link1's box's USB MIDI to the computer of whichever port shows it, in whichever slot: USB-C (GadgetTap above) or the relay
+		link1::SetTap (CObUsb::UsbcShowsLink1 () ? GadgetTap
+			       : CObUsb::RelayShowsLink1 () && CTeensyTarget::Relaying () ? CTeensyTarget::MidiTap : 0);
+		if (CObUsb::UsbcShowsLink1 ())		// link1's box on USB-C: the computer's MIDI to it, not to the host link's
 		{
 			u32 w;
 			if (m_pSidecar != 0 && m_pSidecar->Mirror ())
