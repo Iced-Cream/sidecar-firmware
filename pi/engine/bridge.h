@@ -53,9 +53,9 @@ uint32_t machine_gen(int voice);
 // /status's generic members ("generic", "clock", "proc", "screen", "devmidi", "browse", "dsp", "code"); the console's
 // gen, clock, proc, dsp, dsp?, code, rui, rui=on|off, usba, usba=thru|off, browse (the control core; false: not one of them)
 int generic_json(char* out, int cap);
-// /status "slots" (core/device/device.h, port plan S2): the two box slots as [{"slot","box","hello","folder","stream","base",
-// "dropped"}]. box: the box's name (its hello's profile; slot 0 with no hello: the Rytm when it is there, rytm; a stock box
-// that streams without a hello: its stream's name), null none; stream[k]: the name of slot k's Overbridge stream (CObUsb), null
+// /status "slots" (core/device/device.h, port plan S2): the two box slots as [{"slot","box","name","hello","folder","stream",
+// "base","dropped"}]. box / name: the box's short and full name (its hello's profile; slot 0 with no hello: the Rytm when it
+// is there, rytm; a stock box that streams without a hello: the profile of its stream), null none; stream[k]: the name of slot k's Overbridge stream (CObUsb), null
 // none. Plain reads of the control core's state (core 0, a web task): a stale value at worst.
 int slots_json(char* out, int cap, const char* const stream[2], bool rytm);
 bool generic_command(const char* p, char* out, int cap);

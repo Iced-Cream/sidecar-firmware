@@ -9,7 +9,10 @@
 #include "code/code.h"
 #include "lib/sha256.h"
 #include "devmidi/devmidi.h"
+#include "device/a4.h"
+#include "device/audio.h"
 #include "device/device.h"
+#include "device/digitakt.h"
 #include "dsp/dsp.h"
 #include "fmt/fmt.h"
 #include "generic/generic.h"
@@ -297,12 +300,20 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
     const core::device::Link& l = core::device::g_links[k];
     const core::device::Profile* p = __atomic_load_n(&l.box, __ATOMIC_RELAXED);
     const char* st = __atomic_load_n(&l.state, __ATOMIC_RELAXED);
-    const char* name = p ? p->name : k == 0 && rytm ? core::device::rytm().name : stream[k];
-    char q[48];
+    if (!p && k == 0 && rytm) p = &core::device::rytm();
+    for (uint16_t id : {core::device::kIdRytm, core::device::kIdA4, core::device::kIdDigitakt}) {   // a stock box: by its stream
+      const core::device::Profile* s = core::device::by_id(id);
+      if (!p && stream[k] && s && s->audio && !strcmp(s->audio->name, stream[k])) p = s;
+    }
+    const char* name = p ? p->name : stream[k];
+    const char* word = p ? core::device::short_name(*p) : stream[k];
+    char q[48], b[24];
     json_name(q, sizeof q, name);
-    int w = sniprintf(out + n, cap - n, "%s{\"slot\":%d,\"box\":%s%s%s,\"hello\":%s,\"folder\":\"%s\",\"stream\":%s%s%s,"
-                      "\"base\":%s,\"dropped\":%lu}", k ? "," : "", k, name ? "\"" : "", name ? q : "null", name ? "\"" : "",
-                      p ? "true" : "false", st ? st : "/.rytm", stream[k] ? "\"" : "", stream[k] ? stream[k] : "null",
+    json_name(b, sizeof b, word);
+    int w = sniprintf(out + n, cap - n, "%s{\"slot\":%d,\"box\":%s%s%s,\"name\":%s%s%s,\"hello\":%s,\"folder\":\"%s\","
+                      "\"stream\":%s%s%s,\"base\":%s,\"dropped\":%lu}", k ? "," : "", k, word ? "\"" : "", word ? b : "null",
+                      word ? "\"" : "", name ? "\"" : "", name ? q : "null", name ? "\"" : "",
+                      __atomic_load_n(&l.box, __ATOMIC_RELAXED) ? "true" : "false", st ? st : "/.rytm", stream[k] ? "\"" : "", stream[k] ? stream[k] : "null",
                       stream[k] ? "\"" : "", core::device::g_base == &l ? "true" : "false", (unsigned long)l.dropped);
     if (w <= 0 || w >= cap - n) return 0;
     n += w;

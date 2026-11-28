@@ -66,8 +66,8 @@ int main() {
     char js[512];
     const char* none[2] = {nullptr, nullptr};
     CHECK(bridge::slots_json(js, sizeof js, none, true) > 0);
-    CHECK(strstr(js, "{\"slot\":0,\"box\":\"Analog Rytm MKII\",\"hello\":false,\"folder\":\"/.rytm\",\"stream\":null,\"base\":true"));
-    CHECK(strstr(js, "{\"slot\":1,\"box\":null,\"hello\":false,\"folder\":\"/.rytm\",\"stream\":null,\"base\":false"));
+    CHECK(strstr(js, "{\"slot\":0,\"box\":\"Rytm\",\"name\":\"Analog Rytm MKII\",\"hello\":false,\"folder\":\"/.rytm\",\"stream\":null,\"base\":true"));
+    CHECK(strstr(js, "{\"slot\":1,\"box\":null,\"name\":null,\"hello\":false,\"folder\":\"/.rytm\",\"stream\":null,\"base\":false"));
     static std::vector<std::vector<uint8_t>> out1;
     core::device::set_out(1, [](const uint8_t* m, int n) { out1.emplace_back(m, m + n); });
     const uint8_t h[] = {0xF0, 0x7D, 0x52, 0x54, 0x4F, 1, 0, 3, 1, 'A', '4', 0xF7};
@@ -75,11 +75,11 @@ int main() {
     CHECK(out1.size() == 1 && out1[0][8] == 1);   // kOk, on its own transport
     const char* st[2] = {"Analog Rytm MKII", "Analog Four MKII"};
     CHECK(bridge::slots_json(js, sizeof js, st, true) > 0);
-    CHECK(strstr(js, "{\"slot\":1,\"box\":\"Analog Four MKII\",\"hello\":true,\"folder\":\"/.a4\",\"stream\":\"Analog Four MKII\""));
+    CHECK(strstr(js, "{\"slot\":1,\"box\":\"A4\",\"name\":\"Analog Four MKII\",\"hello\":true,\"folder\":\"/.a4\",\"stream\":\"Analog Four MKII\""));
     core::device::set_out(1, nullptr);   // its USB MIDI gone: slot 1 free; a stock A4's stream alone names it
     const char* st2[2] = {nullptr, "Analog Four MKII"};
     CHECK(bridge::slots_json(js, sizeof js, st2, false) > 0);
-    CHECK(strstr(js, "{\"slot\":0,\"box\":null,") && strstr(js, "{\"slot\":1,\"box\":\"Analog Four MKII\",\"hello\":false,\"folder\":\"/.rytm\""));
+    CHECK(strstr(js, "{\"slot\":0,\"box\":null,") && strstr(js, "{\"slot\":1,\"box\":\"A4\",\"name\":\"Analog Four MKII\",\"hello\":false,\"folder\":\"/.rytm\""));
   }
   // 51 STORE (core/kv, wired by bridge::begin): the companion's HELLO is answered at the next idle_save
   g_out.clear();
