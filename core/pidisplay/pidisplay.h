@@ -15,8 +15,9 @@
 //     push / close);
 //   - any client may open itself (Q3: allowed; documentation recommends a box mod opens Pi pages from the box);
 //   - Pi-wide popups (the pairing code) draw over the top entry and do not enter the stack; the top redraws after them.
-// An entry is (slot, client): slot 0/1 a box's client, kPiWide a client of the Pi's own. The same client may be open on a
-// box's screen too; its draw is called for each target, its keys come from whichever target the user touches.
+// An entry is (slot, client): slot 0/1 a box's client, kPiWide a client of the Pi's own. As S8h decided, a client is one
+// Client struct per slot or target: a client that wants both boxes, or a box and the Pi display, has two structs, so its
+// callbacks always know which one is meant (one struct in two places works but cannot tell them apart).
 //
 // Keys: the soft keys LEFT UP DOWN RIGHT NO YES go to the top client as its box's key codes (key_code: the Rytm's codes
 // until S8h's per-box key tables, set_keymap); CLOSE closes the top entry (the display has no stock exit of its own). There
