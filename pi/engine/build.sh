@@ -133,9 +133,9 @@ elif [ "$R" = 4 ]; then	# the Pi 4 (a Pi 5 with PI5_GADGET=0: no gadget, docs/pi
     echo "circle-gadget-stray.patch: this Circle tree has an earlier version (0.4.1 rc5): build from a fresh Circle copy"; exit 1
   fi
   grep -q circle-gadget-stray lib/usb/gadget/dwusbgadgetendpoint.cpp || patch -p1 < /repo/pi/circle/circle-gadget-stray.patch
-  # then the two-box device (pi/circle/circle-gadget-twobox.patch, port step S8c): EP0's buffer 1024 for its configuration
+  # then the two-box device (pi/circle/circle-gadget-twobox.patch, port step S8c): the EP0 buffer 1024 for its configuration
   # descriptor (up to 736 bytes) and a 1024-word RX FIFO for two iso OUT streams; the iso OUT re-arm on a shared number it
-  # needs is circle-gadget-mirror.patch's already. Pi 4 only: the Pi 5's FIFO sizes (circle-pi5-gadget.patch) leave no
+  # needs is in circle-gadget-mirror.patch already. Pi 4 only: the FIFO sizes of circle-pi5-gadget.patch leave no
   # room for the larger RX FIFO, so the Pi 5 keeps the one-box device (sidecar_gadget.cpp, CIRCLE_GADGET_TWOBOX). Idempotent
   grep -q circle-gadget-twobox lib/usb/gadget/dwusbgadget.cpp || patch -p1 < /repo/pi/circle/circle-gadget-twobox.patch
   make -C lib/usb/gadget -j$J >/dev/null
