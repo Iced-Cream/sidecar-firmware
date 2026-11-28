@@ -27,6 +27,8 @@
 #ifndef _sidecar_gadget_h
 #define _sidecar_gadget_h
 
+#include "device/usbpair.h"			// the two-box device's pair (S8c)
+
 #ifdef SIDECAR_NO_GADGET
 // Pi 5 (Makefile): no gadget in Circle there; a stand-in that is never made (Get () is 0; docs/pi5.md)
 #include <circle/interrupt.h>
@@ -79,6 +81,8 @@ public:
 	const u8 *NetPiMac (void) const			{ static const u8 m[6] = {2, 0, 0, 0, 0, 1}; return m; }
 	unsigned BusFrame (void) const			{ return 0; }
 	void UpdatePlugAndPlay (void)			{}
+	void SetPair (const core::usbpair::Pair &)	{}
+	boolean TwoBox (void) const			{ return FALSE; }
 };
 #else
 #include <circle/usb/gadget/dwusbgadget.h>
@@ -115,7 +119,8 @@ class CSidecarIsoEP : public CDWUSBGadgetEndpoint
 {
 public:
 	enum TRole { RoleOut, RoleFeedback, RoleIn };
-	CSidecarIsoEP (const TUSBEndpointDescriptor *pDesc, CSidecarGadget *pGadget, TRole Role);
+	// nFunc: the audio function (0 box 1 / the one box, 1 box 2 of the two-box device)
+	CSidecarIsoEP (const TUSBEndpointDescriptor *pDesc, CSidecarGadget *pGadget, TRole Role, unsigned nFunc = 0);
 	void OnActivate (void) override;		// started by SET_INTERFACE
 	void OnDeactivate (void) override		{ Stop (); }
 	void OnSuspend (void) override			{ Stop (); }	// a reset after this never calls OnDeactivate
@@ -131,6 +136,7 @@ private:
 	void Arm (void);
 	CSidecarGadget *m_pSidecar;
 	TRole m_Role;
+	unsigned m_nFunc;
 	boolean m_bRunning;
 	DMA_BUFFER (u8, m_Buffer, 1024);
 };
@@ -292,6 +298,16 @@ public:
 	boolean MirrorBoxThere (void) const;		// the box has been read and is up (it is shown, or will be)
 	boolean MirrorSwitching (void) const;		// off the bus between the two
 
+	// The two-box device (port step S8c, design-s8c-two-box-usbc-device-2026-11-28.md; core/device/usbpair.h): task
+	// level, before Start. A pair remembered in /.sidecar/usbpair.txt gives the device two audio functions (box 2 at
+	// interfaces 5-7, endpoints 0x02 / 0x84 / 0x81) and a MIDI cable per box, under the pair's own serial. Until the
+	// per-slot links (S2) feed it, box 2's function is silent on the generic timer (as an away box's is) and its cable
+	// reaches nothing; box 1's is today's (the Rytm's 12 / 12 layout, its source as now), so a pair is taken only with
+	// a Rytm first in canonical order. CLASS COMPLIANT only, and only with circle-gadget-twobox.patch (EP0's buffer for
+	// the larger descriptor: the Pi 4); otherwise the one-box device, as before.
+	void SetPair (const core::usbpair::Pair &rPair);
+	boolean TwoBox (void) const			{ return m_bTwo; }
+
 	// the USB-C network (docs/usb-network.md): cmdline usbnet= (default on) puts its function in the device, CLASS
 	// COMPLIANT only (an OVERBRIDGE boot leaves it out). The network task's side (usbnet_pi.cpp, core 0, task level):
 	boolean NetInDevice (void) const		{ return m_bNet; }
@@ -334,6 +350,8 @@ private:
 	void InSent (void);
 	void TakeOut (const u8 *pBuffer, size_t nLength);
 	unsigned Feedback (unsigned nFrame);
+	unsigned FillIn2 (u8 *pBuffer);			// box 2 of the two-box device: silence, paced by the generic timer
+	unsigned Feedback2 (unsigned nFrame);		// its feedback: the generic timer against the host's microframes
 	void MIDIFromHost (const u8 *pBuffer, size_t nLength);
 	boolean ToRytmRoom (void) const;		// usbmidi=os: room in the Rytm-bound queue for one more OUT transfer
 							// (CSidecarMIDIEP::BufSize / 4 packets and what the filter holds)
@@ -411,6 +429,7 @@ private:
 
 	enum { EPOut = 1, EPFeedback = 2, EPIn = 3, EPMIDIOut = 4, EPMIDIIn = 5, NumEPs };
 	CSidecarIsoEP *m_pIso[4];
+	CSidecarIsoEP *m_pIso2[4];			// box 2's (EPOut, EPFeedback, EPIn as indexes)
 	CSidecarMIDIEP *m_pMIDIOut, *m_pMIDIIn;
 	CNcmEP *m_pNetNotify, *m_pNetIn, *m_pNetOut;
 
@@ -419,6 +438,21 @@ private:
 	u8 m_Config[sidecar_desc::kCap];
 	unsigned m_nConfig;
 	void BuildDescriptor (void);
+
+	// the two-box device (SetPair)
+	core::usbpair::Pair m_Pair;			// the pair asked for (set false: none)
+	boolean m_bTwo;					// the device has two functions (BuildDescriptor)
+	char m_Serial[24];				// "PI4", or the pair's
+	char m_BoxName[2][40];				// each function's name ("Analog Rytm MKII (Sidecar)")
+	sidecar_desc::Func m_Func2;
+	sidecar_desc::Channels m_Ch2;
+	u8 m_uchOutAlt2, m_uchInAlt2;
+	u64 m_nInPos2;					// device frames IN has sent (the generic timer's)
+	boolean m_bWin2Started;
+	unsigned m_nWin2UFrames, m_nLastFrameNo2, m_nFbBase2;
+	u64 m_nWin2Q16;
+	RebootSysEx m_Reboot2;				// the reboot request on box 2's cable
+	struct TStats2 { unsigned nOutPkts, nOutFrames, nInPkts, nInFrames, nFbSent, nMidiNoBox; } m_Stats2;
 
 	// the USB-C network
 	boolean m_bNetWanted, m_bNet;			// usbnet= on; and in the device (not an OVERBRIDGE boot)

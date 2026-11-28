@@ -40,6 +40,7 @@ static boolean SdWriteWhole (const char *pPath, const char *pData, unsigned n)
 #include "ob_follow.h"	// CObFollow::HaltResets (/status "usbhalt")
 static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build without usb=mirror (CSidecarGadget::MirrorBuilt)
 #include "device/a4.h"
+#include "device/usbpair.h"	// the Sidecar device's remembered pair (S8c)
 #include "card_pass.h"	// MIDI between the card requests
 #include "paircode_pi.h"	// the pairing code that gates the network (paircode.h)
 #include "midibridge_pi.h"	// the Rytm MIDI bridge (midibridge.h): off at every boot
@@ -74,6 +75,7 @@ extern bool g_bCardGuard;			// card_guard.cpp: testcard=1
 #endif
 
 static const char From[] = "engine";
+static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn);	// /.sidecar/usbpair.txt (S8c)
 static const char RebootMagic[] = "RYTM-REBOOT";
 static volatile boolean s_bRebootRequested = FALSE;
 static void RebootRequest (void) { s_bRebootRequested = TRUE; }   // UART IRQ: core 0's loop stops cleanly first
@@ -280,6 +282,8 @@ boolean CKernel::Initialize (void)
 		CSidecarGadget *pSidecar = new CSidecarGadget (&m_Interrupt);
 		m_nUsbModes = usb_mode::modes (CSidecarGadget::MirrorBuilt (), true);
 		ApplyUsbMode ();				// the USB-C mode (usb_mode.h): cmdline usb=, else CLASS COMPLIANT
+		// the two-box device for a remembered pair (S8c; CLASS COMPLIANT only, the gadget decides)
+		pSidecar->SetPair (LoadUsbPair (bCard, m_Options.GetAppOptionDecimal ("usbpair", 1) != 0));
 		if (pSidecar->Start ()) m_pSidecar = pSidecar;
 		else m_nUsbModes = 0;
 		const boolean bNoMirror = m_UsbMode == usb_mode::kMirror && !CSidecarGadget::MirrorBuilt ();
@@ -934,6 +938,37 @@ void CKernel::ReadPower (boolean bLog)
 
 // The CPU clock option (cpuclock.h: 1500 / 1200 / 1000 MHz). cpumhz= in /.rytm/cpu.txt (an older card's /.rytm/display.txt
 // before there is one), cmdline.txt's wins; read before the boot bench. 1500 is the board's full clock (the Pi 4's 1500; a Pi 5 keeps its own maximum).
+// The Sidecar device's remembered pair (core/device/usbpair.h, port step S8c): /.sidecar/usbpair.txt through the format
+// registry (core/fmt "usbpair"; a newer or damaged file is refused and left alone). usbpair=0 in cmdline.txt ignores it
+// (the one-box device whatever the card says). Written once two boxes are attached: with the per-slot links (S2).
+static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn)
+{
+	core::usbpair::Pair Pair;
+	memset (&Pair, 0, sizeof Pair);
+	if (!bCard || !bOn) return Pair;
+	static char Text[64];
+	FIL f;
+	UINT n = 0;
+	if (f_open (&f, "SD:/.sidecar/usbpair.txt", FA_READ) != FR_OK) return Pair;	// none: no pair seen yet
+	f_read (&f, Text, sizeof Text, &n);
+	f_close (&f);
+	const core::fmt::Format *pFmt = core::fmt::find ("usbpair");
+	core::fmt::Info Info;
+	const core::fmt::Bytes In = {(const uint8_t *) Text, (uint32_t) n};
+	const core::fmt::Status St = pFmt ? core::fmt::load (*pFmt, In, nullptr, &Info) : core::fmt::kUnreadable;
+	if ((St != core::fmt::kOk && St != core::fmt::kForeignNewer) || n == sizeof Text)
+	{
+		char Line[200];
+		if (pFmt && core::fmt::refusal (*pFmt, Info, core::usbpair::kPath, Line, sizeof Line) > 0)
+			CLogger::Get ()->Write (From, LogWarning, "%s", Line);
+		return Pair;
+	}
+	core::fmt::Sniffed Sn;
+	unsigned nBody = core::fmt::text_header (In, "usbpair", &Sn) ? Sn.body : 0;
+	if (!core::usbpair::parse (Text + nBody, (int) (n - nBody), &Pair)) memset (&Pair, 0, sizeof Pair);
+	return Pair;
+}
+
 void CKernel::LoadClock (boolean bCard)
 {
 	unsigned nMHz = 1500;
