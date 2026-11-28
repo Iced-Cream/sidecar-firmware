@@ -139,6 +139,7 @@ int main() {
   CHECK(device::by_id(device::kIdDigitakt) == &device::kDigitakt && !device::add(&device::kDigitakt));
   CHECK(device::by_id(device::kIdA4) == &device::kA4 && device::kA4.audio && device::kA4.audio->in_channels == device::kA4InChannels);
   CHECK(device::kA4.audio_by_hello && device::by_usb(device::kA4Vid, device::kA4Pid) == nullptr);   // a stock A4 claims nothing by its id
+  CHECK(device::by_usb(device::kA4Vid, device::kA4Pid, true) == &device::kA4);   // usb=mirror: the stock A4 as it is
   CHECK(device::kDigitakt.audio && device::kDigitakt.audio->ret == out::kStereoMix);
 
   printf("test_device: ok\n");
