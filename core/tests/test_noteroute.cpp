@@ -65,9 +65,9 @@ int main() {
 
   // ---- route by device and channel ----
   fresh();
-  CHECK(notes(0, 1, 9, 2, 3, 5) == 0);     // USB-A device 2, channel 4 (3), box 0's slot 5
+  CHECK(notes(0, 1, 9, 2, 3, 1) == 0);     // USB-A device 2, channel 4 (3), box 0's slot 1
   nr::feed(2, -1, 0x93, 60, 100);
-  CHECK(g_ev.size() == 1 && has(0, 5, 0x93, 60, 100));
+  CHECK(g_ev.size() == 1 && has(0, 1, 0x93, 60, 100));
   nr::feed(1, -1, 0x93, 61, 100);          // another device: no
   nr::feed(2, -1, 0x94, 62, 100);          // another channel: no
   nr::feed(2, -1, 0xF8, 0, 0);             // realtime: never
@@ -75,29 +75,29 @@ int main() {
   nr::feed(2, -1, 0xE3, 0, 80);            // bend, CC, pressure travel with the notes
   nr::feed(2, -1, 0xB3, 1, 30);
   nr::feed(2, -1, 0xD3, 40, 0);
-  CHECK(g_ev.size() == 4 && has(0, 5, 0xE3, 0, 80) && has(0, 5, 0xB3, 1, 30) && has(0, 5, 0xD3, 40, 0));
+  CHECK(g_ev.size() == 4 && has(0, 1, 0xE3, 0, 80) && has(0, 1, 0xB3, 1, 30) && has(0, 1, 0xD3, 40, 0));
   nr::feed(2, -1, 0x83, 60, 0);
-  CHECK(has(0, 5, 0x83, 60, 0) && nr::route(0, 0).held == 0);
+  CHECK(has(0, 1, 0x83, 60, 0) && nr::route(0, 0).held == 0);
   nr::feed(2, -1, 0x83, 99, 0);            // a note-off for a note never delivered goes nowhere
   CHECK(g_ev.size() == 5);
   CHECK(nr::stats(0).open == 1 && nr::stats(0).opened == 1 && nr::stats(1).open == 0);
 
   // any device, any channel
   fresh();
-  CHECK(notes(1, 2, 4, nr::kUsbAAny, nr::kAnyChan, 7) == 0);
+  CHECK(notes(1, 2, 4, nr::kUsbAAny, nr::kAnyChan, 3) == 0);
   nr::feed(0, -1, 0x90, 60, 1);
   nr::feed(3, -1, 0x9F, 61, 1);
-  CHECK(g_ev.size() == 2 && has(1, 7, 0x90, 60, 1) && has(1, 7, 0x9F, 61, 1));
+  CHECK(g_ev.size() == 2 && has(1, 3, 0x90, 60, 1) && has(1, 3, 0x9F, 61, 1));
   // note-on velocity 0 is a note-off
   nr::feed(0, -1, 0x90, 60, 0);
-  CHECK(has(1, 7, 0x90, 60, 0) && nr::route(1, 0).held == 1);
+  CHECK(has(1, 3, 0x90, 60, 0) && nr::route(1, 0).held == 1);
 
   // ---- only into the asking box: box 1's route never reaches box 0, box 0 cannot touch box 1's routes ----
   fresh();
   CHECK(notes(1, 3, 4, 0, nr::kAnyChan, 2) == 0);
   nr::feed(0, -1, 0x90, 60, 100);
   CHECK(g_ev.size() == 1 && g_ev[0].box == 1 && g_ev[0].slot == 2);
-  send(0, {nr::kRenote, 4, 4, 0, 0, nr::kAnyChan, 9});   // box 0 names route 0: its own table has none open
+  send(0, {nr::kRenote, 4, 4, 0, 0, nr::kAnyChan, 1});   // box 0 names route 0: its own table has none open
   CHECK(answer(0, 4, 4) == -nr::kBad);
   CHECK(!send(0, {nr::kUnnote, 4, nr::kEvery}));
   CHECK(nr::route(1, 0).open && nr::route(1, 0).slot == 2);
@@ -124,30 +124,30 @@ int main() {
 
   // ---- held notes: move ----
   fresh();
-  CHECK(notes(0, 8, 2, 1, 0, 4) == 0);
+  CHECK(notes(0, 8, 2, 1, 0, 1) == 0);
   nr::feed(1, -1, 0x90, 60, 100);
   nr::feed(1, -1, 0x90, 64, 100);
   nr::feed(1, -1, 0xB0, 64, 127);          // sustain down
   g_ev.clear();
-  send(0, {nr::kRenote, 9, 2, 0, 1, 0, 6});   // SELECTED moved: slot 4 -> slot 6
+  send(0, {nr::kRenote, 9, 2, 0, 1, 0, 2});   // SELECTED moved: slot 1 -> slot 2
   CHECK(answer(0, 9, 2) == 0);
-  CHECK(g_ev.size() == 3 && has(0, 4, 0x80, 60, 0) && has(0, 4, 0x80, 64, 0) && has(0, 4, 0xB0, 64, 0));
-  CHECK(nr::route(0, 0).slot == 6 && nr::route(0, 0).held == 0 && nr::stats(0).moved == 1);
+  CHECK(g_ev.size() == 3 && has(0, 1, 0x80, 60, 0) && has(0, 1, 0x80, 64, 0) && has(0, 1, 0xB0, 64, 0));
+  CHECK(nr::route(0, 0).slot == 2 && nr::route(0, 0).held == 0 && nr::stats(0).moved == 1);
   g_ev.clear();
-  nr::feed(1, -1, 0x80, 60, 0);            // the key let go after the move: nothing to slot 6 (it never had it)
+  nr::feed(1, -1, 0x80, 60, 0);            // the key let go after the move: nothing to slot 2 (it never had it)
   CHECK(g_ev.empty());
   nr::feed(1, -1, 0x90, 67, 100);
-  CHECK(g_ev.size() == 1 && has(0, 6, 0x90, 67, 100));
+  CHECK(g_ev.size() == 1 && has(0, 2, 0x90, 67, 100));
   // move by someone else / of a closed route: refused
-  send(0, {nr::kRenote, 10, 3, 0, 1, 0, 7});
+  send(0, {nr::kRenote, 10, 3, 0, 1, 0, 3});
   CHECK(answer(0, 10, 3) == -nr::kBad);
-  send(0, {nr::kRenote, 11, 2, 5, 1, 0, 7});
+  send(0, {nr::kRenote, 11, 2, 5, 1, 0, 3});
   CHECK(answer(0, 11, 2) == -nr::kBad);
 
   // ---- held notes: unroute ----
   g_ev.clear();
   CHECK(send(0, {nr::kUnnote, 2, 0}));
-  CHECK(g_ev.size() == 1 && has(0, 6, 0x80, 67, 0) && !nr::route(0, 0).open && nr::stats(0).open == 0);
+  CHECK(g_ev.size() == 1 && has(0, 2, 0x80, 67, 0) && !nr::route(0, 0).open && nr::stats(0).open == 0);
   g_ev.clear();
   nr::feed(1, -1, 0x80, 67, 0);
   CHECK(g_ev.empty());
@@ -167,29 +167,29 @@ int main() {
   CHECK(devmidi::on_midi([](int src, uint8_t s, uint8_t a, uint8_t b) { nr::feed(src, -1, s, a, b); }));
   devmidi::plugged(0, true, "KEYSTEP");
   devmidi::plugged(1, true, "LAUNCHKEY");
-  CHECK(notes(0, 1, 1, 0, nr::kAnyChan, 8) == 0);
-  CHECK(notes(1, 2, 1, 1, nr::kAnyChan, 9) == 0);
+  CHECK(notes(0, 1, 1, 0, nr::kAnyChan, 2) == 0);
+  CHECK(notes(1, 2, 1, 1, nr::kAnyChan, 3) == 0);
   devmidi::midi(0, 0x90, 48, 100);
   devmidi::midi(1, 0x90, 50, 100);
   devmidi::midi(0, 0xF8, 0, 0);
   // thru unchanged: every message forwarded as it came, routes or not
   CHECK(fwd.size() == 3 && fwd[0] == (std::vector<uint8_t>{0x90, 48, 100}) && fwd[1] == (std::vector<uint8_t>{0x90, 50, 100}) &&
         fwd[2] == (std::vector<uint8_t>{0xF8, 0, 0}));
-  CHECK(g_ev.size() == 2 && has(0, 8, 0x90, 48, 100) && has(1, 9, 0x90, 50, 100));
+  CHECK(g_ev.size() == 2 && has(0, 2, 0x90, 48, 100) && has(1, 3, 0x90, 50, 100));
   g_ev.clear();
   devmidi::plugged(0, false, "");          // device 0 pulled with its key down
-  CHECK(has(0, 8, 0x80, 48, 0) && nr::route(0, 0).held == 0 && nr::route(1, 0).held == 1);
+  CHECK(has(0, 2, 0x80, 48, 0) && nr::route(0, 0).held == 0 && nr::route(1, 0).held == 1);
   CHECK(fwd.size() == 4 && fwd[3] == (std::vector<uint8_t>{0x80, 48, 0}));   // thru's own release, as before
   // gone() covers a source whose note-offs never came (the platform's unplug path)
   g_ev.clear();
   nr::gone(1, -1);
-  CHECK(g_ev.size() == 1 && has(1, 9, 0x80, 50, 0) && nr::route(1, 0).held == 0);
+  CHECK(g_ev.size() == 1 && has(1, 3, 0x80, 50, 0) && nr::route(1, 0).held == 0);
   // thru off: the service still gets the device (devmidi's listeners), thru gets nothing
   devmidi::set_thru(false);
   fwd.clear();
   g_ev.clear();
   devmidi::midi(1, 0x90, 52, 100);
-  CHECK(fwd.empty() && g_ev.size() == 1 && has(1, 9, 0x90, 52, 100));
+  CHECK(fwd.empty() && g_ev.size() == 1 && has(1, 3, 0x90, 52, 100));
   devmidi::set_thru(true);
   devmidi::plugged(1, false, "");
 
@@ -219,22 +219,22 @@ int main() {
 
   // ---- a freed slot: held notes forgotten without note-offs, the route stays ----
   fresh();
-  CHECK(notes(0, 1, 1, 0, 0, 4) == 0);
+  CHECK(notes(0, 1, 1, 0, 0, 2) == 0);
   nr::feed(0, -1, 0x90, 60, 100);
   g_ev.clear();
-  nr::slot_freed(0, 4);
+  nr::slot_freed(0, 2);
   CHECK(g_ev.empty() && nr::route(0, 0).open && nr::route(0, 0).held == 0);
 
   // ---- one delivery per slot, however many routes match; the note-off follows the note-on's route ----
   fresh();
   CHECK(notes(0, 1, 1, nr::kUsbAAny, nr::kAnyChan, 3) == 0);
   CHECK(notes(0, 2, 2, 0, 0, 3) == 1);     // the same notes again into the same slot
-  CHECK(notes(0, 3, 3, 0, 0, 4) == 2);     // and into another slot
+  CHECK(notes(0, 3, 3, 0, 0, 2) == 2);     // and into another slot
   nr::feed(0, -1, 0x90, 60, 100);
-  CHECK(g_ev.size() == 2 && has(0, 3, 0x90, 60, 100) && has(0, 4, 0x90, 60, 100));
+  CHECK(g_ev.size() == 2 && has(0, 3, 0x90, 60, 100) && has(0, 2, 0x90, 60, 100));
   g_ev.clear();
   nr::feed(0, -1, 0x80, 60, 0);
-  CHECK(g_ev.size() == 2 && has(0, 3, 0x80, 60, 0) && has(0, 4, 0x80, 60, 0));
+  CHECK(g_ev.size() == 2 && has(0, 3, 0x80, 60, 0) && has(0, 2, 0x80, 60, 0));
   CHECK(nr::route(0, 0).held == 0 && nr::route(0, 1).held == 0 && nr::route(0, 2).held == 0);
   // the route that delivered goes: its slot hears the note end, though another route still matches
   nr::feed(0, -1, 0x90, 62, 100);
@@ -244,7 +244,7 @@ int main() {
 
   // ---- refusals: full, bad fields, malformed ----
   fresh();
-  for (int i = 0; i < nr::kRoutes; ++i) CHECK(notes(0, (uint8_t)i, 1, 0, 0, (uint8_t)i) == i);
+  for (int i = 0; i < nr::kRoutes; ++i) CHECK(notes(0, (uint8_t)i, 1, 0, 0, (uint8_t)(i % nr::kSlots)) == i);
   CHECK(notes(0, 20, 1, 0, 0, 0) == -nr::kFull);
   CHECK(notes(1, 21, 1, 0, 0, 0) == 0);    // box 1 has its own table
   CHECK(nr::stats(0).refused == 1 && nr::stats(0).last_refused == nr::kFull);

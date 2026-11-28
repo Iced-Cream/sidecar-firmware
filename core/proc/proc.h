@@ -1,32 +1,37 @@
-// core/proc/proc.h - the generic audio return (2026-11-04, the engine strip-down): kSlots processor slots between the
-// Rytm's Overbridge IN and what the Sidecar sends back on Overbridge OUT. The engine has no effect of its own: a slot is
-// whatever registers in it (C++ today; packages later, not decided). An empty slot costs nothing, and with every slot
-// empty OUT is bit for bit the pass-through it was. The master FX, the send FX, the inserts and the voices that used to
-// write into OUT stay in the tree, unwired.
+// core/proc/proc.h - the generic audio return (2026-11-04, the engine strip-down): kSlots processor slots between a
+// box's Overbridge IN and what the Sidecar sends back on its Overbridge OUT. The engine has no effect of its own: a slot
+// is whatever registers in it (a library block, core/dsp; shipped code, core/code). An empty slot costs nothing, and
+// with every slot empty OUT is bit for bit the pass-through it was.
 //
-// Parameters: one generic sink, set_param(slot, param, value): what the slot holds decides what a param means. The
+// Per box (S8d, decided 2026-11-28, scope section 8): each connected box (box 0 / box 1, the link slots) has its own
+// instance: its own kSlots slots, parameter queue, block count and stats. A box's slots run on that box's render side
+// (its OUT fill, on its own clock) and see only its own IN / OUT; nothing is shared between the two instances.
+//
+// Parameters: one generic sink, set_param(box, slot, param, value): what the slot holds decides what a param means. The
 // Pi-side lock service and the host link feed it, never knowing what a slot holds. Values are 14 bits (0..16383, as the
 // host link's two 7-bit bytes); params 0..kParams-1. A value for an empty slot, or past kParams, is dropped.
 //
-// Threads: register_slot / clear_slot / set_param / midi on the control side (the Pi's core 3, one producer). process() on the
-// render side (one consumer): it drains the parameter queue first, then runs each filled slot in order. Portable.
+// Threads: register_slot / clear_slot / set_param / midi / link_reset on the control side (the Pi's core 3, one producer
+// for every box). begin / run / end / process of box b on b's render side (one consumer): begin() drains b's queue,
+// then each filled slot runs. Portable.
 #pragma once
 #include <stdint.h>
 
 namespace core {
 namespace proc {
 
-constexpr int kSlots = 16;          // 4 until the send FX phase (2026-11-05): graphs of library blocks (core/dsp)
+constexpr int kBoxes = 2;           // instances: one a connected box (the link slots 0 / 1)
+constexpr int kSlots = 4;           // a box's (16 for the one Rytm from 2026-11-05; 4 a box, decided 2026-11-28)
 constexpr int kParams = 64;
-constexpr int kChannels = 12;       // Overbridge: 12 IN, 12 OUT
+constexpr int kChannels = 12;       // Overbridge: 12 IN, 12 OUT (the engine's frame; shipped code's ABI, core/code)
 constexpr int kMaxFrames = 256;     // frames a process() call may carry
 
 constexpr int kSlotIO = 2;          // each slot's own input and output channels (L, R): the route's slot channels
-// One block: in[c][i] the Rytm's IN channel c (read only), out[c][i] what goes back on OUT channel c. A processor adds to
-// out (others may have written there before it); it never clears it. sin[k] is this slot's own input channel k (what
-// the route's points to the slot summed; read only), sout[k] its own output channel k (zeroed before the slot runs;
-// the route's points from the slot take it on to OUT, core/route). process() sets sin / sout for each slot in turn;
-// both null when the engine has no slot channels.
+// One block: in[c][i] the box's IN channel c (read only), out[c][i] what goes back on its OUT channel c. A processor adds
+// to out (others may have written there before it); it never clears it. sin[k] is this slot's own input channel k
+// (what the route's points to the slot summed; read only), sout[k] its own output channel k (zeroed before the slot
+// runs; the route's points from the slot take it on to OUT, core/route). run() sets sin / sout for each slot in turn;
+// both null when the engine has no slot channels. (The layout is shipped code's scx_io: core/code checks it.)
 struct Block {
   const float* in[kChannels];
   float* out[kChannels];
@@ -39,33 +44,51 @@ class Proc {
   virtual ~Proc() {}
   virtual void process(const Block& b) = 0;            // render side
   virtual void set_param(int param, int value14) = 0;  // render side, from the queue, before process()
-  virtual void link_reset() {}                         // the Rytm's link went down / came up: tails cleared
+  virtual void link_reset() {}                         // the box's link went down / came up: tails cleared
   // a message from a USB-A MIDI device (core/devmidi; src its number), render side, from the queue, before process()
   virtual void midi(int src, uint8_t status, uint8_t d1, uint8_t d2) {}
   virtual const char* name() const = 0;
 };
 
-bool register_slot(int slot, Proc* p);   // false: slot out of range or taken
-void clear_slot(int slot);               // the slot empty from the next block on (the Proc is not deleted here)
-Proc* slot(int slot);                    // what is registered, null for empty
-bool any();                              // a slot is filled: process() has work
-bool set_param(int slot, int param, int value14);   // queued; false: dropped (empty slot, range, queue full)
-void link_reset();                       // every filled slot's link_reset(), on the render side (queued)
-bool midi(int src, uint8_t status, uint8_t d1, uint8_t d2);   // to every filled slot (queued); false: none, queue full
+// box: 0 .. kBoxes - 1; out of range: refused / nothing / null, whatever the call returns.
+bool register_slot(int box, int slot, Proc* p);   // false: box / slot out of range or taken
+void clear_slot(int box, int slot);               // the slot empty from the box's next block on (the Proc is not deleted)
+Proc* slot(int box, int slot);                    // what is registered, null for empty
+bool any(int box);                                // a slot of the box is filled: its process() has work
+bool set_param(int box, int slot, int param, int value14);   // queued; false: dropped (empty slot, range, queue full)
+void link_reset(int box);                         // every filled slot's link_reset() of the box, on its render side
+bool midi(int box, int src, uint8_t status, uint8_t d1, uint8_t d2);   // to every filled slot of the box (queued)
 
-// Render side, once a block: begin() drains the parameter queue, run() runs one slot (if filled) with its own channels
-// (slot_in / slot_out: kSlots x kSlotIO buffers, slot s channel k at [kSlotIO s + k], route.h's slot channel
-// numbering; null: none), end() closes the block. The engine calls run() in the route's graph order (core/route order).
-void begin();
-void run(int slot, const Block& b, float* const* slot_in, float* const* slot_out);
-void end();
+// Box b's render side, once a block: begin() drains its queue, run() runs one of its slots (if filled) with the slot's
+// own channels (slot_in / slot_out: kSlots x kSlotIO buffers, slot s channel k at [kSlotIO s + k], route.h's slot
+// channel numbering; null: none), end() closes the block. The engine calls run() in the box's route graph order.
+void begin(int box);
+void run(int box, int slot, const Block& b, float* const* slot_in, float* const* slot_out);
+void end(int box);
 // all three, every slot in slot order
-void process(const Block& b, float* const* slot_in = nullptr, float* const* slot_out = nullptr);
-// control side, after clear_slot(s): the render side can no longer be inside s's Proc (it is between blocks, or began
-// one after the clear); false: ask again later. What a cleared Proc's memory may be reused after.
-bool released(int slot);
+void process(int box, const Block& b, float* const* slot_in = nullptr, float* const* slot_out = nullptr);
+// control side, after clear_slot(box, s): the box's render side can no longer be inside s's Proc (it is between blocks,
+// or began one after the clear); false: ask again later. What a cleared Proc's memory may be reused after.
+bool released(int box, int slot);
 
 struct Stats { uint32_t params, dropped, blocks, midi; };
-Stats stats();
+Stats stats(int box);
+
+// ---- box 0's, for the callers not yet per box (core/dsp, core/locks/locks_bind, core/devmidi, core/generic, the Pi's
+// audio_return / bridge). Temporary: deleted with the audio_return.h hookup after S2 (two links), so the compiler lists
+// every caller left. ----
+inline bool register_slot(int s, Proc* p) { return register_slot(0, s, p); }
+inline void clear_slot(int s) { clear_slot(0, s); }
+inline Proc* slot(int s) { return slot(0, s); }
+inline bool any() { return any(0); }
+inline bool set_param(int s, int param, int value14) { return set_param(0, s, param, value14); }
+inline void link_reset() { link_reset(0); }
+inline bool midi(int src, uint8_t status, uint8_t d1, uint8_t d2) { return midi(0, src, status, d1, d2); }
+inline void begin() { begin(0); }
+inline void run(int s, const Block& b, float* const* slot_in, float* const* slot_out) { run(0, s, b, slot_in, slot_out); }
+inline void end() { end(0); }
+inline void process(const Block& b, float* const* slot_in = nullptr, float* const* slot_out = nullptr) { process(0, b, slot_in, slot_out); }
+inline bool released(int s) { return released(0, s); }
+inline Stats stats() { return stats(0); }
 }  // namespace proc
 }  // namespace core
