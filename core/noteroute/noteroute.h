@@ -10,7 +10,7 @@
 // the notes. Not realtime (clock, transport: core/clock and the USB-A output rules), no SysEx.
 //
 // Decisions (2026-11-28, S8l):
-//   - "its own box's slots" = the asking box's processor slots, numbered 0..15 in that box. A route can only name a slot
+//   - "its own box's slots" = the asking box's processor slots, numbered 0..kSlots-1 (0..3) in that box. A route can only name a slot
 //     of the box that asked: the box is the link the request came on, never a field of the request.
 //   - Sources: 0..3 a USB-A device in plug order (devmidi's src), 0F any USB-A device, 10 the asking box's own USB-C
 //     MIDI port. Another box's USB-C port cannot be routed (the S8c rule: the computer's MIDI reaches only that port's
@@ -53,12 +53,14 @@
 #pragma once
 #include <stdint.h>
 
+#include "../proc/proc.h"
+
 namespace core {
 namespace noteroute {
 
-constexpr int kBoxes = 2;        // the Pi's box slots
+constexpr int kBoxes = proc::kBoxes;   // the Pi's box slots
 constexpr int kRoutes = 8;       // per box
-constexpr int kSlots = 16;       // a box's processor slots (core/proc kSlots)
+constexpr int kSlots = proc::kSlots;   // a box's processor slots (core/proc kSlots: 4 a box, S8d)
 constexpr int kUsbADevices = 4;  // core/devmidi kSrcs
 constexpr int kNameLen = 24;     // core/devmidi kNameLen
 constexpr uint8_t kUsbAAny = 0x0F, kUsbC = 0x10, kAnyChan = 0x7F, kEvery = 0x7F, kUnasked = 0x7F;
