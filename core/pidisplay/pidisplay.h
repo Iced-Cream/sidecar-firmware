@@ -3,7 +3,7 @@
 // keys back), drawn scaled up on a panel the Pi drives, with ONE Pi-wide stack that clients of both boxes push onto.
 // No LVGL and no pages of its own: an idle frame when the stack is empty, a soft-key bar for touches.
 //
-// The stack follows the box stacks' rules (Projects\Sidecar\notes\design-s8h-screen-stack-status-2026-11-28.md section 2):
+// The stack follows the box stacks' rules (the S8h screen stack design, section 2):
 //   - every request goes on top (the latest request is shown and takes the keys); a client already on the stack is moved to
 //     the top (no duplicates); at most kDepth entries;
 //   - the entry below keeps its state and gets no draw or key calls while covered;
@@ -69,7 +69,8 @@ bool on_stack(int slot, const screen::Client* c);
 void redraw();                                   // the top's frame changed: drawn at the next tick (also polled, kPollMs)
 
 // ---- Pi-wide popups (the pairing code): over the top entry, every touch ends them. hold_ms 0 = 0.8 s, at most 30 s.
-// False: no panel attached (nothing is kept for later).
+// The same text asked again inside its hold changes nothing (not extended, not raised again after a touch ended it);
+// popup_end clears that. False: no panel attached (nothing is kept for later).
 bool popup(const char* l1, const char* l2 = nullptr, uint32_t hold_ms = 0);
 void popup_end();
 bool popup_up();

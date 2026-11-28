@@ -18,12 +18,13 @@ clients of both boxes push onto. There are no LVGL pages any more (the old `pi/u
   only (Rytm codes 0x40..0x45 until S8h's per-box key tables; `pidisplay::set_keymap`). CLOSE closes the top entry. A
   touch on the page itself does nothing. No encoders.
 - **Pi-wide popups:** the pairing code (`bridge::pair_popup`) draws over whatever is on top, as on the boxes' screens. Any
-  touch ends it and goes no further.
+  touch ends it and goes no further. The pairing code's retries (a second apart while a box refuses it, or with no box
+  at all) neither extend it nor bring it back after a touch; a new code or a new ask after it was taken off does.
 
 ## The stack
 
-The rules are the box stacks' (`Projects\Sidecar\notes\design-s8h-screen-stack-status-2026-11-28.md` section 2), held on
-the Pi because no box owns this screen (`core/pidisplay/pidisplay.h`):
+The rules are the box stacks' (the S8h screen stack design, section 2), held on the Pi because no box owns this screen
+(`core/pidisplay/pidisplay.h`):
 
 - Every request goes on top; a client already on the stack moves to the top. At most 8 entries.
 - A covered entry keeps its state and gets no draw or key calls.
