@@ -565,8 +565,9 @@ def decode_note_route(payload):
 #              1A SCRCLOSED <id>                 the client's entry left the stack (covered is not closed)
 #              1B SCRKEYS <box type> <table ver> once per hello: the box's key-code table (1 Rytm MKII, 2 A4 MKII)
 #              1C STATUS <seq> <groups>          ask for the Pi status; groups bit 0 this box, 1 the other box, 2 Pi-wide
-#   Pi -> box  58 SCRCLIENTS <seq | 7F> <n> {<id 0..15> <name 8, space padded>} x n   the list; 7F unsolicited, when it
-#                                                changes
+#   Pi -> box  58 SCRCLIENTS <seq | 7F> <n> {<id 0..15> <name 8, space padded>} x n   the list; 7F unsolicited: at once
+#                                                after a hello with bit 4 (the box sends nothing of 18..1C before
+#                                                it: an older Pi's store would answer 7F STATUS) and when it changes
 #              5A SCRWANT <id> <1 open | 0 close>   a Pi client opens its own page (pushed on top; allowed, the docs
 #                                                recommend that the box opens pages) or closes itself
 #              5C STATUS <seq> <part 0..> <nparts> <TLV ...>   the status, at most SCR_STATUS_PART TLV bytes a part; an

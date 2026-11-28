@@ -102,18 +102,20 @@ int main() {
   // a box without the stack (caps 1): the single-client screen as before, 51 18..1B still answered but no stack
   in({0x35, 1, 0, 100, 1});
   CHECK(!screen::stack() && screen::top() == screen::kNone);
-  CHECK(!screen::want(&kA, true) && sent_op(0x5A) == 0);
+  CHECK(!screen::want(&kA, true) && sent_op(0x5A) == 0 && sent_op(0x58) == 0);
 
   // the stack's box: hello with caps bit 4 (and 36)
   run(4000);
   g_out.clear();
   in({0x35, 1, 0, 100, 1 | screen::kCapsStack});
   CHECK(screen::stack() && screen::top() == screen::kNone && !screen::open());
+  const std::vector<uint8_t>* l = last_op(0x58);   // the answer to bit 4: the list, unsolicited
+  CHECK(l && (*l)[7] == 0x7F && (*l)[8] == 2);
   run(4000);   // the splash, done
   // 18 SCRLIST: 58 with both, names upper case and space padded
   g_out.clear();
   op({0x18, 9});
-  const std::vector<uint8_t>* l = last_op(0x58);
+  l = last_op(0x58);
   CHECK(l && l->size() == 8 + 2 + 2 * 9 && (*l)[7] == 9 && (*l)[8] == 2);
   CHECK(l && (*l)[9] == 0 && !memcmp(&(*l)[10], "MENU    ", 8) && (*l)[18] == 1 && !memcmp(&(*l)[19], "SCOPES  ", 8));
   // 1B SCRKEYS

@@ -33,13 +33,14 @@ struct Client {
 constexpr int kMaskBytes = 3 + 37;
 void set_client(const Client* c);   // null: none (a page the Rytm opens goes back to stock); also registers it (below)
 const Client* client();             // the one drawing now: the stack's top client, else set_client's
-void request(bool open);            // 3A 0 <open>: the host opens / closes the page (a box without the stack)
+void request(bool open);            // 3A 0 <open>: the host opens / closes the page; with the stack, want(set_client's)
 void redraw();                      // the client's frame changed: drawn at the next tick (at most every 25 ms)
 bool open();
 
 // The screen stack (S8h; sim/protocol.py 51 ops 18-1C / 58-5C). A box whose hello (35) has caps bit 4 holds a stack of
 // open pages, box-drawn and Pi-drawn, and tells the Pi which Pi client is on top (19); the Pi draws only that one and
-// gives it the keys. Clients register here and get an id 0..15 the box lists (18 -> 58, again unsolicited on a change).
+// gives it the keys. Clients register here and get an id 0..15 the box lists: 58 unsolicited (7F) in answer to the hello's
+// bit 4 (so the box knows this Pi runs the stack: an older Pi gets nothing of 18..1C) and on a change, and 18 -> 58.
 // A top client gets opened(true) the first time and shown(true); covered, shown(false) and nothing more (no frames, no
 // keys, state kept); its entry leaving the box's stack (1A) gives opened(false). A box without bit 4: set_client's
 // client alone, through 30 / 3A as before. A new hello closes every client (opened(false)); the box sends its stack

@@ -418,6 +418,10 @@ bool store_op(const uint8_t* m, int n) {
 }
 const Client* client() { return cur(); }
 void request(bool on) {
+  if (s.stack) {   // the stack's box: the Pi never sends 3A, set_client's client asks through 5A
+    if (s.client) want(s.client, on);
+    return;
+  }
   uint8_t b[2] = {0, (uint8_t)(on ? 1 : 0)};
   send_short(kOpen, b, 2);
 }
@@ -505,6 +509,7 @@ bool sysex(const uint8_t* d, int len) {
       s.caps36 = (b[2] & 1) != 0, s.caps = b[2];
       if ((b[2] & kCapsStack) || s.stack) {   // the stack's box (or one before it on this link): every client closed
         stack_hello((b[2] & kCapsStack) != 0);
+        if (s.stack) send_list(kNone);   // the answer to bit 4: the box knows this Pi runs the stack (and syncs)
         s.sent_valid = false, s.mask_valid = false, s.splash = false, s.clock_set = false;
         if (!(s.popup && s.popup_over && s.caps36)) s.popup = false;
         s.popup_clock = false;
