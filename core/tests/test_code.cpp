@@ -550,8 +550,8 @@ int main() {
   CHECK(kv::link::attach_generic());
   test_check();
 
-  void* dsp_arena = std::aligned_alloc(64, (size_t)dsp::kSlots * dsp::kSlotBytes);
-  CHECK(dsp::begin(dsp_arena, (size_t)dsp::kSlots * dsp::kSlotBytes));
+  void* dsp_arena = std::aligned_alloc(64, dsp::kArenaSlots * dsp::kSlotBytes);
+  CHECK(dsp::begin(dsp_arena, dsp::kArenaSlots * dsp::kSlotBytes));
   // the code arena: 2 MB, 64 KB aligned, from mmap so mprotect applies
   const size_t arena_n = 2u << 20;
   uint8_t* raw = (uint8_t*)mmap(nullptr, arena_n + code::kUnit, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

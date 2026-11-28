@@ -229,10 +229,10 @@ int main() {
   CHECK(kv::link::attach_generic());
   test_primitives();
 
-  // the arena: 16 x 1 MiB, 64-byte aligned
-  void* arena = std::aligned_alloc(64, (size_t)dsp::kSlots * dsp::kSlotBytes);
+  // the arena: every box's slots (2 x 4) x 1 MiB, 64-byte aligned
+  void* arena = std::aligned_alloc(64, dsp::kArenaSlots * dsp::kSlotBytes);
   CHECK(!dsp::begin(arena, dsp::kSlotBytes));
-  CHECK(dsp::begin(arena, (size_t)dsp::kSlots * dsp::kSlotBytes));
+  CHECK(dsp::begin(arena, dsp::kArenaSlots * dsp::kSlotBytes));
 
   // INFO: the library, a block's params
   send({0x32, 1, 0, 0, 0});
@@ -245,26 +245,26 @@ int main() {
   a = answers();
   CHECK(a.size() == 1 && a[0][11] == 0 && a[0][12] == 0);   // past the end: an empty name, 0 params
 
-  // PLACE: refusals, then a DELAY anywhere (slot 0) and a FILTER in slot 5
+  // PLACE: refusals, then a DELAY anywhere (slot 0) and a FILTER in slot 3 (the last of a box's 4)
   CHECK(place(1, 9, 0x7F, "NOPE") == -dsp::kUnknown);
-  CHECK(place(2, 9, 16, "DELAY") == -dsp::kBad);
+  CHECK(place(2, 9, dsp::kSlots, "DELAY") == -dsp::kBad);
   CHECK(place(3, 9, 0x7F, "DELAY") == 0);
   CHECK(place(4, 9, 0, "FILTER") == -dsp::kFull);
-  CHECK(place(5, 9, 5, "FILTER") == 5);
-  CHECK(dsp::slot(0).state == dsp::kPlacedState && !strcmp(dsp::slot(0).block, "DELAY") && dsp::slot(5).owner == 9);
+  CHECK(place(5, 9, 3, "FILTER") == 3);
+  CHECK(dsp::slot(0).state == dsp::kPlacedState && !strcmp(dsp::slot(0).block, "DELAY") && dsp::slot(3).owner == 9);
   CHECK(proc::slot(0) && !strcmp(proc::slot(0)->name(), "DELAY") && dsp::stats().used == 2);
 
-  // a graph: SD stem (IN 3) -> DELAY (slot 0) -> FILTER (slot 5) -> MAIN FX L/R; the DELAY at 10 ms, no feedback; the
+  // a graph: SD stem (IN 3) -> DELAY (slot 0) -> FILTER (slot 3) -> MAIN FX L/R; the DELAY at 10 ms, no feedback; the
   // FILTER wide open. An impulse on SD comes out on MAIN FX 480 frames later.
   int v10 = (int)std::lround(16383.0 * std::log(10.0 / 0.05) / std::log(2000.0 / 0.05));
   base(9, 0, 0, {v10, 0});
   CHECK(rt(10, 9, 3, route::slot_chan(0, 0), 8192) >= 0);
   CHECK(rt(11, 9, 3, route::slot_chan(0, 1), 8192) >= 0);
-  CHECK(rt(12, 9, route::slot_chan(0, 0), route::slot_chan(5, 0), 8192) >= 0);
-  CHECK(rt(13, 9, route::slot_chan(0, 1), route::slot_chan(5, 1), 8192) >= 0);
-  CHECK(rt(14, 9, route::slot_chan(5, 0), 2, 8192) >= 0);
-  CHECK(rt(15, 9, route::slot_chan(5, 1), 3, 8192) >= 0);
-  CHECK(rt(16, 9, route::slot_chan(5, 0), route::slot_chan(0, 0), 8192) == -route::kLoop);   // no loops in a graph
+  CHECK(rt(12, 9, route::slot_chan(0, 0), route::slot_chan(3, 0), 8192) >= 0);
+  CHECK(rt(13, 9, route::slot_chan(0, 1), route::slot_chan(3, 1), 8192) >= 0);
+  CHECK(rt(14, 9, route::slot_chan(3, 0), 2, 8192) >= 0);
+  CHECK(rt(15, 9, route::slot_chan(3, 1), 3, 8192) >= 0);
+  CHECK(rt(16, 9, route::slot_chan(3, 0), route::slot_chan(0, 0), 8192) == -route::kLoop);   // no loops in a graph
   quiet_in();
   for (int i = 0; i < 400; ++i) block(128);   // ramps in, the DELAY's time settles
   std::vector<float> fx;
@@ -289,7 +289,7 @@ int main() {
   CHECK(dsp::slot(0).state == dsp::kFading);
   CHECK(place(20, 9, 0, "DELAY") == -dsp::kFull);   // not free until it is gone
   for (int i = 0; i < 4; ++i) { quiet_in(); block(128); answers(); }
-  CHECK(dsp::slot(0).state == dsp::kEmpty && !proc::slot(0) && dsp::slot(5).state == dsp::kPlacedState);
+  CHECK(dsp::slot(0).state == dsp::kEmpty && !proc::slot(0) && dsp::slot(3).state == dsp::kPlacedState);
   CHECK(route::point(0).open == false && route::point(4).open);   // the FILTER's return stays
   CHECK(place(21, 9, 0, "SHAPER") == 0);
   // another owner's FREE does nothing

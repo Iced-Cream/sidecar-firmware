@@ -425,19 +425,32 @@ MIX_REPORT = 0x50
 #                 12 LOCK <set> <step> <param> <hi> <lo> | 13 CLEAR <set> <step|7F> <param|7F>
 #                 14 TABLE <set> <n> {<step> <mask 3> {<hi> <lo>} x popcount} | 15 DROP <set>
 #                 A hello (35) forgets every set: the Rytm declares them again.
-#   the audio route (the control core's, core/route/route.h; the audio route phase 2026-11-04): a patch point adds one
-#   Overbridge IN channel (2-9 the voice stems BD SD RS/CP BT LT MT/HT CH/OH CY/CB, 10-11 AUDIO IN; MAIN 0-1 never) onto
-#   one OUT channel (0-1 MAIN, 2-3 MAIN FX, 4-11 the voice inputs) at a gain (14 bits, 8192 unity, 16383 +6 dB; 5 ms
-#   ramps). The Pi hands out the point (0..15) and keeps its owner (any 7-bit id the mod picks); a lock set on target 4
-#   reaches the gains (param = point). The companion's HELLO closes every point.
-#   Rytm -> host  20 ROUTE <seq> <owner> <src> <dst> <gain hi> <lo> | 21 MOVE <seq> <owner> <point> <src> <dst>
+#   the audio route (the control core's, core/route/route.h; the audio route phase 2026-11-04; per box S8d 2026-11-28):
+#   each box has its own route on its own link, no cross-box points. A patch point adds one of the box's Overbridge IN
+#   channels onto one of its OUT channels at a gain (14 bits, 8192 unity, 16383 +6 dB; 5 ms ramps). The Rytm: IN 2-9
+#   the voice stems BD SD RS/CP BT LT MT/HT CH/OH CY/CB, 10-11 AUDIO IN (MAIN 0-1 never); OUT 0-1 MAIN, 2-3 MAIN FX,
+#   4-11 the voice inputs. Another box: the channels its profile lists (the A4: IN 2-5 tracks 1-4, 10-11 INPUT; OUT 0-1
+#   MAIN, 2-5 tracks 1-4). 12 + 2 s + k is the box's processor slot s's channel k (s 0-3, k 0 L / 1 R): 0..19 in all.
+#   The Pi hands out the point (0..15 a box) and keeps its owner (any 7-bit id the mod picks); a lock set on target 64
+#   reaches the gains (param = point). The box's companion HELLO closes every point of that box.
+#   box -> host   20 ROUTE <seq> <owner> <src> <dst> <gain hi> <lo> | 21 MOVE <seq> <owner> <point> <src> <dst>
 #                 22 UNROUTE <owner> <point | 7F every point of owner> | 23 GAIN <owner> <point> <hi> <lo>
-#   host -> Rytm  60 ROUTED <seq> <owner> <point> (ROUTE, MOVE) | 61 REFUSED <seq> <owner> <code>: 3 full, 5 bad (MAIN as a source, a
-#                 channel out of range, not the owner), 7 loop (a voice stem back into its own input, or a cycle through
-#                 other voices' inputs)
+#   host -> box   60 ROUTED <seq> <owner> <point> (ROUTE, MOVE) | 61 REFUSED <seq> <owner> <code>: 3 full, 5 bad (MAIN as a source, a
+#                 channel the box does not have, not the owner), 7 loop (a voice stem back into its own input, or a cycle
+#                 through other voices' inputs or processor slots)
+#   the processor slots' blocks (core/dsp/dsp.h, per box): 30 PLACE <seq> <owner> <slot 0-3 | 7F> <name> | 31 FREE
+#                 <owner> <slot | 7F> | 32 INFO <seq> <what> <a> <b>; host -> box 70 PLACED | 71 REFUSED | 72 TEXT
 STORE = 0x51
 ROUTE, MOVE, UNROUTE, ROUTE_GAIN, ROUTED, ROUTE_REFUSED = 0x20, 0x21, 0x22, 0x23, 0x60, 0x61
 ROUTE_FULL, ROUTE_BAD, ROUTE_LOOP = 3, 5, 7
+ROUTE_POINTS, PROC_SLOTS, ROUTE_TARGET = 16, 4, 64   # a box's
+PLACE, FREE, DSP_INFO, PLACED, DSP_REFUSED, DSP_TEXT = 0x30, 0x31, 0x32, 0x70, 0x71, 0x72
+
+
+def route_slot_chan(slot, k):
+    """A box's processor slot s channel k (0 L / 1 R) as a route src / dst: 12 + 2 s + k."""
+    assert 0 <= slot < PROC_SLOTS and k in (0, 1)
+    return 12 + 2 * slot + k
 
 # 51 note routes (2026-11-28, generic-two-box S8l; core/noteroute/noteroute.h): a box's mod asks for a keyboard's notes
 # (a USB-A MIDI device, or the computer's MIDI on the box's own USB-C port, by device and channel) to go to one of its own

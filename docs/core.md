@@ -13,7 +13,7 @@ Since the strip-down of 2026-11-04 this is all of it. The voice engine's core (t
 | `screen/` | the remote screen as a transport (30-3F): the Rytm's hello and caps, the connect splash, popups (a status popup waits for a closed page; the pairing code's modal goes `over` one), one client that draws pages |
 | `ui/` | the 1-bit drawing the screen and a client use (`core/ui/README.md`) |
 | `clock/` | the Rytm's step clock (2C) and transport (2D): pattern, BPM, the tracks' steps |
-| `proc/` | the audio return's processor slots: four `Proc` slots between Overbridge IN and OUT, their parameters and link reset; empty by default |
+| `proc/` | the audio return's processor slots: one instance a box (box 0 / box 1), each four `Proc` slots between that box's Overbridge IN and OUT, their parameters and link reset; empty by default |
 | `browse/` | 0D -> 0E: a folder of the card's `/Samples` for the Rytm's file browser (rytm-mods 0023), read on the card core a few entries a step |
 | `devmidi/` | the USB-A MIDI devices: plug / unplug, their channel and realtime messages to the Rytm (thru), to the slots (`Proc::midi`) and to listeners; held notes released at an unplug |
 | `kv/` | 51 STORE: the record store on the card (`kv.h`, `kv_card.*`), its link to the host (`link.*`: answers from `host_step`, card ops on the card core, 04 NAME the project's name and ID: `project_name`, `on_name`) |
@@ -50,4 +50,4 @@ Every other command is counted (`gen::stats`: messages, dropped, the last droppe
 
 ## Tests
 
-`make -C core test` builds every `tests/test_*.cpp` against the core's sources and ends `ALL CORE TESTS PASS`: the router (`test_generic`: drops, STORE, the clock, the hello and the screen, the pairing modal over an open page), the device profiles (`test_device`), the browse and the USB-A devices (`test_browse_devmidi`), the clock and the slots (`test_clock_proc`), the record store and its link (`test_kv`, `test_store_link`, `test_store_generic`), the locks (`test_locks`, `test_locks_bind`), the RAM store (`test_store`) and fmt (`test_fmt`). `tools/run_portable_tests.sh` runs these with the Pi engine's portable tests.
+`make -C core test` builds every `tests/test_*.cpp` against the core's sources and ends `ALL CORE TESTS PASS`: the router (`test_generic`: drops, STORE, the clock, the hello and the screen, the pairing modal over an open page), the device profiles (`test_device`), the browse and the USB-A devices (`test_browse_devmidi`), the clock and the slots (`test_clock_proc`), the record store and its link (`test_kv`, `test_store_link`, `test_store_generic`), the locks (`test_locks`, `test_locks_bind`), the audio route and the DSP slots (`test_route`, `test_dsp`; per box: `test_route_boxes`), the RAM store (`test_store`) and fmt (`test_fmt`). `tools/run_portable_tests.sh` runs these with the Pi engine's portable tests.
