@@ -309,6 +309,32 @@ int main() {
   run(30);
   CHECK(canvas_px(24, 16) == pd::kPaper && canvas_px(0, 8) == pd::kInk);
 
+  // ---- the same popup asked again (paircode_pi retries a second at a time while a box refuses): inside its hold it is
+  // neither extended nor raised again after a touch ended it; after its hold, or after popup_end, it shows again
+  fresh();
+  run(30);
+  pd::popup("PAIR", "1234 5678", 500);
+  run(300);
+  pd::popup("PAIR", "1234 5678", 500);
+  run(300);
+  CHECK(!pd::popup_up());   // not extended
+  pd::popup("PAIR", "1234 5678", 500);
+  CHECK(pd::popup_up());    // past its hold: shown again
+  tap(pd::kYes);
+  CHECK(!pd::popup_up());
+  run(100);
+  pd::popup("PAIR", "1234 5678", 500);
+  CHECK(!pd::popup_up());   // dismissed: a retry does not bring it back
+  pd::popup("PAIR", "8765 4321", 500);
+  CHECK(pd::popup_up());    // a new code does
+  pd::popup_end();
+  pd::popup("PAIR", "8765 4321", 500);
+  CHECK(pd::popup_up());    // asked off, then asked again
+  pd::popup_end();
+  pd::reset();
+  setup();
+  CHECK(!pd::popup("PAIR", "1", 500) && !pd::popup_up());   // no panel: nothing kept for later
+
   // ---- the address on the idle frame
   fresh();
   pd::set_address("192.168.1.20");

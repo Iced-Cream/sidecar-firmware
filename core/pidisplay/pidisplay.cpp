@@ -33,6 +33,8 @@ struct S {
   uint32_t last_tick, last_draw;
   bool popup, popup_clock;
   uint32_t popup_t0, popup_ms;
+  bool popup_window;     // the same popup asked again inside its hold changes nothing (a retry loop, a dismissed one)
+  uint32_t popup_from;   // the tick clock when it was asked
   char popup_l1[kTextLen + 1], popup_l2[kTextLen + 1];
   bool finger, swallow;
   int pressed = -1;                // the soft key held, -1 none
@@ -241,6 +243,10 @@ void redraw() { s.dirty = true; }
 
 bool popup(const char* l1, const char* l2, uint32_t hold_ms) {
   if (!s.have) return false;   // no panel: nothing owed for later
+  if (s.popup_window && !strcmp(s.popup_l1, l1 ? l1 : "") && !strcmp(s.popup_l2, l2 ? l2 : "") &&
+      s.last_tick - s.popup_from < (s.popup_ms ? s.popup_ms : kPopupMs))
+    return true;   // the same one again inside its hold: neither extended nor raised again after a touch ended it
+  s.popup_window = true, s.popup_from = s.last_tick;
   sniprintf(s.popup_l1, sizeof s.popup_l1, "%s", l1 ? l1 : "");
   sniprintf(s.popup_l2, sizeof s.popup_l2, "%s", l2 ? l2 : "");
   s.popup_ms = hold_ms > kPopupMaxMs ? kPopupMaxMs : hold_ms;
@@ -249,6 +255,7 @@ bool popup(const char* l1, const char* l2, uint32_t hold_ms) {
   return true;
 }
 void popup_end() {
+  s.popup_window = false;   // asked off (a device paired): the next ask shows it again
   if (!s.popup) return;
   s.popup = false, s.dirty = true;
 }
@@ -277,8 +284,8 @@ void touch(int x, int y, bool down) {
   s.finger = down;
   if (down) {
     s.st.touches++;
-    if (s.popup) {   // the touch only ends the popup
-      popup_end();
+    if (s.popup) {   // the touch only ends the popup (its window stays: a retry of it does not bring it back)
+      s.popup = false, s.dirty = true;
       s.swallow = true;
       return;
     }

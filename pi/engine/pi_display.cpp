@@ -18,7 +18,7 @@
 #include <circle/util.h>
 
 #include "bridge.h"
-#include "pidisplay/touch_cal.h"
+#include "pidisplay/touch_in.h"
 
 LOGMODULE ("display");
 
@@ -57,73 +57,34 @@ struct TState
 	CDevice		*pDsiTouch;
 	unsigned	nDsiInvert;		// cmdline dsitouch_inv: 1 x, 2 y
 	const char	*pSource;		// the touch source last logged
-	unsigned	nLogMaxX, nLogMaxY;	// the USB touch's logical maxima (its descriptor), 0: not known
-	unsigned	nRawMax;		// auto: 0 (raw = pixels), 4095 or 32767
-	boolean		bCal;
 	touch_cal_t	Cal;
-
-	// core 0 (the USB IRQ, the DSI poll) -> the control core (TakeTouch)
-	volatile u32	nPointer;		// pressed << 31 | y << 16 | x (panel pixels)
-	volatile u32	nSeq;			// bumped per event
-	volatile u32	nDownSeq;		// fingers down so far: a tap shorter than one read still shows
-	u32		nReadSeq, nReadDown;	// the control core's
-	boolean		bTapUp;			// TakeTouch owes the release of a short tap
+	core::pidisplay::touchin::RawMap Raw;	// raw -> panel pixels (touch_in.h)
+	core::pidisplay::touchin::Words Words;	// core 0 (the USB IRQ, the DSI poll) -> the control core (TakeTouch)
 };
 TState s;
 
-void Map (unsigned nRawX, unsigned nRawY, int *pX, int *pY)
-{
-	if (s.bCal)
-	{
-		touch_cal_map (&s.Cal, nRawX, nRawY, (int) s.nWidth, (int) s.nHeight, pX, pY);
-		return;
-	}
-	unsigned x1 = s.nWidth - 1, y1 = s.nHeight - 1;
-	if (s.nLogMaxX && s.nLogMaxY)
-	{
-		x1 = s.nLogMaxX; y1 = s.nLogMaxY;
-	}
-	else
-	{
-		if (s.nRawMax < 32767 && (nRawX >= s.nWidth || nRawY >= s.nHeight))
-			s.nRawMax = (nRawX > 4095 || nRawY > 4095) ? 32767 : 4095;
-		if (s.nRawMax) x1 = y1 = s.nRawMax;
-	}
-	int x = (int) ((long) nRawX * (s.nWidth - 1) / x1), y = (int) ((long) nRawY * (s.nHeight - 1) / y1);
-	*pX = x < 0 ? 0 : x >= (int) s.nWidth ? s.nWidth - 1 : x;
-	*pY = y < 0 ? 0 : y >= (int) s.nHeight ? s.nHeight - 1 : y;
-}
+namespace ti = core::pidisplay::touchin;
 
-void PushEvent (TTouchScreenEvent Event, int x, int y)
+ti::Ev Ev (TTouchScreenEvent Event)
 {
-	u32 nOld = s.nPointer;
-	if (Event == TouchScreenEventFingerUp) s.nPointer = nOld & 0x7FFF7FFF;		// released where it was
-	else
-	{
-		s.nPointer = 1u << 31 | (u32) (y & 0x7FFF) << 16 | (u32) (x & 0x7FFF);
-		if (Event == TouchScreenEventFingerDown) s.nDownSeq = s.nDownSeq + 1;
-	}
-	DataMemBarrier ();
-	s.nSeq = s.nSeq + 1;
+	return Event == TouchScreenEventFingerUp ? ti::kUp : Event == TouchScreenEventFingerDown ? ti::kDown : ti::kMove;
 }
 
 void TouchHandler (TTouchScreenEvent Event, unsigned nID, unsigned nPosX, unsigned nPosY)
 {
-	if (nID != 0) return;						// the first finger only
+	if (nID != 0 || Event == TouchScreenEventUnknown) return;	// the first finger only
 	int x = 0, y = 0;
-	if (Event != TouchScreenEventFingerUp) Map (nPosX, nPosY, &x, &y);
-	PushEvent (Event, x, y);
+	if (Event != TouchScreenEventFingerUp) ti::map_raw (&s.Raw, nPosX, nPosY, &x, &y);
+	ti::put (&s.Words, Ev (Event), x, y);
 }
 
 // the DSI panel's coordinates (the firmware's buffer: 800x480) to the frame buffer's, unless a USB touch screen is bound
 void DsiTouchHandler (TTouchScreenEvent Event, unsigned nID, unsigned nPosX, unsigned nPosY)
 {
-	if (s.pTouch || nID != 0) return;
-	const unsigned PW = 800, PH = 480;
-	unsigned x = nPosX < PW ? nPosX : PW - 1, y = nPosY < PH ? nPosY : PH - 1;
-	if (s.nDsiInvert & 1) x = PW - 1 - x;
-	if (s.nDsiInvert & 2) y = PH - 1 - y;
-	PushEvent (Event, (int) (x * s.nWidth / PW), (int) (y * s.nHeight / PH));
+	if (s.pTouch || nID != 0 || Event == TouchScreenEventUnknown) return;
+	int x, y;
+	ti::map_dsi (nPosX, nPosY, s.nDsiInvert, (int) s.nWidth, (int) s.nHeight, &x, &y);
+	ti::put (&s.Words, Ev (Event), x, y);
 }
 
 void TouchRemoved (CDevice *pDevice, void *pContext)
@@ -131,35 +92,10 @@ void TouchRemoved (CDevice *pDevice, void *pContext)
 	s.pTouch = 0;
 }
 
-// the control core: the next touch for core/pidisplay (a tap shorter than one read: its press, then its release)
+// the control core: the next touch for core/pidisplay
 bool TakeTouch (int *pX, int *pY, bool *pDown)
 {
-	u32 p = s.nPointer;
-	*pX = (int) (p & 0x7FFF), *pY = (int) ((p >> 16) & 0x7FFF);
-	if (s.bTapUp)
-	{
-		s.bTapUp = FALSE;
-		*pDown = false;
-		return true;
-	}
-	u32 nSeq = s.nSeq;
-	if (nSeq == s.nReadSeq) return false;
-	DataMemBarrier ();
-	p = s.nPointer;
-	*pX = (int) (p & 0x7FFF), *pY = (int) ((p >> 16) & 0x7FFF);
-	s.nReadSeq = nSeq;
-	u32 nDown = s.nDownSeq;
-	boolean bDown = (p >> 31) != 0;
-	if (!bDown && nDown != s.nReadDown)	// pressed and released between two reads
-	{
-		s.nReadDown = nDown;
-		s.bTapUp = TRUE;
-		*pDown = true;
-		return true;
-	}
-	s.nReadDown = nDown;
-	*pDown = bDown;
-	return true;
+	return ti::take (&s.Words, pX, pY, pDown);
 }
 
 // the control core (core/pidisplay's tick): RGB565 rows straight into the frame buffer, each row cleaned from the cache
@@ -274,9 +210,11 @@ void BindInput (void)
 			pTouch->RegisterEventHandler (TouchHandler);
 			pTouch->RegisterRemovedHandler (TouchRemoved, 0);
 			s.pTouch = pTouch;
-			if (!pBest || !pBest->GetLogicalMax (&s.nLogMaxX, &s.nLogMaxY)) s.nLogMaxX = s.nLogMaxY = 0;
+			unsigned nMaxX = 0, nMaxY = 0;
+			if (!pBest || !pBest->GetLogicalMax (&nMaxX, &nMaxY)) nMaxX = nMaxY = 0;
+			s.Raw.log_max_x = nMaxX, s.Raw.log_max_y = nMaxY;
 			LOGNOTE ("touch screen bound (%s), raw range %s%u x %u", (const char *) Name,
-				 s.nLogMaxX ? "0.." : "auto ", s.nLogMaxX, s.nLogMaxY);
+				 nMaxX ? "0.." : "auto ", nMaxX, nMaxY);
 		}
 	}
 	const char *pSource = s.pTouch ? "USB" : s.pDsiTouch ? "DSI (firmware)" : 0;
@@ -301,13 +239,14 @@ boolean Init (void)
 		return FALSE;
 	}
 	const char *pCal = CKernelOptions::Get ()->GetAppOptionString ("touchcal", 0);
-	s.bCal = pCal && touch_cal_parse (pCal, &s.Cal);
-	if (pCal && !s.bCal) LOGWARN ("touchcal=%s not understood (x0,x1,y0,y1,swap): not used", pCal);
+	boolean bCal = pCal && touch_cal_parse (pCal, &s.Cal);
+	s.Raw = ti::RawMap {(int) s.nWidth, (int) s.nHeight, bCal ? &s.Cal : 0, 0, 0, 0};
+	if (pCal && !bCal) LOGWARN ("touchcal=%s not understood (x0,x1,y0,y1,swap): not used", pCal);
 	s.bOn = TRUE;
 	OpenDsiTouch ();
 	BindInput ();
 	bridge::pidisplay_attach ((int) s.nWidth, (int) s.nHeight, (bridge::PanelPut) Put, 0, TakeTouch);
-	LOGNOTE ("%ux%u for the screen stack (core/pidisplay)%s", s.nWidth, s.nHeight, s.bCal ? ", touch calibrated" : "");
+	LOGNOTE ("%ux%u for the screen stack (core/pidisplay)%s", s.nWidth, s.nHeight, bCal ? ", touch calibrated" : "");
 	return TRUE;
 }
 
