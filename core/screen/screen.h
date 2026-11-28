@@ -26,13 +26,39 @@ struct Client {
   void (*opened)(bool on, int page);              // 30: the Rytm opened (page) / closed it
   // the catch mask (37, kMaskBytes): which keys and encoders the page takes; null: the navigation keys and every encoder
   const uint8_t* mask;
+  // the screen stack (below): the client's page came on top (true) or was covered by another page (false); it keeps its
+  // state either way. Optional.
+  void (*shown)(bool on);
 };
 constexpr int kMaskBytes = 3 + 37;
-void set_client(const Client* c);   // null: none (a page the Rytm opens goes back to stock)
-const Client* client();
-void request(bool open);            // 3A 0 <open>: the host opens / closes the page
+void set_client(const Client* c);   // null: none (a page the Rytm opens goes back to stock); also registers it (below)
+const Client* client();             // the one drawing now: the stack's top client, else set_client's
+void request(bool open);            // 3A 0 <open>: the host opens / closes the page (a box without the stack)
 void redraw();                      // the client's frame changed: drawn at the next tick (at most every 25 ms)
 bool open();
+
+// The screen stack (S8h; sim/protocol.py 51 ops 18-1C / 58-5C). A box whose hello (35) has caps bit 4 holds a stack of
+// open pages, box-drawn and Pi-drawn, and tells the Pi which Pi client is on top (19); the Pi draws only that one and
+// gives it the keys. Clients register here and get an id 0..15 the box lists (18 -> 58, again unsolicited on a change).
+// A top client gets opened(true) the first time and shown(true); covered, shown(false) and nothing more (no frames, no
+// keys, state kept); its entry leaving the box's stack (1A) gives opened(false). A box without bit 4: set_client's
+// client alone, through 30 / 3A as before. A new hello closes every client (opened(false)); the box sends its stack
+// again, bottom to top.
+constexpr int kMaxClients = 16, kNameLen = 8;
+constexpr uint8_t kNone = 0x7F;
+constexpr uint8_t kCapsStack = 1u << 4;
+int register_client(const Client* c);   // its id, the same one again if already registered; -1: full or null
+void unregister_client(const Client* c);
+bool stack();                           // the box runs the stack (its last hello said bit 4)
+int top();                              // the client on top, kNone: a box-drawn page or nothing
+bool want(const Client* c, bool open);  // 5A: the client opens its own page (pushed on top) or closes it; false: no
+                                        // stack on this box, or the client is not registered. The box opening pages
+                                        // (a box mod's sc_screen_open_pi) is the recommended way; this is for a page
+                                        // no box action can start, since it takes the screen and keys from the user.
+uint8_t box_keys();                     // 1B: the box's key-code table (1 Rytm MKII, 2 A4 MKII), 0 not said yet
+bool store_op(const uint8_t* m, int n); // a whole 51 message with an op 18..1B (core/kv/link.cpp, control core)
+bool is_stack_op(uint8_t op);           // 18..1B
+bool attach();                          // 18..1B through core/kv/link.cpp's on_ops (boot, once)
 
 // The Rytm's hello (35): caps (bit 0: it understands 36), how many so far
 int caps();
@@ -58,5 +84,7 @@ void reset();                            // tests
 
 struct Stats { uint32_t opens, closes, frames, tiles, keepalives, keys, encs, hellos, splashes, bad, bytes; };
 Stats stats();
+struct StackStats { uint32_t tops, closed, lists, wants, mode_ignored, bad; };
+StackStats stack_stats();
 }  // namespace screen
 }  // namespace core

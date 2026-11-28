@@ -22,6 +22,10 @@ void tick();                               // the control core's loop, every pas
 void rui_popup(const char* line1, const char* line2);
 uint32_t rui_popups();
 void screen_address(const char* ip);       // the network's address for the connect splash
+// The Pi-wide part of the status reply (core/pistatus, 51 1C / 5C; S8h), from core 0's stats tick once a second:
+// handed over as the address is. wifi 0 off, 1 joining, 2 up, 3 own access point; temp_c 0 unknown.
+struct PiStatus { uint8_t wifi; uint8_t temp_c; char ip[24]; };
+void status_pi(const PiStatus& s);
 // The pairing code on the Rytm's screen (pi/engine/paircode.h, paircode_pi.h): a 30 s popup, over an open page too
 bool pair_popup(const char* line);         // FALSE: the Rytm would not take it (paircode_pi::ShowFailed)
 void pair_popup_end();                     // a device paired: take it off now

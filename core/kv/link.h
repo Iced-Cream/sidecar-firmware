@@ -12,6 +12,10 @@ namespace link {
 
 constexpr int kMsgMax = 160;   // a WRITE chunk: 8 header + 6 + 128 data + F7
 bool from_host(const uint8_t* m, int n);   // control core: a 51 message; false: not 51 / queue full (counted)
+// Another service's 51 ops (first..last), run on the control core in from_host before the card queue: the screen stack
+// (18..1B) and the status (1C) since S8h. fn gets the whole message; its result is from_host's. False: no room (4).
+using OpFn = bool (*)(const uint8_t* m, int n);
+bool on_ops(uint8_t first, uint8_t last, OpFn fn);
 int card_step(int max_ops);                // card core: up to max_ops queued ops run; returns how many
 int host_step(int max_msgs);               // control core: answers sent; returns how many
 void hello();                              // the link restarted: the lock sets forgotten, the store index kept (a

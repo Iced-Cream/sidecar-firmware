@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "hooks.h"
+#include "kv/link.h"
 #include "platform.h"
 #include "version.h"
 
@@ -34,6 +35,11 @@ constexpr RFont kRBold = {7, 10, 0, 7};
 
 struct S {
   const Client* client;
+  const Client* reg[kMaxClients];   // the registered clients (the stack's), by id
+  uint8_t top = kNone;               // the stack's top client (kNone: a box-drawn page or nothing)
+  uint16_t opened_mask;              // clients given opened(true) and not yet opened(false)
+  bool stack;                        // the box's hello said caps bit 4
+  uint8_t keys_table, keys_ver;      // 1B
   bool open, sent_valid, mask_valid, dirty, clock_set;
   uint32_t open_ms, now_ms, last_draw, last_tx;
   int caps;
@@ -48,11 +54,15 @@ struct S {
   uint8_t seq;
   uint8_t mask[kMaskBytes];
   Stats st;
+  StackStats sst;
   Canvas work, sent;   // the frame being drawn; what the box's shadow holds
 };
 // One instance: the box's screen. S2 (two slots) makes it one per slot; everything below already reads it through s.
 S g_screen[1];
 S& s = g_screen[0];
+
+// the client drawing now: with the stack the top one, else set_client's
+const Client* cur() { return s.stack ? (s.top < kMaxClients ? s.reg[s.top] : nullptr) : s.client; }
 
 void send(const uint8_t* m, int n) {
   to_rytm(m, n);
@@ -135,8 +145,8 @@ void flush(uint32_t ms) {
 }
 void send_mask() {
   uint8_t b[kMaskBytes] = {};
-  if (s.client && s.client->mask) {
-    memcpy(b, s.client->mask, sizeof b);
+  if (cur() && cur()->mask) {
+    memcpy(b, cur()->mask, sizeof b);
   } else {
     for (uint8_t k : kCatchKeys) b[3 + k / 7] |= (uint8_t)(1u << (k % 7));
     for (int e = 0; e < 9; ++e) {   // A..H and LEVEL, with their pushes
@@ -256,7 +266,7 @@ void popup_tick(uint32_t ms) {
 void frame(uint32_t ms) {
   s.work.clear();
   s.work.clear_text();
-  if (s.client && s.client->draw) s.client->draw(s.work, ms);
+  if (cur() && cur()->draw) cur()->draw(s.work, ms);
   bool on = modal_tick(ms);
   if (on) modal_draw(s.work);
   s.modal_shown = on;
@@ -268,13 +278,145 @@ void close_page() {
   s.open = false;
   if (s.client && s.client->opened) s.client->opened(false, 0);
 }
+// 51 <op> <body>: the stack's own messages to the box
+void send_store(uint8_t op, const uint8_t* b, int nb) {
+  uint8_t m[8 + 2 + kMaxClients * (1 + kNameLen)];
+  int n = 0;
+  m[n++] = 0xF0, m[n++] = 0x7D, m[n++] = 0x52, m[n++] = 0x54, m[n++] = 0x51, m[n++] = 1, m[n++] = op;
+  for (int i = 0; i < nb; ++i) m[n++] = b[i] & 0x7F;
+  m[n++] = 0xF7;
+  send(m, n);
+}
+// 58 SCRCLIENTS <seq | 7F> <n> {<id> <name 8>}
+void send_list(uint8_t seq) {
+  uint8_t b[2 + kMaxClients * (1 + kNameLen)];
+  int n = 2, k = 0;
+  for (int id = 0; id < kMaxClients; ++id) {
+    if (!s.reg[id]) continue;
+    b[n++] = (uint8_t)id;
+    const char* nm = s.reg[id]->name ? s.reg[id]->name : "";
+    for (int i = 0; i < kNameLen; ++i) {
+      char c = *nm ? *nm++ : ' ';
+      if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+      b[n++] = (uint8_t)(c >= 0x20 && c < 0x7F ? c : '?');
+    }
+    ++k;
+  }
+  b[0] = seq, b[1] = (uint8_t)k;
+  send_store(0x58, b, n);
+  s.sst.lists++;
+}
+void list_changed() {
+  if (s.stack && s.greeted) send_list(kNone);
+}
+void close_client(int id) {   // its entry left the box's stack (or the box's session ended)
+  uint16_t bit = (uint16_t)(1u << id);
+  if (id == s.top) s.top = kNone, s.open = false, s.st.closes++;
+  if (!(s.opened_mask & bit)) return;
+  s.opened_mask &= (uint16_t)~bit;
+  if (s.reg[id] && s.reg[id]->opened) s.reg[id]->opened(false, 0);
+}
+void set_top(uint8_t id) {
+  const Client* c = id < kMaxClients ? s.reg[id] : nullptr;
+  if (!c) id = kNone;
+  if (id != s.top && s.top < kMaxClients && s.reg[s.top] && s.reg[s.top]->shown) s.reg[s.top]->shown(false);
+  bool was = s.open;
+  s.top = id;
+  s.sst.tops++;
+  if (!c) {   // a box-drawn page or nothing on top: the Pi draws nothing
+    if (was) s.st.closes++;
+    s.open = false;
+    return;
+  }
+  // a new top (or the same one again, after a resync): its whole frame and its mask
+  if (!was) s.st.opens++;
+  s.open = true, s.open_ms = s.now_ms;
+  s.sent_valid = false, s.mask_valid = false, s.clock_set = false, s.dirty = true;
+  s.splash = false, s.popup = s.popup && s.popup_over, s.popup_clock = false;
+  uint16_t bit = (uint16_t)(1u << id);
+  if (!(s.opened_mask & bit)) {
+    s.opened_mask |= bit;
+    if (c->opened) c->opened(true, 0);
+  }
+  if (c->shown) c->shown(true);
+}
+// a hello: the box's session starts again; with the stack every client is closed (the box sends its stack again)
+void stack_hello(bool stack) {
+  for (int id = 0; id < kMaxClients; ++id) close_client(id);
+  s.top = kNone;
+  s.stack = stack;
+}
 }  // namespace
 
 void set_client(const Client* c) {
+  if (s.client && s.client != c) unregister_client(s.client);
   s.client = c;
+  if (c) register_client(c);
   s.dirty = true, s.mask_valid = false;
 }
-const Client* client() { return s.client; }
+int register_client(const Client* c) {
+  if (!c) return -1;
+  int fr = -1;
+  for (int id = 0; id < kMaxClients; ++id) {
+    if (s.reg[id] == c) return id;
+    if (!s.reg[id] && fr < 0) fr = id;
+  }
+  if (fr < 0) return -1;
+  s.reg[fr] = c;
+  list_changed();
+  return fr;
+}
+void unregister_client(const Client* c) {
+  for (int id = 0; id < kMaxClients; ++id) {
+    if (!c || s.reg[id] != c) continue;
+    close_client(id);
+    s.reg[id] = nullptr;
+    list_changed();
+  }
+}
+bool stack() { return s.stack; }
+int top() { return s.top; }
+uint8_t box_keys() { return s.keys_table; }
+bool want(const Client* c, bool on) {
+  if (!s.stack) return false;
+  for (int id = 0; id < kMaxClients; ++id) {
+    if (!c || s.reg[id] != c) continue;
+    uint8_t b[2] = {(uint8_t)id, (uint8_t)(on ? 1 : 0)};
+    send_store(0x5A, b, 2);
+    s.sst.wants++;
+    return true;
+  }
+  return false;
+}
+bool attach() { return kv::link::on_ops(0x18, 0x1B, store_op); }
+bool is_stack_op(uint8_t op) { return op >= 0x18 && op <= 0x1B; }
+bool store_op(const uint8_t* m, int n) {
+  if (n < 8 || m[4] != 0x51 || m[5] != 1 || m[n - 1] != 0xF7 || !is_stack_op(m[6])) return false;
+  const uint8_t* b = m + 7;
+  int nb = n - 8;
+  switch (m[6]) {
+    case 0x18:   // SCRLIST <seq>
+      if (nb != 1) break;
+      send_list(b[0]);
+      return true;
+    case 0x19:   // SCRTOP <id | 7F>
+      if (nb != 1 || (b[0] >= kMaxClients && b[0] != kNone)) break;
+      set_top(b[0]);
+      return true;
+    case 0x1A:   // SCRCLOSED <id>
+      if (nb != 1 || b[0] >= kMaxClients) break;
+      close_client(b[0]);
+      s.sst.closed++;
+      return true;
+    case 0x1B:   // SCRKEYS <box type> <table version>
+      if (nb != 2) break;
+      s.keys_table = b[0], s.keys_ver = b[1];
+      return true;
+  }
+  s.sst.bad++;
+  return false;
+}
+const Client* client() { return cur(); }
 void request(bool on) {
   uint8_t b[2] = {0, (uint8_t)(on ? 1 : 0)};
   send_short(kOpen, b, 2);
@@ -315,6 +457,10 @@ bool sysex(const uint8_t* d, int len) {
   switch (d[4]) {
     case kMode:
       if (n < 3) break;
+      if (s.stack) {   // the stack's box: the top client comes from 19, its 30s are counted only
+        s.sst.mode_ignored++;
+        return true;
+      }
       if (b[1]) {
         if (!s.client) {   // no client: nothing to show, the Rytm's stock screen back
           request(false);
@@ -343,13 +489,13 @@ bool sysex(const uint8_t* d, int len) {
         s.modal_key = -1;
         return true;
       }
-      if (s.open && s.client && s.client->key) s.client->key(b[0] << 7 | b[1], b[2] != 0), s.dirty = true;
+      if (s.open && cur() && cur()->key) cur()->key(b[0] << 7 | b[1], b[2] != 0), s.dirty = true;
       return true;
     case kEnc:
       if (n < 3) break;
       s.st.encs++;
       popup_key_closed();
-      if (s.open && s.client && s.client->enc) s.client->enc(b[0], (int)b[1] - 64, b[2] != 0), s.dirty = true;
+      if (s.open && cur() && cur()->enc) cur()->enc(b[0], (int)b[1] - 64, b[2] != 0), s.dirty = true;
       return true;
     case kHello: {
       if (n < 3) break;
@@ -357,6 +503,17 @@ bool sysex(const uint8_t* d, int len) {
       s.greeted = true;
       int up = b[0] << 7 | b[1];
       s.caps36 = (b[2] & 1) != 0, s.caps = b[2];
+      if ((b[2] & kCapsStack) || s.stack) {   // the stack's box (or one before it on this link): every client closed
+        stack_hello((b[2] & kCapsStack) != 0);
+        s.sent_valid = false, s.mask_valid = false, s.splash = false, s.clock_set = false;
+        if (!(s.popup && s.popup_over && s.caps36)) s.popup = false;
+        s.popup_clock = false;
+        bool splash = (b[2] & 1) && up >= kSplashMinUp;
+        log("rui: hello, box up %d.%d s, caps %d (stack): %s", up / 20, (up % 20) / 2, b[2], splash ? "splash" : "alive");
+        if (splash) s.splash = true, s.splash_clock = false;
+        else send_short(kAlive, nullptr, 0);
+        return true;
+      }
       if (s.open && s.now_ms - s.open_ms <= kHelloOpenMs) {   // the user opened the page just before this hello: kept
         s.sent_valid = false, s.mask_valid = false, s.clock_set = false;
         log("rui: hello, Rytm up %d.%d s, caps %d, page opened %d ms ago: kept", up / 20, (up % 20) / 2, b[2],
@@ -406,10 +563,14 @@ void resync() {
 }
 void reset() {
   const Client* c = s.client;
+  const Client* reg[kMaxClients];
+  memcpy(reg, s.reg, sizeof reg);
   s = S{};
   s.client = c;
+  memcpy(s.reg, reg, sizeof reg);
   s.modal_key = -1;
 }
 Stats stats() { return s.st; }
+StackStats stack_stats() { return s.sst; }
 }  // namespace screen
 }  // namespace core
