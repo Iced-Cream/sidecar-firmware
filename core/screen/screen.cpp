@@ -48,9 +48,11 @@ struct S {
   uint8_t seq;
   uint8_t mask[kMaskBytes];
   Stats st;
+  Canvas work, sent;   // the frame being drawn; what the box's shadow holds
 };
-S s = {};
-Canvas work, sent;
+// One instance: the box's screen. S2 (two slots) makes it one per slot; everything below already reads it through s.
+S g_screen[1];
+S& s = g_screen[0];
 
 void send(const uint8_t* m, int n) {
   to_rytm(m, n);
@@ -71,7 +73,7 @@ void send_short(uint8_t cmd, const uint8_t* b, int nb) {
 void send_rect(int c0, int p, int nc) {
   uint8_t raw[8 * kTileCols], m[16 + 8 * kTileCols + kTileCols * 8 / 7 + 2];
   int nr = 0;
-  for (int x = c0 * 8; x < (c0 + nc) * 8; ++x) raw[nr++] = work.fb[p + 8 * x];
+  for (int x = c0 * 8; x < (c0 + nc) * 8; ++x) raw[nr++] = s.work.fb[p + 8 * x];
   int n = head(m, kRect);
   m[n++] = s.seq, m[n++] = (uint8_t)c0, m[n++] = (uint8_t)p, m[n++] = (uint8_t)nc, m[n++] = 1;
   for (int i = 0; i < nr; i += 7) {
@@ -85,7 +87,7 @@ void send_rect(int c0, int p, int nc) {
   send(m, n);
 }
 void send_text(int i) {
-  const TextItem& t = work.txt[i];
+  const TextItem& t = s.work.txt[i];
   uint8_t m[16 + kTextLen];
   int n = head(m, kText);
   m[n++] = s.seq, m[n++] = (uint8_t)i, m[n++] = t.x & 0x7F, m[n++] = t.y & 0x3F, m[n++] = t.font & 0x7F;
@@ -114,21 +116,21 @@ void send_part(const uint32_t tiles[4], uint64_t texts, bool clear_first) {
   send_short(kCommit, &b, 1);
   s.st.frames++;
 }
-// work -> the Rytm: the changed tiles and text slots (all of them when the Rytm's shadow is unknown), one commit
+// s.work -> the Rytm: the changed tiles and text slots (all of them when the Rytm's shadow is unknown), one commit
 void flush(uint32_t ms) {
   uint32_t mask[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
   uint64_t texts = 0;
-  int tiles = s.sent_valid ? work.diff_tiles(sent, mask) : kTiles;
-  int ntext = s.sent_valid ? work.diff_text(sent, &texts) : 0;
+  int tiles = s.sent_valid ? s.work.diff_tiles(s.sent, mask) : kTiles;
+  int ntext = s.sent_valid ? s.work.diff_text(s.sent, &texts) : 0;
   if (!s.sent_valid)
     for (int i = 0; i < kTextSlots; ++i)
-      if (work.txt[i].s[0]) texts |= 1ull << i, ++ntext;
+      if (s.work.txt[i].s[0]) texts |= 1ull << i, ++ntext;
   if (tiles || ntext) {
     send_part(mask, texts, !s.sent_valid);
     s.last_tx = ms;
     s.st.tiles += (uint32_t)tiles;
   }
-  sent = work;
+  s.sent = s.work;
   s.sent_valid = true;
 }
 void send_mask() {
@@ -180,7 +182,7 @@ void splash_tick(uint32_t ms) {
   }
   if (!first && ms - s.last_draw < kSplashStepMs) return;
   s.last_draw = ms;
-  splash_draw(work, t);
+  splash_draw(s.work, t);
   flush(ms);
   if (first) {
     uint8_t b = kSplashTicks;
@@ -233,7 +235,7 @@ void popup_tick(uint32_t ms) {
   const uint32_t hold = s.popup_ms ? s.popup_ms : kPopupMs;
   if (!s.popup_clock) {
     s.popup_clock = true, s.popup_t0 = ms;
-    popup_draw(work);
+    popup_draw(s.work);
     s.sent_valid = false;
     flush(ms);
     popup_hold(ms, hold);
@@ -252,11 +254,11 @@ void popup_tick(uint32_t ms) {
   s.sent_valid = false;
 }
 void frame(uint32_t ms) {
-  work.clear();
-  work.clear_text();
-  if (s.client && s.client->draw) s.client->draw(work, ms);
+  s.work.clear();
+  s.work.clear_text();
+  if (s.client && s.client->draw) s.client->draw(s.work, ms);
   bool on = modal_tick(ms);
-  if (on) modal_draw(work);
+  if (on) modal_draw(s.work);
   s.modal_shown = on;
   send_mask();
   flush(ms);
