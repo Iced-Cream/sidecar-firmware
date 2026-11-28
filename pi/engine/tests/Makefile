@@ -6,9 +6,10 @@ CXX ?= c++
 CXXFLAGS := -std=c++17 -O2 -g -Wall -Wextra -I.. -I../../../core -Ishim -fsanitize=address,undefined -fno-sanitize-recover=all
 SRC := ../midi_in.cpp ../emu_proto.cpp
 # test_ws: the /ws API's voice topics (seqview_json.h, voiceview_json.h) are not here; it comes back with S8i's per-box topics.
-# test_gadget_ep0: Circle's DWC2 sources read cntpct_el0 inline (an arm64 host only, as upstream's Mac).
+# test_gadget_ep0: Circle's DWC2 sources read cntpct_el0 inline once (the iso late stamp); on another host than arm64 that
+# read becomes 0 in the test's copy (build/dwc), so it runs there too. It needs CIRCLE_BUILD (a clean Circle tree).
 HOST_ARM := $(filter arm64 aarch64,$(shell uname -m))
-NOT_HERE := test_ws.cpp $(if $(HOST_ARM),,test_gadget_ep0.cpp)
+NOT_HERE := test_ws.cpp $(if $(CIRCLE_BUILD),,test_gadget_ep0.cpp)
 TESTS := $(patsubst %.cpp,build/%,$(filter-out $(NOT_HERE),$(wildcard test_*.cpp))) build/test_stor_fatfs_exfat build/test_stor_fatfs_lfn3
 CORE := ../../../core
 .PHONY: all clean fatfs-mac
@@ -132,11 +133,11 @@ fatfs-mac: build/test_stor_fatfs build/test_stor_fatfs_exfat
 	hdiutil create -quiet -size 64m -fs ExFAT -layout GPTSPUD -volname SIDECAR -o $(MACIMG)/exfat-gpt.dmg
 	./build/test_stor_fatfs $(MACIMG) && ./build/test_stor_fatfs_exfat $(MACIMG); s=$$?; rm -rf $(MACIMG); exit $$s
 # the DWC2 gadget's EP0 and endpoint cancel (test_gadget_ep0.cpp): Circle's dwusbgadgetendpoint*.cpp with the Pi 4
-# gadget patch stack (pi/engine/build.sh's order, up to circle-gadget-stray.patch), copied into build/dwc and patched
+# gadget patch stack (pi/engine/build.sh's order, up to circle-gadget-twobox.patch), copied into build/dwc and patched
 # there, on a fake register file (shim_dwc/)
 DWC_ROOT := $(if $(filter %/circle,$(CIRCLE_BUILD)),$(CIRCLE_BUILD),$(CIRCLE_BUILD)/circle)
 DWC_PATCHES := $(addprefix ../../circle/,circle-gadget.patch circle-gadget-wake.patch circle-gadget-reset.patch \
-	       circle-gadget-mirror.patch circle-gadget-softconnect.patch circle-gadget-stray.patch)
+	       circle-gadget-mirror.patch circle-gadget-softconnect.patch circle-gadget-stray.patch circle-gadget-twobox.patch)
 build/dwc/.patched: $(DWC_PATCHES) ../../circle/gadget_wake.h ../../circle/gadget_flush.h
 	@test -f $(DWC_ROOT)/lib/usb/gadget/dwusbgadgetendpoint0.cpp || { echo "test_gadget_ep0: no Circle at $(DWC_ROOT) (CIRCLE_BUILD=.../pi/circle/build)"; exit 1; }
 	@rm -rf build/dwc && mkdir -p build/dwc/lib/usb
@@ -144,6 +145,7 @@ build/dwc/.patched: $(DWC_PATCHES) ../../circle/gadget_wake.h ../../circle/gadge
 	@cp ../../circle/gadget_wake.h build/dwc/include/circle/usb/gadget/gadgetwake.h
 	@cp ../../circle/gadget_flush.h build/dwc/include/circle/usb/gadget/gadgetflush.h
 	@cd build/dwc && for p in $(DWC_PATCHES); do patch -s -p1 < ../../$$p || exit 1; done
+	$(if $(HOST_ARM),,@sed -i 's/asm volatile ("mrs %0, cntpct_el0" : "=r" (m_nIsoLateStamp));/m_nIsoLateStamp = 0;/' build/dwc/lib/usb/gadget/dwusbgadgetendpoint.cpp)
 	@touch $@
 build/test_gadget_ep0: test_gadget_ep0.cpp ../mirror_ep.h build/dwc/.patched $(wildcard shim_dwc/*.h shim_dwc/circle/*.h shim_dwc/circle/usb/*.h shim_dwc/circle/usb/gadget/*.h) check.h
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \

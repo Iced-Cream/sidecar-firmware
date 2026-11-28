@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "check.h"
+#include "sidecar_desc.h"
 #include "mirror_ep.h"
 #include "ep_stop.h"
 #include "ncm_ntb.h"
@@ -340,6 +341,26 @@ int main (void)
 		CHECK (In (0, &d) == 18 && (u8) d[0] == 18);
 		CHECK (Out (nullptr, 0));
 		CHECK (In () == NAK && (g_Reg[DWHCI_DEV_OUT_EP_CTRL (0)] & Ena));
+	}
+	{	// the two-box device's configuration (S8c, circle-gadget-twobox.patch: EP0's buffer 1024): over 512 bytes, all of
+		// it in 64-byte packets, the status stage, the next SETUP
+		static u8 Cfg[sidecar_desc::kCap];
+		sidecar_desc::Offsets o;
+		const sidecar_desc::Func f[2] = {sidecar_desc::func_for (1), sidecar_desc::func_for (1)};
+		const unsigned nCfg = sidecar_desc::build_funcs (Cfg, sizeof Cfg, f, 2, true, &o, true);
+		CHECK (nCfg > 512 && nCfg <= 1024);
+		static_assert (CIRCLE_GADGET_TWOBOX, "circle-gadget-twobox.patch");
+		g_Gadget.m_pCfg = Cfg;
+		g_Gadget.m_nCfg = nCfg;
+		Setup (REQUEST_IN, GET_DESCRIPTOR, DESCRIPTOR_CONFIGURATION << 8, 0, (u16) nCfg);
+		std::string all, d;
+		int n;
+		while ((n = In (0, &d)) > 0) { all += d; if (n < 64) break; }
+		if (nCfg % 64 == 0) CHECK (In (0, &d) == 0);	// a zero-length packet ends a whole number of packets
+		CHECK (all.size () == nCfg && memcmp (all.data (), Cfg, nCfg) == 0);
+		CHECK (Out (nullptr, 0));
+		CHECK (In () == NAK && (g_Reg[DWHCI_DEV_OUT_EP_CTRL (0)] & Ena));
+		g_Gadget.m_pCfg = nullptr;
 	}
 	{	// CLASS COMPLIANT: SET_INTERFACE reaches the gadget, its status stage goes out
 		int n = g_Gadget.set_interface;
