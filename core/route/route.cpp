@@ -115,7 +115,8 @@ struct Box {
   uint32_t q_dropped;
   // the step clock's stamp (control side): the box's audio blocks -> its render side's frame count
   alignas(64) int64_t frames_n;   // frames process() has rendered (render side writes, control side reads)
-  int64_t target;                 // the frame the gains set now land by (-1: at once)
+  int64_t at1;                    // the frame the gains set now land by, plus 1 (0: at once; zero-initialised, no
+                                  // constructor needed on the Pi)
   int64_t min, min_prev, max;     // the earliest a tick has arrived (frames - 32 x block): this window and the last
   int win_n;
   bool have;
@@ -150,6 +151,10 @@ struct Box {
   // loop nodes: the box's voices 0..7 (a stem on IN / the voice's input on OUT, from its profile) and its processor
   // slots 8.. (a slot's input and output are one node: the processor joins them); -1 for a channel that cannot be part
   // of a loop (MAIN, MAIN FX, AUDIO IN)
+  // the box's channels: built on first use (the Rytm until set_device says otherwise)
+  const Geometry& g() { if (!geo.dev) build(geo, nullptr); return geo; }
+  int64_t target() const { return at1 - 1; }
+
   int src_node(int c) const { return c < kChannels ? geo.src_voice[c] : is_slot(c) ? out::kVoices + slot_of(c) : -1; }
   int dst_node(int c) const { return c < kChannels ? geo.dst_voice[c] : is_slot(c) ? out::kVoices + slot_of(c) : -1; }
   // does node `from` feed node `to` through open points (skipping point `skip`)?
@@ -165,7 +170,8 @@ struct Box {
     return false;
   }
   // 0: fine; else the refusal code for src -> dst (point `skip` left out of the loop check: the one being re-aimed)
-  int check(int src, int dst, int skip) const {
+  int check(int src, int dst, int skip) {
+    g();
     if (src < 2 || src >= kNodes || dst < 0 || dst >= kNodes) return kBad;   // MAIN (IN 0-1) is never a source
     if (src < kChannels && !geo.src_ok[src]) return kBad;   // a channel the box does not have
     if (dst < kChannels && !geo.dst_ok[dst]) return kBad;
@@ -273,7 +279,6 @@ struct Box {
 
 Box s_box[kBoxes];
 int s_lead = kLead;   // locklead=, one for every box
-struct Init { Init() { for (Box& b : s_box) build(b.geo, nullptr), b.target = -1; } } s_init;
 Box* at(int b) { return b >= 0 && b < kBoxes ? &s_box[b] : nullptr; }
 }  // namespace
 
@@ -283,11 +288,11 @@ void set_device(int box, const out::Device* d) {
   Box* x = at(box);
   if (!x) return;
   if (!d) d = &out::kRytmMk2;
-  if (x->geo.dev == d) return;
+  if (x->g().dev == d) return;
   reset(box);   // the old channels' points go (they fade out on the render side)
   build(x->geo, d);
 }
-const out::Device* device(int box) { Box* x = at(box); return x ? x->geo.dev : nullptr; }
+const out::Device* device(int box) { Box* x = at(box); return x ? x->g().dev : nullptr; }
 
 bool sysex(int box, const uint8_t* m, int n) {
   Box* x = at(box);
@@ -345,10 +350,10 @@ bool sysex(int box, const uint8_t* m, int n) {
     }
     case kGain: {    // <owner> <point> <hi> <lo>
       if (bn != 4 || b[1] >= kPoints || !B.pt[b[1]].open || B.pt[b[1]].owner != b[0]) { ++B.st.ops_bad; return false; }
-      int64_t t = B.target;
-      B.target = -1;   // GAIN itself is never stamped
+      int64_t t = B.at1;
+      B.at1 = 0;   // GAIN itself is never stamped
       bool ok = set_gain(box, b[1], v14(b + 2));
-      B.target = t;
+      B.at1 = t;
       return ok;
     }
   }
@@ -368,10 +373,10 @@ int take_answer(int box, uint8_t* out, int cap) {
 bool set_gain(int box, int p, int v) {
   Box* x = at(box);
   if (!x || p < 0 || p >= kPoints || !x->pt[p].open || v < 0 || v > 16383) return false;
-  if (!x->push({kSetGain, (uint8_t)p, 0, 0, (uint16_t)v, x->target})) return false;
+  if (!x->push({kSetGain, (uint8_t)p, 0, 0, (uint16_t)v, x->target()})) return false;
   x->pt[p].gain = (uint16_t)v;
   ++x->st.gains;
-  if (x->target >= 0) ++x->st.timed;
+  if (x->at1 > 0) ++x->st.timed;
   return true;
 }
 
@@ -383,14 +388,14 @@ void reset(int box) {
   x->set_open_n(0);
   if (had || __atomic_load_n(&x->live_n, __ATOMIC_ACQUIRE)) x->push({kCloseAll, 0, 0, 0, 0, -1});
   x->have = false;   // the next stream's ticks start the stamp's estimate again
-  x->target = -1;
+  x->at1 = 0;
 }
 
 void stamp(int box, int64_t block) {
   Box* x = at(box);
   if (!x) return;
   Box& B = *x;
-  if (block < 0) { B.target = -1; return; }
+  if (block < 0) { B.at1 = 0; return; }
   int64_t now = __atomic_load_n(&B.frames_n, __ATOMIC_ACQUIRE);
   int64_t off = now - (int64_t)kBlockFrames * block;
   if (!B.have || off < B.min - kResync || off > B.min + kResync) {
@@ -404,7 +409,7 @@ void stamp(int box, int64_t block) {
   int64_t earliest = B.min < B.min_prev ? B.min : B.min_prev;
   B.st.spread = (int)(B.max - earliest);
   if (++B.win_n >= kWindow) { B.min_prev = B.min; B.min = B.max = off; B.win_n = 0; }
-  B.target = (int64_t)kBlockFrames * block + earliest + s_lead;
+  B.at1 = (int64_t)kBlockFrames * block + earliest + s_lead + 1;
 }
 
 int64_t frames(int box) { Box* x = at(box); return x ? __atomic_load_n(&x->frames_n, __ATOMIC_ACQUIRE) : 0; }
@@ -539,6 +544,7 @@ const char* in_name(int box, int c) {
   Box* x = at(box);
   if (is_slot(c)) return slot_name(c);
   if (!x || c < 0 || c >= kChannels) return "?";
+  x->g();
   if (x->geo.rytm) return n[c];
   const out::Device& d = *x->geo.dev;
   if (c < 2) return n[c];
@@ -553,6 +559,7 @@ const char* out_name(int box, int c) {
   Box* x = at(box);
   if (is_slot(c)) return slot_name(c);
   if (!x || c < 0 || c >= kChannels) return "?";
+  x->g();
   if (x->geo.rytm) return n[c];
   const out::Device& d = *x->geo.dev;
   if (c == d.post[0]) return "MAIN L";
