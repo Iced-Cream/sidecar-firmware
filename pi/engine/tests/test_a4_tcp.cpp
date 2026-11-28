@@ -2,8 +2,8 @@
 // stream), on the host: what the TCP link does with the emulator's bytes, without its socket. EmuParser takes the stream
 // (N requests and R audio between the M pieces), MidiIn makes whole SysEx of the M bytes as g_MidiIn's consumer does, the
 // generic core answers, and each answer goes back as one 'M' (emu_midi_head). Checked: the A4's hello, split across two
-// M messages with an N and an R between them, is answered kRestart and its id is saved; on the next boot (its folder
-// /.a4) its hello is kOk and its 51 STORE HELLO is answered through the A4's output filter, as one whole M.
+// M messages with an N and an R between them, is answered kOk at once (slot 1, its folder /.a4, no restart since two slots:
+// port plan S2) and its 51 STORE HELLO is answered through the A4's output filter, as one whole M.
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -85,19 +85,18 @@ int main() {
   Sink sink;
   EmuParser p(&sink);
 
-  // a Rytm boot: the A4's hello in two M pieces, an N and an R between them
+  // the A4's hello in two M pieces, an N and an R between them: kOk, slot 1 and /.a4 at once, nothing restarts
   CHECK(gen::begin() && kv::link::attach_generic());
   std::vector<uint8_t> s = split(hello_a4(), 5);
   CHECK(p.Feed(s.data(), (int)s.size()) && sink.wanted == 32 && p.Skipped() > 0);
   std::vector<uint8_t> a;
-  CHECK(one_answer(device::kCmdHello, &a) && a[8] == device::kRestart);
-  for (int k = 0; k < 200 && !g_restarts; ++k) gen::idle_save();
-  CHECK(g_restarts == 1);
+  CHECK(one_answer(device::kCmdHello, &a) && a[8] == device::kOk);
+  CHECK(device::foreign() && device::active().id == device::kIdA4 && !strcmp(device::cur().state, "/.a4"));
+  for (int k = 0; k < 200; ++k) gen::idle_save();
+  CHECK(g_restarts == 0);
 
-  // the next boot: /.a4; its hello kOk, its STORE HELLO answered through its filter
-  device::reset();
+  // its hello again (split elsewhere): kOk; its STORE HELLO answered through its filter
   g_wire.clear();
-  CHECK(gen::begin() && device::foreign() && device::active().id == device::kIdA4);
   s = split(hello_a4(), 9);
   CHECK(p.Feed(s.data(), (int)s.size()));
   CHECK(one_answer(device::kCmdHello, &a) && a[8] == device::kOk);

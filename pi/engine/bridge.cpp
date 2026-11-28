@@ -33,6 +33,8 @@ namespace bridge {
 static volatile bool s_restart;
 static void device_restart() { s_restart = true; }
 bool take_restart() { bool r = s_restart; s_restart = false; return r; }
+extern "C" int rytm_render_core() __attribute__((weak));   // platform_pi.cpp: the calling core (the host tests: none, one thread)
+static bool control_core() { return !rytm_render_core || rytm_render_core() == 3; }   // (core/device/device.h path_link)
 
 static void name_changed(const char* name, uint32_t id);
 static bool s_card;
@@ -41,6 +43,7 @@ void set_code_board(const core::code::Board* b) { s_code_board = b; }
 bool begin(void (*to_host)(const uint8_t*, int)) {
   core::hooks.to_rytm = to_host;
   core::hooks.device_restart = device_restart;
+  core::hooks.control_core = control_core;
   s_card = core::gen::begin();
   core::kv::link::attach_generic();   // 51 STORE records (the card core) and the Pi-side locks (core/kv, core/locks)
   core::kv::link::on_name(name_changed);
@@ -62,6 +65,7 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   return s_card;
 }
 void sysex(const uint8_t* d, int len) { core::gen::sysex(d, len); }
+void sysex_link(int t, const uint8_t* d, int len) { core::gen::sysex_link(t, d, len); }
 bool idle_save() {
   core::kv::link::host_step(8);   // the record store's answers to the Rytm (this core sends to it)
   return core::gen::idle_save();
@@ -110,7 +114,10 @@ uint32_t rytm_hellos() { return core::screen::hellos(); }
 bool rytm_greeted() { return core::screen::greeted(); }
 
 void rytm_resync() { core::screen::resync(); }
-void rytm_gone() { core::link_reset("the Rytm's USB MIDI removed"); }
+void rytm_gone() {
+  core::device::transport_gone(0);   // a lone A4 as the host link (kernel.cpp UpdateMIDI): slot 1 free, the transport slot 0's
+  core::link_reset("the Rytm's USB MIDI removed");
+}
 
 void card_worker(bool on) { core::cardq::set_worker(on); }
 int card_service(int n) {
@@ -188,7 +195,7 @@ int generic_json(char* out, int cap) {
     k += w;
   }
   int n = sniprintf(out, cap,
-                    "\"generic\":{\"project\":\"%s\",\"projectId\":%lu,\"messages\":%lu,\"dropped\":%lu,\"lastDropped\":%u,\"hellos\":%lu,\"foreign\":%lu},"
+                    "\"generic\":{\"project\":\"%s\",\"projectId\":%lu,\"messages\":%lu,\"dropped\":%lu,\"lastDropped\":%u,\"hellos\":%lu,\"foreign\":%lu,\"otherSlot\":%lu},"
                     "\"clock\":{\"transport\":%d,\"pattern\":%d,\"queued\":%d,\"bpm10\":%d,\"ticks\":%lu,\"states\":%lu,\"bad\":%lu},"
                     "\"proc\":{\"slots\":[%s],\"params\":%lu,\"dropped\":%lu,\"blocks\":%lu},"
                     "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"caps\":%d,\"hellos\":%lu,\"opens\":%lu,\"frames\":%lu,"
@@ -196,7 +203,7 @@ int generic_json(char* out, int cap) {
                     "\"devmidi\":{\"devices\":[%s],\"thru\":%s,\"messages\":%lu,\"forwarded\":%lu,\"toSlots\":%lu},"
                     "\"browse\":{\"asks\":%lu,\"listings\":%lu,\"folders\":%d,\"leftOut\":%lu,\"errors\":%lu}",
                     pname, (unsigned long)pid, (unsigned long)g.messages, (unsigned long)g.dropped, (unsigned)g.last_dropped,
-                    (unsigned long)g.hellos, (unsigned long)g.foreign, (int)core::clock::transport(), (int)core::clock::pattern(),
+                    (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot, (int)core::clock::transport(), (int)core::clock::pattern(),
                     (int)core::clock::queued(), (int)(core::clock::bpm() * 10.0 + 0.5), (unsigned long)c.ticks, (unsigned long)c.states,
                     (unsigned long)c.bad, slots, (unsigned long)p.params, (unsigned long)p.dropped,
                     (unsigned long)p.blocks, core::screen::open() ? "true" : "false",
@@ -284,15 +291,35 @@ int generic_json(char* out, int cap) {
   return m > 0 && m < cap - n ? n + m : 0;
 }
 
+int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
+  int n = sniprintf(out, cap, "\"slots\":[");
+  for (int k = 0; k < core::device::kLinks && n > 0 && n < cap; ++k) {
+    const core::device::Link& l = core::device::g_links[k];
+    const core::device::Profile* p = __atomic_load_n(&l.box, __ATOMIC_RELAXED);
+    const char* st = __atomic_load_n(&l.state, __ATOMIC_RELAXED);
+    const char* name = p ? p->name : k == 0 && rytm ? core::device::rytm().name : stream[k];
+    char q[48];
+    json_name(q, sizeof q, name);
+    int w = sniprintf(out + n, cap - n, "%s{\"slot\":%d,\"box\":%s%s%s,\"hello\":%s,\"folder\":\"%s\",\"stream\":%s%s%s,"
+                      "\"base\":%s,\"dropped\":%lu}", k ? "," : "", k, name ? "\"" : "", name ? q : "null", name ? "\"" : "",
+                      p ? "true" : "false", st ? st : "/.rytm", stream[k] ? "\"" : "", stream[k] ? stream[k] : "null",
+                      stream[k] ? "\"" : "", core::device::g_base == &l ? "true" : "false", (unsigned long)l.dropped);
+    if (w <= 0 || w >= cap - n) return 0;
+    n += w;
+  }
+  int w = sniprintf(out + n, cap - n, "]");
+  return w > 0 && w < cap - n ? n + w : 0;
+}
+
 // The console's generic commands (core 3): gen (the router), clock (the Rytm's clock), route (the audio route), proc (the
 // slots), dsp / dsp? (the DSP library's slots / the library), rui (the screen; rui=on|off asks the Rytm to open / close
 // the page)
 bool generic_command(const char* p, char* out, int cap) {
   if (!strcmp(p, "gen")) {
     const core::gen::Stats g = core::gen::stats();
-    sniprintf(out, cap, "gen: project \"%s\", messages %lu, dropped %lu (last %02x), hellos %lu, foreign %lu",
+    sniprintf(out, cap, "gen: project \"%s\", messages %lu, dropped %lu (last %02x), hellos %lu, foreign %lu, other slot %lu",
               project(), (unsigned long)g.messages, (unsigned long)g.dropped, (unsigned)g.last_dropped,
-              (unsigned long)g.hellos, (unsigned long)g.foreign);
+              (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot);
     return true;
   }
   if (!strcmp(p, "clock")) {
