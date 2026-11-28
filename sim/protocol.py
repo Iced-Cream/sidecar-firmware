@@ -250,6 +250,9 @@ Looper mode (rytm-mods 0022-looper):
 
 cmd 0x02 TRIG (a trig without parameters) is unused, kept reserved.
 cmd 0x4F DEVICE HELLO: another box than a Rytm says what it is (core/device/device.h, docs/device-profiles.md).
+    4F 01 <id hi> <id lo> <proto 1> [<name>]   box -> Pi; answered 4F 01 <id hi> <id lo> <status> on the transport it came on:
+    status 0 unknown id, 1 ok (the box has slot 1 and its own state folder from now on), 2 another protocol, 4 wait (slot 1
+    is another box's: say hello again). 3 (restart for a folder) is no longer sent since the two slots (port plan S2).
 
 The AUDIO direction is unused: Overbridge's own audio stream carries the voices
 (docs/overbridge-voice-inputs.md).

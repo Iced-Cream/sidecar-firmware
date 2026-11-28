@@ -41,16 +41,39 @@ bool begin() {
   return true;
 }
 
-void sysex(const uint8_t* d, int len) {
+// Transport t's whole SysEx (generic.h): its slot (a box's hello moves t to slot 1, core/device/device.h slot_of), then
+// handled as that slot's, its answers to that slot's box (device::Scope)
+void sysex_link(int t, const uint8_t* d, int len) {
+  int slot = device::slot_of(t, d, len);
+  if (slot < 0) {   // a box's hello while slot 1 is another box's: it waits
+    ++g_st.messages;
+    const uint8_t a[10] = {0xF0, 0x7D, 0x52, 0x54, device::kCmdHello, 1, d[6], d[7], device::kWait, 0xF7};
+    if (auto* out = device::tx(t)) out(a, (int)sizeof a);
+    return;
+  }
+  device::Scope s(device::g_links[slot]);
+  sysex_slot(d, len);
+}
+
+void sysex(const uint8_t* d, int len) { sysex_link(0, d, len); }
+
+void sysex_slot(const uint8_t* d, int len) {
   ++g_st.messages;
   uint8_t box[device::kMaxMessage];
-  if (device::foreign() && !device::translate(device::g_link, d, len, box)) return;
+  if (device::foreign() && !device::translate(device::cur(), d, len, box)) return;
   if (len < 6 || d[0] != 0xF0 || d[1] != 0x7D || d[2] != 0x52 || d[3] != 0x54) {
     ++g_st.foreign;   // (T118 [hw]: 6239 of these, counted as dropped then, were the Rytm's answers to elkbench)
     return;
   }
   uint8_t cmd = d[4];
-  if (cmd == device::kCmdHello) { device::hello(device::g_link, d, len); return; }
+  if (cmd == device::kCmdHello) { device::hello(device::cur(), d, len); return; }
+  // Until the services are per box (port plan S8, S8a, S8d), only the base slot's box reaches them (device::g_base: the Rytm
+  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its records, clock and screen
+  // never land in the base box's state or folder
+  if (&device::cur() != device::g_base) {
+    ++g_st.other_slot;
+    return;
+  }
   if (cmd == browse::kCmdList && browse::sysex(d, len)) return;
   if (cmd == 0x35) {
     ++g_st.hellos;
