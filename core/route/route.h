@@ -60,7 +60,7 @@ namespace out { struct Device; }
 namespace route {
 
 constexpr int kBoxes = proc::kBoxes;   // one route a box (link slot 0 / 1)
-constexpr int kPoints = 16;       // a box's (64 for the one Rytm from 2026-11-05; 16 a box, decided 2026-11-28)
+constexpr int kPoints = 64;       // a box's (decided 2026-11-28): the send FX mod uses up to 38 (32 sends, 4 returns, 2 chain)
 constexpr int kTarget = 64;       // the lock target of the gains (4 until 2026-11-05, when 4 became a processor slot)
 constexpr int kChannels = 12;     // Overbridge IN / OUT, the engine's frame
 constexpr int kSlots = proc::kSlots;     // a box's processor slots (core/proc)

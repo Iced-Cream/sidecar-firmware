@@ -1,5 +1,5 @@
 // core/tests/test_route_boxes.cpp - the audio route, the processor slots and the DSP slots per box (S8d, decided
-// 2026-11-28, scope section 8): two boxes, each with its own 16 points, 4 processor slots, answers, stamp and render
+// 2026-11-28, scope section 8): two boxes, each with its own 64 points, 4 processor slots, answers, stamp and render
 // side; no cross-box routes; each box's channels from its profile (the Rytm's 12/12, the A4's tracks 1-4 and INPUT, the
 // Digitakt's stereo return).
 #include <cmath>
@@ -81,17 +81,17 @@ struct Probe : proc::Proc {
 };
 
 static void test_route_tables() {
-  // 16 points a box: box 0 full at 16, box 1 still takes its own 16, with the same owner and seq numbers
-  CHECK(route::kPoints == 16 && route::kBoxes == 2 && route::kSlots == 4 && route::kNodes == 20);
+  // 64 points a box: box 0 full at 64, box 1 still takes its own 64, with the same owner and seq numbers
+  CHECK(route::kPoints == 64 && route::kBoxes == 2 && route::kSlots == 4 && route::kNodes == 20);
   for (int k = 0; k < route::kPoints; ++k) CHECK(rt(0, k, 9, 11, 2) == k);
   CHECK(rt(0, 40, 9, 11, 2) == -route::kFull);
-  CHECK(route::stats(0).open == 16 && route::stats(1).open == 0 && !route::any(1));
+  CHECK(route::stats(0).open == route::kPoints && route::stats(1).open == 0 && !route::any(1));
   for (int k = 0; k < route::kPoints; ++k) CHECK(rt(1, k, 9, 10, 3) == k);
   CHECK(rt(1, 41, 9, 10, 3) == -route::kFull);
   CHECK(route::point(0, 5).src == 11 && route::point(1, 5).src == 10);
   // UNROUTE every point of owner 9 on box 0: box 1's owner 9 keeps its points
   CHECK(send(0, {0x22, 9, 0x7F}));
-  CHECK(route::stats(0).open == 0 && route::stats(1).open == 16);
+  CHECK(route::stats(0).open == 0 && route::stats(1).open == route::kPoints);
   // a gain on box 1 does not reach box 0's (closed) point of the same number
   CHECK(send(1, {0x23, 9, 5, 0x20, 0}) && route::point(1, 5).gain == 4096);
   CHECK(!route::set_gain(0, 5, 8192) && route::set_gain(1, 5, 8192));

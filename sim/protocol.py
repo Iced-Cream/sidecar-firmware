@@ -431,7 +431,7 @@ MIX_REPORT = 0x50
 #   the voice stems BD SD RS/CP BT LT MT/HT CH/OH CY/CB, 10-11 AUDIO IN (MAIN 0-1 never); OUT 0-1 MAIN, 2-3 MAIN FX,
 #   4-11 the voice inputs. Another box: the channels its profile lists (the A4: IN 2-5 tracks 1-4, 10-11 INPUT; OUT 0-1
 #   MAIN, 2-5 tracks 1-4). 12 + 2 s + k is the box's processor slot s's channel k (s 0-3, k 0 L / 1 R): 0..19 in all.
-#   The Pi hands out the point (0..15 a box) and keeps its owner (any 7-bit id the mod picks); a lock set on target 64
+#   The Pi hands out the point (0..63 a box) and keeps its owner (any 7-bit id the mod picks); a lock set on target 64
 #   reaches the gains (param = point). The box's companion HELLO closes every point of that box.
 #   box -> host   20 ROUTE <seq> <owner> <src> <dst> <gain hi> <lo> | 21 MOVE <seq> <owner> <point> <src> <dst>
 #                 22 UNROUTE <owner> <point | 7F every point of owner> | 23 GAIN <owner> <point> <hi> <lo>
@@ -443,7 +443,7 @@ MIX_REPORT = 0x50
 STORE = 0x51
 ROUTE, MOVE, UNROUTE, ROUTE_GAIN, ROUTED, ROUTE_REFUSED = 0x20, 0x21, 0x22, 0x23, 0x60, 0x61
 ROUTE_FULL, ROUTE_BAD, ROUTE_LOOP = 3, 5, 7
-ROUTE_POINTS, PROC_SLOTS, ROUTE_TARGET = 16, 4, 64   # a box's
+ROUTE_POINTS, PROC_SLOTS, ROUTE_TARGET = 64, 4, 64   # a box's
 PLACE, FREE, DSP_INFO, PLACED, DSP_REFUSED, DSP_TEXT = 0x30, 0x31, 0x32, 0x70, 0x71, 0x72
 
 

@@ -41,7 +41,7 @@ void build(Geometry& g, const out::Device* d) {
 // ---- control -> render: a single-producer single-consumer ring (one a box) ----
 enum Kind : uint8_t { kAim = 0, kSetGain = 1, kClose = 2, kCloseAll = 3 };
 struct Cmd { uint8_t kind, pt, src, dst; uint16_t gain; int64_t at; };   // at: the frame a stamped gain lands by, -1 now
-constexpr uint32_t kQ = 128;
+constexpr uint32_t kQ = 256;        // room for every point opened and closed between two blocks, with gains (a power of 2)
 struct Answer { uint8_t n; uint8_t d[12]; };
 constexpr int kAnswers = 16;
 constexpr int kWindow = 256;        // ticks a stamp window
