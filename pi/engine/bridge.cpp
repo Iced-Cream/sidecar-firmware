@@ -301,7 +301,8 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
     const core::device::Profile* p = __atomic_load_n(&l.box, __ATOMIC_RELAXED);
     const char* st = __atomic_load_n(&l.state, __ATOMIC_RELAXED);
     if (!p && k == 0 && rytm) p = &core::device::rytm();
-    for (uint16_t id : {core::device::kIdRytm, core::device::kIdA4, core::device::kIdDigitakt}) {   // a stock box: by its stream
+    static const uint16_t kKnown[] = {core::device::kIdRytm, core::device::kIdA4, core::device::kIdDigitakt};
+    for (uint16_t id : kKnown) {   // a stock box: by its stream
       const core::device::Profile* s = core::device::by_id(id);
       if (!p && stream[k] && s && s->audio && !strcmp(s->audio->name, stream[k])) p = s;
     }
