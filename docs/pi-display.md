@@ -32,7 +32,8 @@ The rules are the box stacks' (the S8h screen stack design, section 2), held on 
 - Callbacks as S8h's Pi side gives them: `opened (true)` when an entry is new, `opened (false)` when it leaves; S8h's
   `Client::shown` (covered / shown again) is called here once S8h is on `generic-two-box`.
 - Any client may open itself (S8h Q3); opening from the box is recommended.
-- An entry is (slot, client): the same client for the other box is another entry.
+- An entry is (slot, client). As S8h decided, a client uses one `Client` struct per slot or target (a client for both
+  boxes, or for a box and this display, registers two), so its callbacks know which one is meant.
 
 What opens a page on the display (a box mod's request over the host link, a Pi client's own request) is not wired yet:
 it comes with S8h's client registry and ops (18-1C / 58-5C). Until then `pidisplay::push` / `close` are the API.
