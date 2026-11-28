@@ -48,6 +48,7 @@ bool open();
 constexpr int kMaxClients = 16, kNameLen = 8;
 constexpr uint8_t kNone = 0x7F;
 constexpr uint8_t kCapsStack = 1u << 4;
+constexpr uint8_t kOnPiDisplay = 1;   // 19 / 1A flags bit 0: the Pi display (S8k), not this box's screen
 int register_client(const Client* c);   // its id, the same one again if already registered; -1: full or null
 void unregister_client(const Client* c);
 bool stack();                           // the box runs the stack (its last hello said bit 4)
@@ -85,7 +86,7 @@ void reset();                            // tests
 
 struct Stats { uint32_t opens, closes, frames, tiles, keepalives, keys, encs, hellos, splashes, bad, bytes; };
 Stats stats();
-struct StackStats { uint32_t tops, closed, lists, wants, mode_ignored, bad; };
+struct StackStats { uint32_t tops, closed, lists, wants, mode_ignored, bad, pi_display; };
 StackStats stack_stats();
 }  // namespace screen
 }  // namespace core

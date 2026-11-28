@@ -399,12 +399,14 @@ bool store_op(const uint8_t* m, int n) {
       if (nb != 1) break;
       send_list(b[0]);
       return true;
-    case 0x19:   // SCRTOP <id | 7F>
-      if (nb != 1 || (b[0] >= kMaxClients && b[0] != kNone)) break;
+    case 0x19:   // SCRTOP <id | 7F> [<flags>]
+      if (nb < 1 || nb > 2 || (b[0] >= kMaxClients && b[0] != kNone)) break;
+      if (nb == 2 && (b[1] & kOnPiDisplay)) { s.sst.pi_display++; return true; }   // S8k's: counted, ignored here
       set_top(b[0]);
       return true;
-    case 0x1A:   // SCRCLOSED <id>
-      if (nb != 1 || b[0] >= kMaxClients) break;
+    case 0x1A:   // SCRCLOSED <id> [<flags>]
+      if (nb < 1 || nb > 2 || b[0] >= kMaxClients) break;
+      if (nb == 2 && (b[1] & kOnPiDisplay)) { s.sst.pi_display++; return true; }
       close_client(b[0]);
       s.sst.closed++;
       return true;

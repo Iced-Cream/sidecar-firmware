@@ -22,9 +22,13 @@ class ScreenStack(unittest.TestCase):
     def test_box_ops(self):
         self.assertEqual(P.scr_list(5), bytes([0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x18, 5, 0xF7]))
         self.assertEqual(dec(P.scr_list(5)), dict(op="list", seq=5))
-        self.assertEqual(dec(P.scr_top(3)), dict(op="top", client=3))
-        self.assertEqual(dec(P.scr_top()), dict(op="top", client=0x7F))
-        self.assertEqual(dec(P.scr_closed(15)), dict(op="closed", client=15))
+        self.assertEqual(dec(P.scr_top(3)), dict(op="top", client=3, flags=0))
+        self.assertEqual(dec(P.scr_top()), dict(op="top", client=0x7F, flags=0))
+        self.assertEqual(dec(P.scr_closed(15)), dict(op="closed", client=15, flags=0))
+        # the Pi display flag (S8k): an optional third byte; left out = 0 = this box's screen
+        self.assertEqual(len(P.scr_top(3)), 9)
+        self.assertEqual(dec(P.scr_top(3, P.SCR_ON_PI_DISPLAY)), dict(op="top", client=3, flags=1))
+        self.assertEqual(dec(P.scr_closed(3, P.SCR_ON_PI_DISPLAY))["flags"], 1)
         self.assertEqual(dec(P.scr_keys(P.SCR_KEYS_RYTM)), dict(op="keys", box_type=1, version=1))
         self.assertEqual(dec(P.status_ask(9, P.STATUS_PI)), dict(op="status_ask", seq=9, groups=4))
         self.assertIsNone(P.decode_scr(bytes([1, P.SCRTOP, 16])))     # no client 16

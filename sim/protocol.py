@@ -560,9 +560,13 @@ def decode_note_route(payload):
 # hello (35) runs the stack; without it the Pi keeps the single-client screen (30 / 3A) as before. With bit 4 the Pi
 # takes the top client from 19 only: the box's 30 reports are counted and ignored, and the Pi never sends 3A.
 #   box -> Pi  18 SCRLIST <seq>                  list this box's Pi clients (answer 58 with the same seq)
-#              19 SCRTOP <id | 7F>               the Pi client on top now; 7F: a box-drawn page or none (the Pi draws
+#              19 SCRTOP <id | 7F> [<flags>]     the Pi client on top now; 7F: a box-drawn page or none (the Pi draws
 #                                                nothing). A new top gets its whole frame and its 37 mask again.
-#              1A SCRCLOSED <id>                 the client's entry left the stack (covered is not closed)
+#              1A SCRCLOSED <id> [<flags>]       the client's entry left the stack (covered is not closed)
+#                                                flags (optional, 0 when left out): bit 0 SCR_ON_PI_DISPLAY: not this
+#                                                box's screen but the Pi display (S8k): open the client's page there /
+#                                                close it, the box's own stack untouched (decided 2026-11-28; the Pi
+#                                                side is S8k's; until then the Pi counts and ignores it)
 #              1B SCRKEYS <box type> <table ver> once per hello: the box's key-code table (1 Rytm MKII, 2 A4 MKII)
 #              1C STATUS <seq> <groups>          ask for the Pi status; groups bit 0 this box, 1 the other box, 2 Pi-wide
 #   Pi -> box  58 SCRCLIENTS <seq | 7F> <n> {<id 0..15> <name 8, space padded>} x n   the list; 7F unsolicited: at once
@@ -577,6 +581,7 @@ SCRLIST, SCRTOP, SCRCLOSED, SCRKEYS, STATUS_ASK = 0x18, 0x19, 0x1A, 0x1B, 0x1C
 SCRCLIENTS, SCRWANT, STATUS_REPLY = 0x58, 0x5A, 0x5C
 SCR_BOX_OPS, SCR_PI_OPS = range(0x18, 0x1D), range(0x58, 0x5D)   # the reserved block (59 and 5B unused)
 SCR_NONE, SCR_UNSOLICITED = 0x7F, 0x7F
+SCR_ON_PI_DISPLAY = 1   # 19 / 1A flags bit 0
 SCR_MAX_CLIENTS, SCR_NAME_LEN, SCR_STATUS_PART = 16, 8, 100
 CAPS_SCREEN_STACK = 1 << 4   # the hello's (35) caps bit 4
 SCR_KEYS_RYTM, SCR_KEYS_A4 = 1, 2
@@ -621,12 +626,12 @@ def scr_list(seq):
     return _store_op(SCRLIST, [seq])
 
 
-def scr_top(client=SCR_NONE):
-    return _store_op(SCRTOP, [client])
+def scr_top(client=SCR_NONE, flags=0):
+    return _store_op(SCRTOP, [client] + ([flags] if flags else []))
 
 
-def scr_closed(client):
-    return _store_op(SCRCLOSED, [client])
+def scr_closed(client, flags=0):
+    return _store_op(SCRCLOSED, [client] + ([flags] if flags else []))
 
 
 def scr_keys(box_type, version=1):
@@ -715,10 +720,10 @@ def decode_scr(payload):
     op, b = payload[1], list(payload[2:])
     if op == SCRLIST and len(b) == 1:
         return dict(op="list", seq=b[0])
-    if op == SCRTOP and len(b) == 1 and (b[0] < SCR_MAX_CLIENTS or b[0] == SCR_NONE):
-        return dict(op="top", client=b[0])
-    if op == SCRCLOSED and len(b) == 1 and b[0] < SCR_MAX_CLIENTS:
-        return dict(op="closed", client=b[0])
+    if op == SCRTOP and len(b) in (1, 2) and (b[0] < SCR_MAX_CLIENTS or b[0] == SCR_NONE):
+        return dict(op="top", client=b[0], flags=b[1] if len(b) == 2 else 0)
+    if op == SCRCLOSED and len(b) in (1, 2) and b[0] < SCR_MAX_CLIENTS:
+        return dict(op="closed", client=b[0], flags=b[1] if len(b) == 2 else 0)
     if op == SCRKEYS and len(b) == 2:
         return dict(op="keys", box_type=b[0], version=b[1])
     if op == STATUS_ASK and len(b) == 2:

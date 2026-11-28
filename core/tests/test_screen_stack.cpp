@@ -157,6 +157,10 @@ int main() {
   CHECK(!cb.open && screen::top() == screen::kNone);
   op({0x19, 0});
   CHECK(screen::top() == 0 && ca.opens == 1 && ca.shown);
+  // 19 / 1A with the Pi display flag: S8k's, counted and ignored here (this box's top unchanged)
+  op({0x19, 1, screen::kOnPiDisplay});
+  op({0x1A, 0, screen::kOnPiDisplay});
+  CHECK(screen::top() == 0 && ca.open && screen::stack_stats().pi_display == 2);
   // the box's 30 is counted and ignored with the stack
   uint32_t ig = screen::stack_stats().mode_ignored;
   in({0x30, 1, 0, 0, 0});
