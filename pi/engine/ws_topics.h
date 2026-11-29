@@ -1,6 +1,6 @@
-// pi/engine/ws_topics.h - the /ws topics' payloads that are not /status (docs/web-ws.md "Topics"): "levels" (the
-// output's peaks, peak_fan.h), "log" (the console log's tail) and "spectrum" (a strip's bands, spectrum.h). The
-// sequencer's are seqview_json.h. Portable, header only (tests/test_ws.cpp, tests/test_spectrum.cpp).
+// pi/engine/ws_topics.h - the /ws topics' payloads that are not /status (docs/web-ws.md "Topics"): "clock@S" (a box
+// slot's clock) and "log" (the console log's tail). "box@S" and "boxes" are bridge.cpp's (the /status "boxes" entry).
+// Portable, header only (tests/test_ws.cpp).
 #ifndef _ws_topics_h
 #define _ws_topics_h
 
@@ -8,34 +8,17 @@
 
 namespace wstopics {
 
-// a peak 0..1 with three decimals ("0.625")
-inline void peak (wsproto::Writer &w, float p)
-{
-	if (!(p > 0.0f)) p = 0.0f;			// (NaN too)
-	if (p > 1.0f) p = 1.0f;
-	unsigned m = (unsigned) (p * 1000.0f + 0.5f);
-	char b[8] = {(char) ('0' + m / 1000), '.', (char) ('0' + m / 100 % 10), (char) ('0' + m / 10 % 10), (char) ('0' + m % 10), 0};
-	w.s (b);
-}
-
-// {"master":[L,R],"strips":[V1..V8, B1, B2, B3, M]}: a voice's strip is the largest of its OUT pair (L, R) and its own
-// track (trk, 0 when the voice is not on a track); the buses' are bus (null: none, a build without send FX); the
-// master is the whole output's peak (Output::TakePeak gives one value: L = R)
-inline size_t levels (const float (*voices)[2], const float *trk, const float *bus, float master, char *pOut, size_t max)
+// clock@S: {"tracks":N,"transport":0 stop 1 play 2 pause,"pattern":N,"bpm10":tempo x 10,"ticks":N} - the slot's own
+// clock (core/clock), as /status "boxes"[S].clock; a slot with no box: {"tracks":0,...} as the clock reads then
+inline size_t clock (int tracks, int transport, int pattern, int bpm10, unsigned long ticks, char *pOut, size_t max)
 {
 	wsproto::Writer w (pOut, max);
-	w.s ("{\"master\":[");
-	peak (w, master); w.s (","); peak (w, master);
-	w.s ("],\"strips\":[");
-	for (int v = 0; v < 8; v++)
-	{
-		float p = voices[v][0] > voices[v][1] ? voices[v][0] : voices[v][1];
-		if (trk && trk[v] > p) p = trk[v];
-		peak (w, p); w.s (",");
-	}
-	for (int b = 0; b < 3; b++) { if (bus) peak (w, bus[b]); else w.s ("null"); w.s (","); }
-	peak (w, master);
-	w.s ("]}");
+	auto num = [&] (int v) { if (v < 0) { w.s ("-"); v = -v; } w.u ((uint32_t) v); };
+	w.s ("{\"tracks\":"); num (tracks);
+	w.s (",\"transport\":"); num (transport);
+	w.s (",\"pattern\":"); num (pattern);
+	w.s (",\"bpm10\":"); num (bpm10);
+	w.s (",\"ticks\":").u ((uint32_t) ticks).s ("}");
 	return w.ok ? w.n : 0;
 }
 
@@ -62,19 +45,6 @@ inline size_t log (unsigned long long from, unsigned long long to, bool gap, con
 		w.s (e);
 	}
 	w.s ("\"}");
-	return w.ok ? w.n : 0;
-}
-
-// {"strip":"V3","hz":[20,20000],"db":[-90,0],"b":[...]}: the strip's bands (spectrum.h), low to high, log-spaced over hz,
-// each 0..255 across db; strip null: none selected (all 0)
-inline size_t spectrum (const char *strip, const uint8_t *b, int n, int loHz, int hiHz, int floorDb, char *pOut, size_t max)
-{
-	wsproto::Writer w (pOut, max);
-	w.s ("{\"strip\":");
-	if (strip) w.str (strip); else w.s ("null");
-	w.s (",\"hz\":[").u ((uint32_t) loHz).s (",").u ((uint32_t) hiHz).s ("],\"db\":[-").u ((uint32_t) -floorDb).s (",0],\"b\":[");
-	for (int i = 0; i < n; i++) w.s (i ? "," : "").u (b[i]);
-	w.s ("]}");
 	return w.ok ? w.n : 0;
 }
 

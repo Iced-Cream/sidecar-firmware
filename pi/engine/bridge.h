@@ -92,6 +92,12 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm);
 // DSP and processor slots, and whether the MIDI bridge serves it (bridge_slot, -1 none), each slot in the same shape.
 // Plain reads (core 0, a web task). 0: no room
 int boxes_json(char* out, int cap, const char* const stream[2], bool rytm, int bridge_slot);
+// One slot's entry of "boxes" (no comma, no brackets): also the /ws topic box@k (S8i). stream: slot k's stream name, null none
+int box_json(int k, char* out, int cap, const char* stream, bool rytm, int bridge_slot);
+// The /ws topic "boxes" (S8i): {"slots":[{"slot","box","name","uid","label","folder"} or null per slot]}
+int box_list_json(char* out, int cap, bool rytm);
+// The /ws topic clock@k (S8i): {"tracks","transport","pattern","bpm10","ticks"}, slot k's own clock (core/clock)
+int clock_json(int k, char* out, int cap);
 bool generic_command(const char* p, char* out, int cap);
 // The console's box selector (core/device/device.h box_prefix): "box=S:<command>" runs <command> through run(ctx, command)
 // inside slot S's Scope (S 0..1, or rytm / a4 / dt). False: no selector (p is the base box's, as ever). A selector naming

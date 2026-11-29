@@ -23,6 +23,13 @@
 #include "midibridge_pi.h"
 #include "wifi_conf.h"
 #include "teensy_flash.h"	// the Pi writes the Teensy relay's program: /teensy/put, /teensy/flash, /teensy/state
+#include "sidecar_gadget.h"	// usbmidi=os: is on (web_cmd.h refuses link=tcp: then)
+#include "web_cmd.h"		// which commands the web may send: POST /cmd and /ws, one list
+#include "web_ws.h"		// /ws, the live API (docs/web-ws.md)
+#include "webnext_path.h"	// /next: the web app from the card
+#include "ws_frame.h"
+#include "ws_topics.h"
+#include "version.h"		// SIDECAR_VERSION for the /ws hello
 #include "hosted/web_page.h"	// build.sh: www/index.html as WebPage[] (a raw string)
 #include "hosted/web_page_gz.h"	// build.sh: the same, gzip -9n, as WebPageGz[] (what "/" sends)
 
@@ -86,11 +93,13 @@ unsigned CLogTee::ReadSince (u64 nSince, char *pOut, unsigned nMax, u64 *pStart,
 unsigned CWebServer::s_nWorkers = 0, CWebServer::s_nRefused = 0, CWebServer::s_nIdle = 0, CWebServer::s_nMaxLifeMs = 0;
 unsigned CWebServer::s_nRequests, CWebServer::s_nMaxUs, CWebServer::s_nCommands, CWebServer::s_nUnpaired;
 CWebServer *CWebServer::s_pWorker[MaxWorkers];
+unsigned CWebServer::s_nWs = 0, CWebServer::s_nWsTotal = 0, CWebServer::s_nWsRefused = 0;
 
 CWebServer::CWebServer (CNetSubSystem *pNet, CLogTee *pLog, CConsole *pConsole, TWebStatus *pStatus, TWebStatus *pHealth,
-			void *pParam, CSocket *pSocket)
+			TWebBox *pBox, void *pParam, CSocket *pSocket)
 :	CHTTPDaemon (pNet, pSocket, MaxContent, 80, MaxMultipart, Timeout),	// a request that stalls Timeout s is dropped
-	m_pNet (pNet), m_pLog (pLog), m_pConsole (pConsole), m_pStatus (pStatus), m_pHealth (pHealth), m_pParam (pParam),
+	m_pNet (pNet), m_pLog (pLog), m_pConsole (pConsole), m_pStatus (pStatus), m_pHealth (pHealth), m_pBox (pBox),
+	m_pParam (pParam),
 	m_bWorker (pSocket != 0),
 	m_nStart (CTimer::GetClockTicks ()), m_bServed (FALSE), m_nPeer (0)
 {
@@ -150,7 +159,7 @@ CHTTPDaemon *CWebServer::CreateWorker (CNetSubSystem *pNet, CSocket *pSocket)
 		delete pSocket;
 		return 0;
 	}
-	return new CWebServer (pNet, m_pLog, m_pConsole, m_pStatus, m_pHealth, m_pParam, pSocket);
+	return new CWebServer (pNet, m_pLog, m_pConsole, m_pStatus, m_pHealth, m_pBox, m_pParam, pSocket);
 }
 
 static u64 ParseU64 (const char *p)
@@ -364,6 +373,7 @@ static boolean Open (const char *pPath)
 	static const char *const kOpen[] = {"/", "/index.html", "/health", "/status", "/log", "/pair",
 					    "/pair/status", "/pair/resume", "/pair/show"};
 	for (unsigned i = 0; i < sizeof kOpen / sizeof kOpen[0]; i++) if (strcmp (pPath, kOpen[i]) == 0) return TRUE;
+	if (strcmp (pPath, "/next") == 0 || strncmp (pPath, "/next/", 6) == 0) return TRUE;	// the web app's files (webnext_path.h): no data in them
 	return FALSE;
 }
 
@@ -434,6 +444,213 @@ static void Reply (const fsweb::Result &r, u8 *pBuffer, unsigned *pLength, const
 	*ppContentType = "text/plain; charset=utf-8";
 }
 
+// One static file from the card for /next (and S8j's /next/mods/): pCard is its card path ("SD:/..."), the .gz sibling sent
+// when there is one; bImmutable: cached for good. Not there: 404; too big for the buffer: 500 and a log line
+static THTTPStatus CardFile (const char *pCard, boolean bImmutable, u8 *pBuffer, unsigned *pLength, const char **ppContentType)
+{
+	char sd[200];
+	size_t n = strlen (pCard);
+	if (n + 4 > sizeof sd) return HTTPNotFound;
+	strcpy (sd, pCard);
+	strcpy (sd + n, ".gz");
+	bool bGz = true;
+	FIL f;
+	if (f_open (&f, sd, FA_READ) != FR_OK)
+	{
+		sd[n] = 0;
+		bGz = false;
+		if (f_open (&f, sd, FA_READ) != FR_OK) return HTTPNotFound;
+	}
+	FSIZE_t nSize = f_size (&f);
+	UINT got = 0;
+	bool bOK = nSize <= *pLength && f_read (&f, pBuffer, (UINT) nSize, &got) == FR_OK && got == nSize;
+	f_close (&f);
+	if (!bOK)
+	{
+		CLogger::Get ()->Write (From, LogWarning, "next: %s not served (%u bytes)", sd + 4, (unsigned) nSize);
+		return HTTPInternalServerError;
+	}
+	sd[n] = 0;					// (the type from the name without .gz)
+	*pLength = got;
+	*ppContentType = webnext::headers (sd, bGz, bImmutable);
+	return HTTPOK;
+}
+
+// GET /next/<file>: the web app from the card (webnext_path.h); anything that is not one of the app's names: 404
+static THTTPStatus NextFile (const char *pPath, u8 *pBuffer, unsigned *pLength, const char **ppContentType)
+{
+	char sd[160];
+	if (!webnext::path (pPath, sd, sizeof sd)) return HTTPNotFound;
+	return CardFile (sd, webnext::immutable (pPath), pBuffer, pLength, ppContentType);
+}
+
+// What GET /status answers (the /ws status topic too: the same function, so the two can never differ)
+void CWebServer::StatusJson (CString *pOut)
+{
+	CString &s = *pOut;
+	s.Format ("{\"host\":\"%s\",\"uptime\":%u,\"web\":{\"requests\":%u,\"maxus\":%u,\"commands\":%u,\"refused\":%u,"
+		  "\"idle\":%u,\"open\":%u,\"ws\":{\"open\":%u,\"total\":%u,\"refused\":%u}},",
+		  CWebStart::Hostname (), CTimer::Get ()->GetUptime (), s_nRequests, s_nMaxUs, s_nCommands, s_nRefused,
+		  s_nIdle, s_nWorkers, s_nWs, s_nWsTotal, s_nWsRefused);
+	(*m_pStatus) (&s, m_pParam);
+	paircode_pi::Status (&s);		// "pair":{...}: the gate, the counts - never the code itself
+	midibridge_pi::Status (&s);		// "midibridge":{...}: the state, the counts - never its token
+	s.Append ("}");
+}
+
+// ---- /ws, the WebSocket (web_ws.h, docs/web-ws.md). The device's side of ws_session.h: the pairing gate, the topics,
+// the console. The token arrives in the first "auth" message, never in the URL (a browser cannot set a header on a
+// WebSocket); the topics are open, as GET /status and /log are; a command needs the token, checked again each time.
+bool CWebServer::WsToken (void *pParam, const char *pToken)
+{
+	return paircode_pi::Gate ().check (pToken);
+}
+
+// One topic's payload (ws_session.h's Host::build), in this connection's worker task on core 0. nBox: the slot of a per-box
+// topic, -1 for one that is one per Pi
+size_t CWebServer::WsBuild (void *pParam, wsproto::Topic Topic, int nBox, char *pOut, size_t nMax)
+{
+	CWebServer *pThis = (CWebServer *) pParam;
+	switch (Topic)
+	{
+	case wsproto::kStatus:
+	{
+		CString s;
+		pThis->StatusJson (&s);
+		size_t n = s.GetLength ();
+		if (n > nMax) return 0;
+		memcpy (pOut, (const char *) s, n);
+		return n;
+	}
+	case wsproto::kLog:
+	{
+		static const unsigned kChunk = 8192;		// the log bytes in one push
+		static char *s_pBuf = new char[kChunk];		// (core 0: the connections' tasks never run at once)
+		if (s_pBuf == 0) return 0;
+		u64 nStart, nEnd;
+		u64 nSince = pThis->m_nWsLogAt;
+		if (!pThis->m_bWsLogStarted)			// a new subscriber: the last few KB for context
+		{
+			pThis->m_pLog->ReadSince (~0ull >> 1, s_pBuf, 0, &nStart, &nEnd);
+			nSince = nEnd > kChunk ? nEnd - kChunk : 0;
+		}
+		unsigned n = pThis->m_pLog->ReadSince (nSince, s_pBuf, kChunk, &nStart, &nEnd);
+		boolean bGap = pThis->m_bWsLogStarted && nStart > nSince;
+		size_t nOut = wstopics::log (nStart, nEnd, bGap, s_pBuf, n, pOut, nMax);
+		if (nOut != 0)
+		{
+			pThis->m_nWsLogAt = nEnd;
+			pThis->m_bWsLogStarted = TRUE;
+		}
+		return nOut;
+	}
+	case wsproto::kBoxList:
+	case wsproto::kBox:
+	case wsproto::kClock:
+	{
+		if (pThis->m_pBox == 0) return 0;
+		int n = (*pThis->m_pBox) ((int) Topic, nBox, pOut, nMax > 0x7FFFFFFF ? 0x7FFFFFFF : (int) nMax, pThis->m_pParam);
+		return n > 0 ? (size_t) n : 0;
+	}
+	default:
+		return 0;
+	}
+}
+
+// As POST /cmd: the same list (web_cmd.h), a /ws message counting as a body (never a URL). nBox (payload.box): the slot
+// the command is for, run as the console's box=S:<command> (core/device/device.h box_prefix), so it reaches that box's
+// own state whichever box is the base. The upgrade passed the strict same-origin check.
+const char *CWebServer::WsCommand (void *pParam, const char *pCmd, int nBox)
+{
+	char Cmd[wsproto::kCmdMax + 8];
+	if (nBox >= 0)
+	{
+		if (strlen (pCmd) + 6 >= sizeof Cmd) return "too long with its box= prefix";
+		Cmd[0] = 0;
+		strcat (Cmd, "box=");
+		size_t k = strlen (Cmd);
+		Cmd[k] = (char) ('0' + nBox);
+		Cmd[k + 1] = ':';
+		Cmd[k + 2] = 0;
+		strcat (Cmd, pCmd);
+		pCmd = Cmd;
+	}
+	CSidecarGadget *pSidecar = CSidecarGadget::Get ();
+	const char *pWhy = webcmd::refused (pCmd, true, pSidecar != 0 && pSidecar->OsUpdate ());
+	if (pWhy != 0)
+	{
+		CLogger::Get ()->Write (From, LogWarning, "ws: command refused: %s", pWhy);
+		memset (Cmd, 0, sizeof Cmd);
+		return pWhy;
+	}
+	s_nCommands++;
+	CLogger::Get ()->Write (From, LogNotice, "command :%s (ws)", CWifi::IsSecret (pCmd) ? "wifi=join:..." : pCmd);
+	((CWebServer *) pParam)->m_pConsole->Command (pCmd);
+	memset (Cmd, 0, sizeof Cmd);			// it may have been wifi=join with its key
+	return 0;
+}
+
+static boolean WsStillOn (void) { return paircode_pi::WebOn (); }
+
+// the topics this build serves beyond "status": the log, and the boxes (one per Pi, then box@S and clock@S per slot)
+static const unsigned WsTopics = 1u << wsproto::kLog | 1u << wsproto::kBoxList | 1u << wsproto::kBox | 1u << wsproto::kClock;
+
+// A refused upgrade: a plain HTTP answer, no body, the connection closed
+void CWebServer::WsRefuse (const char *pStatus, const char *pWhy)
+{
+	s_nWsRefused++;
+	CLogger::Get ()->Write (From, LogWarning, "ws: refused (%s): %s (Origin \"%s\")", pStatus, pWhy, GetRequestOrigin ());
+	CString s;
+	s.Format ("HTTP/1.1 %s\r\nContent-Length: 0\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\n\r\n", pStatus);
+	m_pSocketForWs->Send ((const char *) s, s.GetLength (), MSG_DONTWAIT);
+}
+
+boolean CWebServer::UpgradeConnection (const char *pPath, CSocket *pSocket)
+{
+	// pPath has no query (Circle keeps the parameters private to CHTTPDaemon): a scope for a mod's page (S8j) goes in the
+	// path (/ws/...) or in a request, and is set on Dev.Allow / WsCommand below
+	if (strcmp (pPath, "/ws") != 0) return FALSE;		// another path: plain HTTP, as before
+	m_bServed = TRUE;
+	s_nRequests++;
+	m_pSocketForWs = pSocket;
+	char Accept[29];
+	if (!paircode_pi::WebOn ()) WsRefuse ("503 Service Unavailable", paircode_pi::kWebOff);
+	else if (!wsframe::is_websocket (GetRequestUpgrade ())) WsRefuse ("400 Bad Request", "Upgrade is not websocket");
+	else if (strcmp (GetRequestWsVersion (), "13") != 0) WsRefuse ("426 Upgrade Required", "Sec-WebSocket-Version is not 13");
+	else if (!wsframe::accept_key (GetRequestWsKey (), Accept)) WsRefuse ("400 Bad Request", "no valid Sec-WebSocket-Key");
+	// the strict same-origin check, as /midibridge/set: a browser always sends Origin on a WebSocket, and another
+	// site's page must not reach the console through it (WebSockets are not covered by the same-origin policy)
+	else if (!FromPage (m_pNet, GetRequestHost (), GetRequestOrigin (), GetRequestReferer (), TRUE))
+		WsRefuse ("403 Forbidden", "not from this page (the strict same-origin check)");
+	else if (s_nWs >= MaxWs) WsRefuse ("503 Service Unavailable", "busy: MaxWs connections open");
+	else
+	{
+		// counted as a WebSocket, no longer as an HTTP worker (MaxWorkers stays for the page's requests)
+		s_nWorkers--;
+		for (unsigned i = 0; i < MaxWorkers; i++) if (s_pWorker[i] == this) s_pWorker[i] = 0;
+		s_nWs++;
+		s_nWsTotal++;
+		CLogger::Get ()->Write (From, LogNotice, "ws: a client connected (%u open)", s_nWs);
+		static const ws_pi::TDevice Device = {0, WsToken, WsBuild, WsTopics, WsCommand, WsStillOn, SIDECAR_VERSION, CWebServer::Commands, 0};
+		ws_pi::TDevice Dev = Device;
+		Dev.pParam = this;
+		ws_pi::TStats St;
+		m_pSocketForWs = 0;
+		ws_pi::Serve (pSocket, Accept, Dev, &St);		// deletes pSocket
+		m_nStart = CTimer::GetClockTicks ();		// "longest connection" (LogStats) stays the HTTP requests'
+		s_nWs--;
+		s_nWorkers++;					// the destructor counts it out again
+		CLogger::Get ()->Write (From, LogNotice, "ws: closed (%u%s): %u pushes, %u coalesced, %u refused, %u malformed "
+					"(%u open, %u since the boot, %u refused upgrades)", St.nCode,
+					St.nCode == 1008 ? ", a policy close: bad requests, a ping flood or a client that stopped reading" : "",
+					St.nPushes, St.nCoalesced, St.nRefused, St.nBad, s_nWs, s_nWsTotal, s_nWsRefused);
+		return TRUE;
+	}
+	m_pSocketForWs = 0;
+	delete pSocket;
+	return TRUE;
+}
+
 THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, const char *pFormData, u8 *pBuffer,
 				    unsigned *pLength, const char **ppContentType)
 {
@@ -501,19 +718,16 @@ THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, cons
 	else if (strcmp (pPath, "/status") == 0)
 	{
 		CString s;
-		s.Format ("{\"host\":\"%s\",\"uptime\":%u,\"web\":{\"requests\":%u,\"maxus\":%u,\"commands\":%u,\"refused\":%u,"
-			  "\"idle\":%u,\"open\":%u},",
-			  CWebStart::Hostname (), CTimer::Get ()->GetUptime (), s_nRequests, s_nMaxUs, s_nCommands, s_nRefused,
-			  s_nIdle, s_nWorkers);
-		(*m_pStatus) (&s, m_pParam);
-		paircode_pi::Status (&s);		// "pair":{...}: the gate, the counts - never the code itself
-		midibridge_pi::Status (&s);		// "midibridge":{...}: the state, the counts - never its token
-		s.Append ("}");
+		StatusJson (&s);
 		unsigned n = s.GetLength ();
 		if (n > *pLength) return HTTPInternalServerError;
 		memcpy (pBuffer, (const char *) s, n);
 		*pLength = n;
 		*ppContentType = "application/json";
+	}
+	else if (strcmp (pPath, "/next") == 0 || strncmp (pPath, "/next/", 6) == 0)
+	{
+		Status = NextFile (pPath, pBuffer, pLength, ppContentType);
 	}
 	else if (strcmp (pPath, "/blackbox") == 0)	// the black box's file (blackbox_pi.h; not in the open set: paired only)
 	{
@@ -556,15 +770,15 @@ THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, cons
 		// is turned on only from the page (POST /midibridge/set, strict) or on the serial console. usbmidi= (and its
 		// older name osupdate=) neither, for the same reason: it lets OS upgrades through the USB-C MIDI port
 		// (usbmidi_os.h); cmdline.txt or the serial console only
+		// wdtest hangs core 0 on purpose: the watchdog's reboot ends a RAM kernel (needs a reflash, or sdboot's engine.img).
+		// The list is web_cmd.h's, shared with /ws, and a box=S: prefix is judged by its command
+		CSidecarGadget *pSidecar = CSidecarGadget::Get ();
 		if (!FromPage (m_pNet, GetRequestHost (), GetRequestOrigin (), GetRequestReferer (), FALSE)
-		    || (!bForm && strncmp (Cmd, "wifi=", 5) == 0) || strncmp (Cmd, "midibridge=", 11) == 0
-		    || strncmp (Cmd, "usbmidi=", 8) == 0 || strncmp (Cmd, "osupdate=", 9) == 0)
+		    || webcmd::refused (Cmd, bForm, pSidecar != 0 && pSidecar->OsUpdate ()) != 0)
 		{
 			memset (Cmd, 0, sizeof Cmd);
 			return HTTPBadRequest;
 		}
-		// wdtest hangs core 0 on purpose: the watchdog's reboot ends a RAM kernel (needs a reflash, or sdboot's engine.img)
-		if (Cmd[0] == 0 || strcmp (Cmd, "wdtest") == 0) return HTTPBadRequest;
 		s_nCommands++;
 		CLogger::Get ()->Write (From, LogNotice, "command :%s", CWifi::IsSecret (Cmd) ? "wifi=join:..." : Cmd);
 		m_pConsole->Command (Cmd);
@@ -872,8 +1086,9 @@ THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, cons
 char CWebStart::s_Hostname[64] = "";
 
 CWebStart::CWebStart (CNetSubSystem *pNet, CLogTee *pLog, CConsole *pConsole, TWebStatus *pStatus, TWebStatus *pHealth,
-		      void *pParam)
-:	m_pNet (pNet), m_pLog (pLog), m_pConsole (pConsole), m_pStatus (pStatus), m_pHealth (pHealth), m_pParam (pParam)
+		      TWebBox *pBox, void *pParam)
+:	m_pNet (pNet), m_pLog (pLog), m_pConsole (pConsole), m_pStatus (pStatus), m_pHealth (pHealth), m_pBox (pBox),
+	m_pParam (pParam)
 {
 	SetName ("webstart");
 }
@@ -882,7 +1097,7 @@ void CWebStart::Run (void)
 {
 	CScheduler *S = CScheduler::Get ();
 	while (!m_pNet->IsRunning ()) S->MsSleep (100);		// the Ethernet link is up
-	new CWebServer (m_pNet, m_pLog, m_pConsole, m_pStatus, m_pHealth, m_pParam);	// the listener (port 80)
+	new CWebServer (m_pNet, m_pLog, m_pConsole, m_pStatus, m_pHealth, m_pBox, m_pParam);	// the listener (port 80)
 	CmDNSPublisher *pPub = new CmDNSPublisher (m_pNet);	// starts Circle's mDNS daemon: sidecar.local
 	static const char *Text[] = {"path=/", nullptr};
 	while (!pPub->PublishService ("Sidecar | Expander", "_http._tcp", 80, Text)) S->MsSleep (100);

@@ -73,6 +73,7 @@ private:
 	void BootStep (unsigned nStep);			// a boot stage (the watchdog fed; bTryboot above: the firmware reads tryboot.txt once)
 	void UseLink (const char *pSpec);			// usb | tcp | tcp:IP:PORT
 	static void WebStatus (CString *pOut, void *pParam);
+	static int WebBox (int nTopic, int nSlot, char *pOut, int nMax, void *pParam);	// the /ws topics boxes, box@S, clock@S (web.h)
 	static void WebHealth (CString *pOut, void *pParam);	// GET /health: the open one (paircode.h's open set)	// the web page's /status (web.h)
 
 private:
