@@ -494,10 +494,10 @@ CORE_COLD bool leaving() {   // a box left and its slot's services are not reset
 // stock Rytm writes nothing, and since /.sidecar holds the Pi's own files nothing else would make /.rytm (S4)
 static bool s_dir_made[kLinks];
 static void ask_step();
-static void midi_late();
+static void midi_follow();
 CORE_COLD bool step(bool settled) {   // (each idle pass: the USB devices that came or went; a slot whose box left freed in time)
   usb_take();   // (core 0's)
-  midi_late();  // a box's MIDI that enumerated after its USB stream took the slot (S7, #53)
+  midi_follow();   // a box's USB MIDI the Pi named after its slot was taken: routed now (a stock Rytm in slot 1)
   ask_step();   // the MIDI RPC's DeviceUID asked where no USB gave it (S6)
   for (Link& l : g_links)
     if (l.held && !l.presumed && !s_dir_made[l.index]) {
@@ -674,21 +674,25 @@ static CORE_COLD void usb_take() {   // (the control core: step, claim)
   }
 }
 
-// A box held by its USB whose MIDI interface the Pi matched to it only after usb_take ran (set_midi_slot came later: the
-// link1 scan, every 250 ms, after the stream's attach) got no route, so a stock box (no hello, no 35) never had its
-// transport routed: its realtime bytes (its own clock) were dropped (unit run CK2, T521, 2026-11-26: the A4 on link1; #53,
-// port step S7). Each pass, a transport the Pi says is a held slot's box, routed nowhere, while no other transport carries
-// that slot: routed.
-static CORE_COLD void midi_late() {
+// A transport that goes nowhere whose USB MIDI the Pi says is part of a held slot's USB device (set_midi_slot) is that box's
+// MIDI: routed there, as usb_take does when the Pi said so before the slot was taken. The Pi names a box's USB MIDI only once
+// its MIDI scan has made it a transport (kernel.cpp UpdateMIDI, every 250 ms beside a host link), which can come after the
+// control core took the box's USB reservation; a box that says hello or a 35 claims its slot that way anyway, but a stock
+// Rytm says neither, so a Rytm in slot 1 (an A4 first, or its replug) had its MIDI go nowhere: no 51 ROUTE, no 60 ROUTED.
+// A slot another transport already carries keeps that route (a box speaks on one transport). The same fix as the voice line's
+// #53 (unit run CK2, T521: a stock A4 on link1 had its clock dropped), which port step S7 brings: this one stands for both.
+static CORE_COLD void midi_follow() {
   for (int t = 0; t < kLinks; ++t) {
-    const int s = s_midi_slot[t];
-    if (s < 0 || s_route[t] >= 0 || !g_links[s].held || g_links[s].presumed) continue;
+    const int s = __atomic_load_n(&s_midi_slot[t], __ATOMIC_RELAXED);
+    if (s < 0 || s_route[t] >= 0 || __atomic_load_n(&s_usb_want[s], __ATOMIC_ACQUIRE)) continue;   // (a reservation: usb_take's)
+    const Link& l = g_links[s];
+    if (!l.held || l.presumed || l.parting) continue;
     bool carried = false;
-    for (int k = 0; k < kLinks; ++k) carried = carried || s_route[k] == s;
+    for (int k = 0; k < kLinks; ++k) carried |= s_route[k] == s;
     if (carried) continue;
     route(t, s);
-    log(CORE_STR("device: transport %d is slot %d's box (its USB MIDI): routed"), t, s);
-    if (!g_links[s].uid) ask_uid(t, g_links[s].held);
+    log(CORE_STR("device: transport %d: the MIDI of slot %d's USB device (%s)"), t, s, l.held->name);
+    if (!l.uid) ask_uid(t, l.held);   // (no UID from its USB: asked on its transport, as usb_take does)
   }
 }
 
