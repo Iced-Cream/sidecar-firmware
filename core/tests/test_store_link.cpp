@@ -83,7 +83,7 @@ int main() {
   CHECK(stat(path, &st) != 0);
   // 04 NAME: kept on the control side (no answer), a listener told once per change; a malformed one changes nothing
   static int names = 0;
-  CHECK(kv::link::on_name([](const char*, uint32_t) { ++names; }));
+  CHECK(kv::link::on_name([](const char*, uint32_t, int) { ++names; }));
   g_out.clear();
   send({kv::kOpName, 0, 0, 2, 0x7D, 0x6F, 5, 'D', 'R', 'U', 'M', 'S'});
   send({kv::kOpName, 0, 0, 2, 0x7D, 0x6F, 5, 'D', 'R', 'U', 'M', 'S'});

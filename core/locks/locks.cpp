@@ -17,9 +17,14 @@ struct Set {
   uint16_t sent[kParams];
   uint16_t lock[kSteps][kParams];
 };
-static Set s_sets[kSets];
+// one box's lock service (64 KB of lock tables a box)
+struct Box {
+  Set sets[kSets];
+  uint32_t ops, bad, values;
+};
+static Box s_box[kBoxes];
 static Sink s_sink = nullptr;
-static uint32_t s_ops, s_bad, s_values;
+static inline bool ok_box(int b) { return b >= 0 && b < kBoxes; }
 
 void set_sink(Sink s) { s_sink = s; }
 bool is_lock_op(uint8_t op) { return op >= kSet && op <= kDrop; }
@@ -30,17 +35,21 @@ static void clear_set(Set& s) {
   memset(s.lock, 0xFF, sizeof s.lock);
 }
 
-void reset() {
-  for (auto& s : s_sets) clear_set(s);
+void reset(int box) {
+  if (!ok_box(box)) return;
+  for (auto& s : s_box[box].sets) clear_set(s);
+}
+void reset_all() {
+  for (int b = 0; b < kBoxes; ++b) reset(b);
 }
 
-static const bool s_init = [] { reset(); return true; }();
+static const bool s_init = [] { reset_all(); return true; }();
 
-static void emit(Set& s, int p, uint16_t v) {
+static void emit(int box, Set& s, int p, uint16_t v) {
   if (s.sent[p] == v) return;
   s.sent[p] = v;
-  ++s_values;
-  if (s_sink) s_sink(s.slot, s.first + p, v);
+  ++s_box[box].values;
+  if (s_sink) s_sink(box, s.slot, s.first + p, v);
 }
 
 // what parameter p plays now: the held step's lock, else the base
@@ -49,29 +58,30 @@ static uint16_t now(const Set& s, int p) {
   return s.base[p];
 }
 
-void tick(int track, int step, bool trig) {
-  if (track < 0 || track >= kTracks || step < 0 || step >= kSteps) return;
-  for (auto& s : s_sets) {
+void tick(int box, int track, int step, bool trig) {
+  if (!ok_box(box) || track < 0 || track >= kTracks || step < 0 || step >= kSteps) return;
+  for (auto& s : s_box[box].sets) {
     if (!s.on || s.track != track) continue;
     bool any = false;
     for (int p = 0; p < s.n && !any; ++p) any = s.lock[step][p] != kNone;
     if (!trig && !any) continue;   // a step with neither keeps what plays
     s.held = any;
     s.held_step = (uint8_t)step;
-    for (int p = 0; p < s.n; ++p) emit(s, p, now(s, p));
+    for (int p = 0; p < s.n; ++p) emit(box, s, p, now(s, p));
   }
 }
 
 static uint16_t v14(const uint8_t* b) { return (uint16_t)(b[0] << 7 | b[1]); }
 
-static bool take(const uint8_t* m, int n);
-bool sysex(const uint8_t* m, int n) {
-  bool ok = take(m, n);
-  ++(ok ? s_ops : s_bad);
+static bool take(int box, const uint8_t* m, int n);
+bool sysex(int box, const uint8_t* m, int n) {
+  if (!ok_box(box)) return false;
+  bool ok = take(box, m, n);
+  ++(ok ? s_box[box].ops : s_box[box].bad);
   return ok;
 }
 
-static bool take(const uint8_t* m, int n) {
+static bool take(int box, const uint8_t* m, int n) {
   if (n < 9 || m[0] != 0xF0 || m[1] != 0x7D || m[2] != 0x52 || m[3] != 0x54 || m[4] != 0x51 || m[5] != 1 || m[n - 1] != 0xF7)
     return false;
   const uint8_t* b = m + 7;
@@ -79,7 +89,7 @@ static bool take(const uint8_t* m, int n) {
   for (int i = 0; i < bn; ++i) if (b[i] & 0x80) return false;
   int set = b[0];
   if (set >= kSets) return false;
-  Set& s = s_sets[set];
+  Set& s = s_box[box].sets[set];
   switch (m[6]) {
     case kSet: {
       if (bn != 5 || b[1] >= kTracks || b[3] > 63 || b[4] < 1 || b[4] > kParams || b[3] + b[4] > 64) return false;
@@ -93,14 +103,14 @@ static bool take(const uint8_t* m, int n) {
       for (int i = 0; i < b[2]; ++i) {
         int p = b[1] + i;
         s.base[p] = v14(b + 3 + 2 * i);
-        if (!s.held || s.lock[s.held_step][p] == kNone) emit(s, p, s.base[p]);
+        if (!s.held || s.lock[s.held_step][p] == kNone) emit(box, s, p, s.base[p]);
       }
       return true;
     }
     case kLock: {
       if (!s.on || bn != 5 || b[1] >= kSteps || b[2] >= s.n) return false;
       s.lock[b[1]][b[2]] = v14(b + 3);
-      if (s.held && s.held_step == b[1]) emit(s, b[2], now(s, b[2]));   // the held step edited: heard at once
+      if (s.held && s.held_step == b[1]) emit(box, s, b[2], now(s, b[2]));   // the held step edited: heard at once
       return true;
     }
     case kClear: {
@@ -110,7 +120,7 @@ static bool take(const uint8_t* m, int n) {
           for (int p = 0; p < s.n; ++p)
             if (b[2] == 0x7F || b[2] == p) s.lock[st][p] = kNone;
       if (s.held)
-        for (int p = 0; p < s.n; ++p) emit(s, p, now(s, p));
+        for (int p = 0; p < s.n; ++p) emit(box, s, p, now(s, p));
       return true;
     }
     case kTable: {
@@ -133,7 +143,7 @@ static bool take(const uint8_t* m, int n) {
           if (mask >> p & 1) { s.lock[st][p] = v14(b + at); at += 2; }
       }
       if (s.held)
-        for (int p = 0; p < s.n; ++p) emit(s, p, now(s, p));
+        for (int p = 0; p < s.n; ++p) emit(box, s, p, now(s, p));
       return true;
     }
     case kDrop: {
@@ -145,27 +155,33 @@ static bool take(const uint8_t* m, int n) {
   return false;
 }
 
-bool declared(int set) { return set >= 0 && set < kSets && s_sets[set].on; }
-Stats stats() {
+bool declared(int box, int set) { return ok_box(box) && set >= 0 && set < kSets && s_box[box].sets[set].on; }
+Stats stats(int box) {
+  if (!ok_box(box)) return Stats{};
   int on = 0;
-  for (const auto& s : s_sets) on += s.on;
-  return Stats{s_ops, s_bad, s_values, on};
+  for (const auto& s : s_box[box].sets) on += s.on;
+  return Stats{s_box[box].ops, s_box[box].bad, s_box[box].values, on};
 }
-uint16_t value(int set, int param) { return set >= 0 && set < kSets && param >= 0 && param < kParams ? s_sets[set].sent[param] : kNone; }
-uint16_t lock_at(int set, int step, int param) {
-  return set >= 0 && set < kSets && step >= 0 && step < kSteps && param >= 0 && param < kParams ? s_sets[set].lock[step][param] : kNone;
+uint16_t value(int box, int set, int param) {
+  return ok_box(box) && set >= 0 && set < kSets && param >= 0 && param < kParams ? s_box[box].sets[set].sent[param] : kNone;
+}
+uint16_t lock_at(int box, int set, int step, int param) {
+  return ok_box(box) && set >= 0 && set < kSets && step >= 0 && step < kSteps && param >= 0 && param < kParams
+             ? s_box[box].sets[set].lock[step][param]
+             : kNone;
 }
 
 #else
 void set_sink(Sink) {}
 bool is_lock_op(uint8_t op) { return op >= kSet && op <= kDrop; }
-void tick(int, int, bool) {}
-void reset() {}
-bool sysex(const uint8_t*, int) { return false; }
-bool declared(int) { return false; }
-uint16_t value(int, int) { return kNone; }
-uint16_t lock_at(int, int, int) { return kNone; }
-Stats stats() { return Stats{}; }
+void tick(int, int, int, bool) {}
+void reset(int) {}
+void reset_all() {}
+bool sysex(int, const uint8_t*, int) { return false; }
+bool declared(int, int) { return false; }
+uint16_t value(int, int, int) { return kNone; }
+uint16_t lock_at(int, int, int, int) { return kNone; }
+Stats stats(int) { return Stats{}; }
 #endif
 
 }  // namespace locks
