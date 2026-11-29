@@ -105,6 +105,11 @@ build/test_generic_pi: test_generic_pi.cpp ../bridge.cpp ../audio_return.cpp ../
 	@mkdir -p build
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_UI_TOOLS=1 -I$(CORE)/host -I$(CORE) -I.. \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< ../bridge.cpp ../audio_return.cpp $(GENERIC_CORE)
+# the voice graphs' Pi wiring through bridge.cpp (S8f): the pools, each box's realtime, USB-A out
+build/test_voice_pi: test_voice_pi.cpp ../bridge.cpp ../audio_return.cpp ../audio_return.h ../bridge.h $(GENERIC_CORE) check.h
+	@mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_UI_TOOLS=1 -I$(CORE)/host -I$(CORE) -I.. \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< ../bridge.cpp ../audio_return.cpp $(GENERIC_CORE)
 # the Pi display through bridge.cpp (S8k): the panel and touch source taken over, touches, the pairing popup, the address
 build/test_pidisplay_pi: test_pidisplay_pi.cpp ../bridge.cpp ../audio_return.cpp ../audio_return.h ../bridge.h $(GENERIC_CORE) check.h
 	@mkdir -p build

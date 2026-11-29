@@ -33,6 +33,10 @@ extern char g_KeyNames[5][24];
 // status << 16 | d1 << 8 | d2), the slot of the port's box; status 0: that port went (its routes' held notes released).
 // Producer: the gadget IRQ (core 0; task level with IRQs masked); consumer: the control core.
 extern Spsc<uint32_t, 512> g_UsbCNotes;
+// The boxes' realtime bytes for the USB-A devices (F8 FA FB FC, S8b rule 3: the sole sending box's), control core -> core 0's
+// USB-A loop (kernel.cpp DevMidiSend), which puts them in every device's queue (midiout_q.h). MIDIOUT's channel messages go
+// their own way (core/devmidi out, from the render side).
+extern Spsc<uint8_t, 256> g_UsbaRealtime;
 extern volatile bool g_bRytmGone;   // the Rytm's USB MIDI went (core 0 -> control core, once a removal)
 extern unsigned g_nToHostFull;      // engine bytes for the host lost: a full g_MidiOut (none expected) or a record > 4096 B
 extern volatile bool g_bRytmResync; // records for the Rytm were lost and sending is on again (core 0 -> control core, DropResync)

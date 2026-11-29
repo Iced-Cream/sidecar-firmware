@@ -75,9 +75,11 @@ static void OnChannel (u8 s, u8 a, u8 b)
 // A box's realtime bytes, transport t's (0 the host link's g_MidiIn, 1 the second box's, link1.h), each on the clock of the box it
 // belongs to (S6, #48, decided 2026-11-26): the slot transport t carries now (bridge::transport_slot), then the storage bench's
 // wait, which holds while any box plays (a box that stops or leaves clears its own: bridge::on_slot_left). Counted per
-// transport for /status "realtime" (CK1: whether a box's clock reaches the Pi at all). Nothing else in the generic engine runs
-// on MIDI clock: the step clock (core/clock) is fed by each box's own reports (S8a), and a box's clock to the computer goes
-// out with its MIDI (kernel.cpp, the routes of S4 #40)
+// transport for /status "realtime" (CK1: whether a box's clock reaches the Pi at all). Then (S8f) onto that slot's MIDI clock
+// (core/clock Clock::realtime, the voice graphs' CLFO) and through S8b's USB-A rule 3 (bridge::box_realtime): what goes to
+// the USB-A devices is queued for core 0's USB-A loop (UsbaRealtime, kernel.cpp DevMidiSend). The step clock (core/clock's
+// 2C / 2D) is fed by each box's own reports (S8a), and a box's clock to the computer goes out with its MIDI (kernel.cpp, the
+// routes of S4 #40)
 static volatile CEngineCores::TRealtime s_Rt[2] = {{0, 0, 0, 0, 0, -1}, {0, 0, 0, 0, 0, -1}};
 CEngineCores::TRealtime CEngineCores::Realtime (unsigned nTransport)
 {
@@ -90,7 +92,12 @@ CEngineCores::TRealtime CEngineCores::Realtime (unsigned nTransport)
 	}
 	return r;
 }
-static void RealtimeIn (int nTransport, uint8_t s, uint16_t)
+static volatile unsigned s_nUsbaRtLost;	// realtime bytes for the USB-A devices lost: a full g_UsbaRealtime
+static void UsbaRealtime (uint8_t s)
+{
+	if (!g_UsbaRealtime.push (s)) s_nUsbaRtLost++;
+}
+static void RealtimeIn (int nTransport, uint8_t s, uint16_t nSpp)
 {
 	const int nSlot = bridge::transport_slot (nTransport);
 	if (nTransport >= 0 && nTransport < 2)
@@ -105,6 +112,7 @@ static void RealtimeIn (int nTransport, uint8_t s, uint16_t)
 	}
 	if (nSlot < 0) return;
 	stor_pi::Transport (nSlot, s);
+	bridge::box_realtime (nSlot, s, nSpp);
 }
 static void OnRealtime (uint8_t s, uint16_t spp) { RealtimeIn (0, s, spp); }
 static MidiIn s_Midi (FromRytm, OnChannel, OnRealtime);
@@ -194,6 +202,7 @@ void CEngineCores::Control (void)
 	EventStream ();		// the wfe below never sleeps longer than 152 us
 	CLogger::Get ()->Write (From, LogNotice, "core 3 up: control (the host link's generic services)");
 	bridge::devmidi_set_forward (DevToRytm);
+	bridge::usba_realtime_out (UsbaRealtime);	// S8b rule 3's bytes, before the first box_realtime (this loop's)
 	u64 nPrevT0 = 0;
 	unsigned nSec[6] = {};
 	for (;;)
@@ -301,7 +310,7 @@ void CEngineCores::Command (const char *p)
 		s_bIdleWfe = p[8] != '0';
 		L->Write (From, LogNotice, "idle wfe %s", s_bIdleWfe ? "on" : "off");
 	}
-	else L->Write (From, LogWarning, "unknown command \"%s\" (gen, clock, kv, route, proc, rui, rui=on|off, usba, usba=thru|off, browse, fifo=, ctlwait=, idlewfe=)", p);
+	else L->Write (From, LogWarning, "unknown command \"%s\" (gen, clock, kv, route, proc, dsp, dsp?, code, samples, rui, rui=on|off, usba, usba=thru|off, browse, fifo=, ctlwait=, idlewfe=)", p);
 }
 
 void CEngineCores::TakeStats (TStats *s)
