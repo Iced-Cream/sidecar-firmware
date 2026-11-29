@@ -144,7 +144,7 @@ struct FakeRelay : IMirrorTarget {
   void MirrorPipeOutDone(u8) override {}
   boolean MirrorOutExtra(u8*, u16) override { return FALSE; }
   void FromBoxBlock(const u8*) override {}
-  void ToBox(s32 (*)[12], const s16 (*)[8], unsigned) override {}
+  void ToBox(s32 (*)[12], unsigned) override {}
   void MirrorMoved() override { ++moved; }
 };
 
