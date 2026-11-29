@@ -2,6 +2,8 @@
 // pairing modal follow core/ui/remote.cpp's, which they were taken from.
 #include "screen/screen.h"
 
+#include "screen/panel.h"
+
 #include <string.h>
 
 #include "device/device.h"
@@ -19,11 +21,6 @@ enum : uint8_t {
   kMode = 0x30, kKey = 0x31, kEnc = 0x32, kMask = 0x37, kRect = 0x38, kCommit = 0x39, kOpen = 0x3A, kAlive = 0x3C,
   kText = 0x3D, kTextClear = 0x3E, kHello = 0x35, kSplash = 0x36,
 };
-constexpr uint8_t kCatchKeys[] = {0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x84,   // LEFT RIGHT UP DOWN YES NO PAGE
-                                  0x30, 0x31, 0x32, 0x33, 0x34, 0x35,         // TRIG SRC SMPL FLTR AMP LFO
-                                  0x10, 0xB0, 0xB4, 0xB5, 0xB1, 0x81, 0x82,   // FX GLOBAL SAMPLER PLAYMODE QPER SONG CHAIN
-                                  0x86};                                      // TRK
-constexpr uint8_t kKeyPushA = 0x70;
 constexpr uint32_t kTickMs = 25, kAliveMs = 250;
 constexpr uint32_t kSplashMs = 3000, kSplashStepMs = 100;
 constexpr int kSplashMinUp = 60;   // 3 s of the Rytm's 50 ms ticks
@@ -169,12 +166,7 @@ void send_mask() {
   if (cur() && cur()->mask) {
     memcpy(b, cur()->mask, sizeof b);
   } else {
-    for (uint8_t k : kCatchKeys) b[3 + k / 7] |= (uint8_t)(1u << (k % 7));
-    for (int e = 0; e < 9; ++e) {   // A..H and LEVEL, with their pushes
-      int k = kKeyPushA + e;
-      b[e / 7] |= (uint8_t)(1u << (e % 7));
-      b[3 + k / 7] |= (uint8_t)(1u << (k % 7));
-    }
+    default_mask(panel(), b);   // the box's own keys and encoders (panel.h)
   }
   if (s.mask_valid && !memcmp(b, s.mask, sizeof b)) return;
   int n = sizeof b;
@@ -468,6 +460,7 @@ bool store_op(const uint8_t* m, int n) {
       return true;
     case 0x1B:   // SCRKEYS <box type> <table version>
       if (nb != 2) break;
+      if (s.keys_table != b[0]) s.mask_valid = false, s.dirty = true;   // the default mask is the box's (panel.h)
       s.keys_table = b[0], s.keys_ver = b[1];
       return true;
   }

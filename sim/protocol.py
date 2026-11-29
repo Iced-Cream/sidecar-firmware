@@ -1489,6 +1489,22 @@ RUI_KEYS = dict(T1=0x00, T2=0x01, T3=0x02, T4=0x03, T5=0x04, T6=0x05, T7=0x06, T
                 RS=0x92, CP=0x93, BT=0x94, LT=0x95, MT=0x96, HT=0x97, CH=0x98, OH=0x99, CY=0x9A, CB=0x9B,
                 GLOBAL=0xB0, QPER=0xB1, FILL=0xB2, FIX=0xB3, SAMPLER=0xB4, PLAYMODE=0xB5, BANK_A=0xC0, BANK_B=0xC1,
                 BANK_C=0xC2, BANK_D=0xC3, BANK_E=0xC4, BANK_F=0xC5, BANK_G=0xC6, BANK_H=0xC7)
+# The A4 MKII's key codes (1B SCRKEYS table 2; S8 gap 1, 2026-11-29): its OS 1.56 panel slot table read against analog-emu
+# src/panel.rs A4_KEYS (core-a4mk2 keys.h has the same ids). The arrows, YES, NO, FUNC, PAGE, transport, trigs, banks,
+# GLOBAL, QPER, FILL, SONG, CHAIN, TEMPO are the Rytm's codes. Encoders A..J are 0..9 and LEVEL/DATA 10 in 32 and the
+# catch mask (the Rytm: A..H 0..7, LEVEL 8); a push is 0x70 + its encoder on both. Frame 128 x 64 on both.
+# core/screen/panel.h names them for the Pi's clients.
+A4_KEYS = dict({"T%d" % (i + 1): i for i in range(16)},
+               **{k: 0x10 + i for i, k in enumerate(("C1", "C#1", "D1", "D#1", "E1", "F1", "F#1", "G1", "G#1", "A1",
+                                                     "A#1", "B1", "C2"))},
+               TRK1=0x20, TRK2=0x21, TRK3=0x22, TRK4=0x23, FX=0x24, CV=0x25,
+               PERF=0x30, ARP=0x31, NOTE=0x32, OSC1=0x33, OSC2=0x34, FILTER=0x35, AMP=0x36, ENV=0x37, LFO=0x38,
+               LEFT=0x40, RIGHT=0x41, UP=0x42, DOWN=0x43, YES=0x44, NO=0x45, RECORD=0x50, PLAY=0x51, STOP=0x52,
+               **{"PUSH_" + "ABCDEFGHIJ"[i]: 0x70 + i for i in range(10)}, PUSH_LEVEL=0x7A,
+               FUNC=0x80, SONG_MODE=0x81, CHAIN=0x82, TEMPO=0x83, PAGE=0x84, TRNS=0x85,
+               KIT=0x90, SND=0x91, TRK=0x92, PTN=0x93, SONG=0x94, OCT_UP=0xA4, OCT_DOWN=0xA5,
+               GLOBAL=0xB0, QPER=0xB1, FILL=0xB2, MIX=0xB3, **{"BANK_" + "ABCDEFGH"[i]: 0xC0 + i for i in range(8)})
+SCRKEYS_TABLES = {1: ("rytm", RUI_KEYS, 9), 2: ("a4", A4_KEYS, 11)}   # 1B box type -> (name, codes, encoders)
 
 
 def pack7(data) -> list:

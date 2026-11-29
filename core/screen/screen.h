@@ -13,8 +13,9 @@
 // whose message is being handled, device::g_base outside any Scope), except where it says Pi-wide. Each box has its own
 // registered clients, stack, page, hello, splash and popups, and its frames go to its own box. A client's callbacks run
 // in its slot's Scope (device::cur().index says whose screen it is). As S8h decided, a client for both boxes registers
-// one Client struct per slot (docs/pi-display.md), since both boxes may have it open at once. Still the Rytm's: the
-// canvas size and the key codes (the per-box key tables, 1B, are stored and not applied yet).
+// one Client struct per slot (docs/pi-display.md), since both boxes may have it open at once. Each box's panel (canvas
+// size, encoders, key codes, the default catch mask) is screen/panel.h's: the box's 1B table, else its profile. key() and
+// enc() get the box's raw code and index; screen::key_of(code) names the key on the slot in hand's box (YES, TRACK3 ..).
 // Threads: sysex() and tick() on the control side (the Pi's core 3). Portable.
 #pragma once
 #include <stdint.h>
@@ -30,7 +31,8 @@ struct Client {
   void (*key)(int code, bool down);               // 31 (only while the page is open)
   void (*enc)(int e, int delta, bool func);       // 32
   void (*opened)(bool on, int page);              // 30: the Rytm opened (page) / closed it
-  // the catch mask (37, kMaskBytes): which keys and encoders the page takes; null: the navigation keys and every encoder
+  // the catch mask (37, kMaskBytes): which keys and encoders the page takes; null: the box's default (panel.h
+  // default_mask: navigation, the keys that open stock pages, every encoder of that box)
   const uint8_t* mask;
   // the screen stack (below): the client's page came on top (true) or was covered by another page (false); it keeps its
   // state either way. Optional.
@@ -68,7 +70,8 @@ bool want(const Client* c, bool open);  // 5A: the client opens its own page (pu
                                         // stack on this box, or the client is not registered. The box opening pages
                                         // (a box mod's sc_screen_open_pi) is the recommended way; this is for a page
                                         // no box action can start, since it takes the screen and keys from the user.
-uint8_t box_keys();                     // 1B: the box's key-code table (1 Rytm MKII, 2 A4 MKII), 0 not said yet
+uint8_t box_keys();                     // 1B: the box's key-code table (1 Rytm MKII, 2 A4 MKII), 0 not said yet; the
+                                        // panel in use is screen::panel() (panel.h), which falls back to the profile
 bool store_op(const uint8_t* m, int n); // a whole 51 message with an op 18..1B (core/kv/link.cpp, control core)
 bool is_stack_op(uint8_t op);           // 18..1B
 bool attach();                          // 18..1B through core/kv/link.cpp's on_ops (boot, once)
