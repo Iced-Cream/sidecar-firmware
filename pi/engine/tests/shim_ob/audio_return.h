@@ -15,6 +15,11 @@ inline void Fill(int32_t (*out)[kChannels], int n) {
   for (int f = 0; f < n; ++f)
     for (int c = 0; c < kChannels; ++c) out[f][c] += g_level;
 }
+// per box (S8d: audio_return.h takes the box's slot): the same, whichever box
+inline bool Wanted(int) { return Wanted(); }
+inline void Reset(int) {}
+inline void In(int, const int32_t (*in)[kChannels], int n) { In(in, n); }
+inline void Fill(int, int32_t (*out)[kChannels], int n) { Fill(out, n); }
 inline uint32_t InDropped() { return 0; }
 inline uint32_t InMissing() { return 0; }
 }  // namespace aret
