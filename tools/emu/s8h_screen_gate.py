@@ -11,7 +11,7 @@ rytm-rytm2 (two Rytms by UID). Judged, each precondition before what depends on 
   - the web is up, the engine is the generic one, both boxes in their slots (first 0, second 1);
   - the hellos (bit 4): each box gets 58 SCRCLIENTS unsolicited (7F) on its own link listing SCRTEST, and /status
     boxes[S].screen says stack true, registered 1, caps 19;
-  - 1B SCRKEYS: /status boxes[S].screen.keys is the box's table (1 Rytm, 2 A4);
+  - 1B SCRKEYS: /status boxes[S].screen.keys is the box's table (1 Rytm, 2 A4) and panel its panel (rytm, a4; S8 gap 1);
   - 18 SCRLIST with a seq of its own per box: 58 with that seq on the asking box's link only;
   - 1C STATUS (all groups): the 5C parts come back on the asking box's link only and say its slot, type, UID, project, and
     the other box's type, link up, UID tail and project;
@@ -256,7 +256,8 @@ try:
     time.sleep(2)
     st = status()
     for b in BOXES:
-        check(f"1B: /status boxes[{b['slot']}].screen.keys {b['keys']}", scr(st, b["slot"]).get("keys") == b["keys"],
+        check(f"1B: /status boxes[{b['slot']}].screen.keys {b['keys']}, panel {b['box']}",
+              scr(st, b["slot"]).get("keys") == b["keys"] and scr(st, b["slot"]).get("panel") == b["box"],
               json.dumps(scr(st, b["slot"])))
 
     # ---- 18 SCRLIST, a seq a box
