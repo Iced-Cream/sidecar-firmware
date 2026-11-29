@@ -1,5 +1,6 @@
 // core/tests/test_route_slots.cpp - the route, the DSP slots and the processor slots wired per link slot (S8d, after S2's
-// two links): a Rytm on the host link (slot 0, the base slot) and an A4 on the second box's USB MIDI (slot 1). Each box's
+// two links; attach order from S4): a Rytm on the host link (slot 0, the base slot) and an A4 on the second box's USB MIDI
+// (slot 1). Each box's
 // 51 route / DSP ops reach its own instances and are answered on its own transport; the A4's route takes the A4's
 // channels (its profile's audio row) from its hello; its companion HELLO and its leaving close its points and free its
 // slots, never the Rytm's; the Rytm's link going closes only its own; the lock service's values go to the base slot's box.
@@ -122,21 +123,31 @@ int main() {
   in(0, {0x51, 1, 0x11, 6, 0, 1, 1234 >> 7, 1234 & 0x7F});    // its base
   CHECK(route::point(0, 0).gain == 1234 && route::point(1, 0).gain == 8192);
 
-  // a change of base slot (the Rytm's stream gone: the A4 takes the base-slot-only services) leaves both routes alone
+  // the Rytm's stream gone (attach order, S4: her box left slot 0): her slot's points close, the A4's stay, and the A4's slot
+  // is the base (the base-slot-only services); back, she takes slot 0 again and is the base, her route to be asked again
   device::rytm_on_usb(false);
-  gen::idle_save();   // (the idle pass moves the base)
+  gen::idle_save();
   run(200);
-  CHECK(device::g_base == &device::g_links[1] && route::point(1, 0).open && route::point(0, 0).open);
+  CHECK(device::g_base == &device::g_links[1] && route::point(1, 0).open && !route::point(0, 0).open);
+  for (int k = 0; k < 3; ++k) device::step();
   device::rytm_on_usb(true);
   gen::idle_save();
   run(200);
-  CHECK(device::g_base == &device::g_links[0] && route::point(1, 0).open && route::point(0, 0).open);
+  CHECK(device::g_base == &device::g_links[0] && device::rytm_slot() == 0 && route::point(1, 0).open);
+  in(0, route_op(11, 9, 3, 0));
+  CHECK(answer(g_out0)[0] == 0x60 && route::point(0, 0).open);
+  CHECK(dsp::slot(0, 0).state != dsp::kPlacedState && dsp::slot(1, 0).state == dsp::kPlacedState);   // (her blocks went too)
+  in(0, place_op(12, 9, "DELAY"));
+  const std::vector<uint8_t> pa = answer(g_out0);   // (in a slot of hers not still fading out: 1 here)
+  CHECK(pa[0] == 0x70 && pa[1] == 12 && pa[2] == 9);
+  const int ds = pa[3];
+  run(200);
   g_out0.clear(), g_out1.clear();
 
   // the A4 companion's HELLO (51 00): slot 1's points close and its slots are freed; the Rytm's stay
   in(1, {0x51, 1, 0x00, 0, 0, 0, 0, 0x2A});
   CHECK(!route::point(1, 0).open && route::point(0, 0).open);
-  CHECK(dsp::slot(1, 0).state != dsp::kPlacedState && dsp::slot(0, 0).state == dsp::kPlacedState);
+  CHECK(dsp::slot(1, 0).state != dsp::kPlacedState && dsp::slot(0, ds).state == dsp::kPlacedState);
   CHECK(gen::stats().other_slot == 1);   // (the rest of it is the base slot's STORE: counted, dropped)
 
   // the Rytm's link gone (the Pi's bridge::rytm_gone: a link reset of slot 0): slot 0's points close and its blocks are
@@ -155,20 +166,23 @@ int main() {
   run(10);
   CHECK(route::device(1) == &out::kRytmMk2 && route::stats(1).open == 0);
 
-  // the other order (a lone A4 first as the host link, the Rytm then on the second box's USB MIDI: transport 1 is slot 0):
-  // the Rytm's link going closes slot 0's points, the A4's stay
+  // the other order (a lone A4 first as the host link: slot 0 by attach order; the Rytm then on the second box's USB MIDI,
+  // her 35 there: slot 1): the Rytm's link going closes slot 1's points, the A4's stay
   device::reset();
   run(200);
   in(0, hello_a4());
-  CHECK(device::g_links[1].box == &device::kA4);
+  CHECK(device::g_links[0].box == &device::kA4);
   device::set_out(1, out1);
+  in(1, {0x35, 1, 0, 100, 3});
+  CHECK(device::rytm_slot() == 1 && device::route_of(1) == 1);
+  run(200);
   g_out0.clear(), g_out1.clear();
   in(1, route_op(9, 9, 3, 4));
-  CHECK(answer(g_out1)[0] == 0x60 && route::stats(0).open == 1);
+  CHECK(answer(g_out1)[0] == 0x60 && route::stats(1).open == 1);
   in(0, route_op(10, 9, 2, 3));
-  CHECK(answer(g_out0)[0] == 0x60 && route::stats(1).open == 1);
+  CHECK(answer(g_out0)[0] == 0x60 && route::stats(0).open == 1);
   device::set_out(1, nullptr);
-  CHECK(route::stats(0).open == 0 && route::stats(1).open == 1);
+  CHECK(route::stats(1).open == 0 && route::stats(0).open == 1);
 
   std::free(arena);
   printf("test_route_slots: PASS\n");
