@@ -240,12 +240,15 @@ int card_service(int n) {
   while (k < n && core::cardq::service()) ++k;
   if (k < n) k += core::kv::link::card_step(n - k);   // 51 STORE ops on the card (core/kv, this core's own)
   if (k < n) k += core::browse::card_step();           // a folder's listing for the Rytm (core/browse)
+  // the boxes' streams (core/recstream, S8g): one open, one write of at most 64 KB or one finish a turn, when no card
+  // request above ran. Not counted: alone, card_pass stops after it, so a take behind on a slow card writes one piece a
+  // loop pass and the loop's other work (the web task, USB) still runs between pieces (the emulator's card, at about
+  // 150 KB/s, held /status for 13 s when each pass wrote 8 pieces). A Pi's loop passes come far more often than a take's
+  // 9 pieces a second. Before the sample pools: a pool's load (counted) never holds a take's pieces back.
+  if (k == 0) core::recstream::card_poll();
   // the sample pools' loads (S8f): card_step above gave them one step; a pool still loading counts as a request, so the
   // card pass gives it its next chunk with the MIDI between (card_pass.h), not one chunk a loop
   if (k < n && core::cardq::worker() && core::samples::card_poll()) ++k;
-  // the boxes' streams (core/recstream, S8g): one open, one write of at most 64 KB or one finish a turn, so card_pass's
-  // MIDI runs between the pieces; counted as a request, so a pass goes on while a take has pieces waiting
-  if (k < n && core::recstream::card_poll()) ++k;
   return k;
 }
 bool card_busy() { return core::cardq::busy(); }

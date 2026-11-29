@@ -76,15 +76,17 @@ Then it checks:
 
 - **Rings:** `bridge::begin` gives each box `recstream::kPiBytes` (8 MB: 1 MB a stream, about 3.6 s of a stereo 24-bit
   file's card wait) from the heap at boot. The log says `rec: 2 boxes x 8 streams x 1024 KB ready`.
-- **Card core:** `recstream::card_poll` is one of the card queue's requests in core 0's loop (`bridge::card_service`, under
-  `card_pass`): one open, one write of at most 64 KB or one finish a turn, with the USB MIDI poll between turns, and a
-  pass goes on while a take has pieces waiting.
+- **Card core:** `recstream::card_poll` runs in core 0's loop with the card queue (`bridge::card_service`, under
+  `card_pass`) when no other card request ran (before the sample pools' loads, so a load never holds a take back): one open, one write of at most 64 KB or one finish a loop pass. It is not
+  counted as a request, so the pass ends after it and the loop's other work (the web task, USB) runs between pieces: in the
+  emulator, whose card writes about 150 KB/s, eight pieces a pass held `/status` for 13 s. Two boxes' stereo 24-bit takes
+  are about 9 pieces a second.
 - **Arming on the box's own transport:** `scx_transport()` (shipped code; `recstream::transport(box)` inside the engine)
   gives the block its own box's transport: bits 0-7 STOP / PLAY / PAUSE, bits 8-31 the box's starts so far, so a block
   that missed a STOP and a START between two `process()` calls still opens a new take. It reads `core/clock`'s slot for
   the box (`Clock::play_state`, `Clock::starts`): a stock box's MIDI START / CONTINUE / STOP (the Rytm's SYNC TRANSPORT
   SEND), or a box's 2D TRANSPORT when it sends no realtime. Each box's realtime reaches its own slot's clock
-  (`cores.cpp RealtimeIn` -> `bridge::clock_realtime`, transport 0 and link1); nothing is shared, so one box's STOP never
+  (`cores.cpp RealtimeIn` -> `bridge::box_realtime`, S8f's feed, transport 0 and link1); nothing is shared, so one box's STOP never
   ends the other box's take. A take starts on the first block the render side runs after the START reached the control
   core: within a block or two of the MIDI byte, not on its sample.
 - **/status `rec`:** one object a box: `ready`, `transport`, `starts`, the counts (`opened`, `refused`, `done`, `failed`,
