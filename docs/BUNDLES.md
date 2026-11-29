@@ -32,7 +32,7 @@ import's checks (`core/bundle`); the generic bulk transfer (`core/bulk`); the Pi
 ## Versions
 
 The manifest is the format registry's `bundle` row (`core/fmt/formats.cpp`): the writer writes the current version
-only (2), and `read_manifest()` takes `fmt::load()`'s verdict first. A newer bundle whose `min_reader` this build
+only (3, since S8n part 3 added the `pool` entry kind; version 2 bundles are read as they are), and `read_manifest()` takes `fmt::load()`'s verdict first. A newer bundle whose `min_reader` this build
 meets is read but marked read-only; one past it is refused ("made by a newer Sidecar"). Version 1 was the old line's
 Rytm project bundle (slots, prints, sqp patterns): a different content with no upgrade, refused as an older version.
 An entry's own format (STORE records: `store`) is checked against its registry row too; an unregistered name is
