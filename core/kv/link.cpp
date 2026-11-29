@@ -192,17 +192,13 @@ StoreStats store_stats() {
 
 static bool store_fn(const uint8_t* d, int len) { return d[4] == kCmd && (from_host(d, len), true); }
 // a link reset for another box: the sets go; the Rytm's 35 is not the store session's start (the HELLO is)
-// A link reset of the link in hand (device::cur(): the box's link went, or another box took the slot): its lock sets go,
-// and its route points and DSP slots (per box, S8d). The Rytm's 35 is not the store session's start (the HELLO is). A move
-// of the base slot ("base": another box takes the base-slot-only services) resets the lock sets only: both boxes' points
-// and slots stay theirs.
+// A link reset: the lock sets go (the Rytm's 35 is not the store session's start: the HELLO is). The route points and DSP
+// slots are per box (S8d) and reset elsewhere: a box's own companion HELLO, a new box in its slot (core/generic
+// sync_boxes), or its link gone (core::slot_gone).
 static void link_fn(const char* why) {
   if (why && !strcmp(why, "hello")) return;
   locks::reset();
   code::hello();
-  if (why && !strcmp(why, "base")) return;
-  route::reset(device::cur().index);
-  dsp::reset(device::cur().index);
 }
 bool attach_generic() {
   gen::set_store(store_fn);

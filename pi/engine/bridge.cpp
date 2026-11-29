@@ -33,6 +33,7 @@
 
 namespace core {
 void link_reset(const char* why);   // core/generic/generic.cpp: the clock, the slots and the listeners reset
+void slot_gone(int slot);           // core/generic/generic.cpp: a slot's route, DSP slots and processors reset
 }
 
 namespace bridge {
@@ -201,7 +202,7 @@ bool rytm_greeted() { return core::screen::greeted(); }
 void rytm_resync() { core::screen::resync(); }
 void rytm_gone() {
   core::device::transport_gone(0);   // a lone A4 as the host link (kernel.cpp UpdateMIDI): slot 1 free, the transport slot 0's
-  core::device::Scope s0(core::device::g_links[0]);   // the reset is slot 0's (the Rytm's route and slots close; S8d)
+  core::slot_gone(0);   // the Rytm's route points and slots close (S8d; a lone A4's slot 1 goes through transport_gone)
   core::link_reset("the Rytm's USB MIDI removed");
 }
 

@@ -22,7 +22,7 @@
 #include "proc/proc.h"
 #include "route/route.h"
 
-namespace core { void host_fake_time(bool on, uint64_t us); void link_reset(const char* why); }
+namespace core { void host_fake_time(bool on, uint64_t us); void slot_gone(int slot); }
 using namespace core;
 
 static std::vector<std::vector<uint8_t>> g_out0, g_out1;   // what goes back on the host link / the second box's MIDI
@@ -144,7 +144,7 @@ int main() {
   in(1, route_op(8, 9, 2, 3));
   CHECK(answer(g_out1)[0] == 0x60);
   run(200);
-  { device::Scope s0(device::g_links[0]); link_reset("the Rytm's USB MIDI removed"); }
+  slot_gone(0);   // (bridge::rytm_gone's)
   CHECK(!route::point(0, 0).open && route::stats(0).open == 0 && dsp::slot(0, 0).state != dsp::kPlacedState);
   CHECK(route::stats(1).open == 1);
 
@@ -154,6 +154,21 @@ int main() {
   device::set_out(1, nullptr);
   run(10);
   CHECK(route::device(1) == &out::kRytmMk2 && route::stats(1).open == 0);
+
+  // the other order (a lone A4 first as the host link, the Rytm then on the second box's USB MIDI: transport 1 is slot 0):
+  // the Rytm's link going closes slot 0's points, the A4's stay
+  device::reset();
+  run(200);
+  in(0, hello_a4());
+  CHECK(device::g_links[1].box == &device::kA4);
+  device::set_out(1, out1);
+  g_out0.clear(), g_out1.clear();
+  in(1, route_op(9, 9, 3, 4));
+  CHECK(answer(g_out1)[0] == 0x60 && route::stats(0).open == 1);
+  in(0, route_op(10, 9, 2, 3));
+  CHECK(answer(g_out0)[0] == 0x60 && route::stats(1).open == 1);
+  device::set_out(1, nullptr);
+  CHECK(route::stats(0).open == 0 && route::stats(1).open == 1);
 
   std::free(arena);
   printf("test_route_slots: PASS\n");

@@ -9,7 +9,7 @@
 #include "device/audio.h"
 #include "hooks.h"
 #include "machines.h"
-namespace core { void link_reset(const char* why); }
+namespace core { void link_reset(const char* why); void slot_gone(int slot); }
 #include "platform.h"
 
 namespace core {
@@ -178,6 +178,7 @@ CORE_COLD void set_out(int link, void (*out)(const uint8_t*, int)) {
   Link& l = g_links[s_route[link]];
   l.out = out;
   if (!out && l.index != 0) select(l, nullptr);   // its box went: slot 1 free again
+  if (!out && l.index == 0) slot_gone(0);         // a Rytm on this transport went: its route and slots (core/generic, S8d)
   rewire();
 }
 

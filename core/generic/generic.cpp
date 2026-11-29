@@ -21,6 +21,7 @@
 namespace core {
 // core/host_link.h's link reset, which core/device calls when another box takes the link: here, the generic listeners
 void link_reset(const char* why);
+void slot_gone(int slot);   // a slot's box went: its route, DSP slots and processors reset (below)
 
 namespace gen {
 namespace {
@@ -43,6 +44,7 @@ clock::Clock& clock_slot() {
     c.set_tracks(clock::tracks_for(l.box));
   }
   return c;
+}
 static_assert(device::kLinks == route::kBoxes && device::kLinks == proc::kBoxes, "a route and processor slots per link slot");
 
 // A box with no audio row (a profile without Overbridge audio): its route has no channel to take or give
@@ -184,6 +186,15 @@ bool on_link(LinkFn f) { return add(g_link_fn, f); }
 void set_store(StoreFn f) { g_store = f; }
 Stats stats() { return g_st; }
 }  // namespace gen
+
+// A slot's box went (its transport gone): its route points close, its DSP slots are freed, its processors' tails cleared
+// (per box, S8d). Not rate-limited: core/device and the platform call it once per loss, for the slot whose link went.
+void slot_gone(int slot) {
+  if (slot < 0 || slot >= device::kLinks) return;
+  route::reset(slot);
+  dsp::reset(slot);
+  proc::link_reset(slot);
+}
 
 // Rate-limited as the engine's was (100 ms): an attach's several edges reset once
 void link_reset(const char* why) {
