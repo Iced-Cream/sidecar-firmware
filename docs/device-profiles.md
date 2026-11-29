@@ -239,6 +239,13 @@ twice from port step S6 (decided 2026-11-21 and 2026-11-28; the generic engine: 
   `mirror=` is retired.
 - **/status** `slots`: each slot's box, folder, stream, base, `presumed`, `leaving`, `kept`, the transport carrying it, and the
   box's `uid` and `label`.
+- **MIDI clock per box** (#48, decided 2026-11-26; port step S6). Each transport's realtime messages (F8 FA FB FC F2: the host
+  link's and link1's) are taken as the box's that transport carries (`bridge::transport_slot`, `cores.cpp` RealtimeIn) and
+  counted in `/status` `realtime`. The Pi-wide waits hold while any box plays (the storage bench's refusal; a box that stops or
+  leaves clears its own, `bridge::on_slot_left`). The step clock (`core/clock`) is fed by each box's own reports, not by MIDI
+  clock, and a box's clock goes to the computer as it came, with its MIDI on its own route (S4). The recorder's and the
+  bundles' Pi waits come with their Pi wiring (S8g, S8n follow-ups); the voice line's sampler is not on this line, and its
+  USB-A clock-out rule is `core/usbaout`'s (S8b).
 - **The console's box selector** (design point 8, decided 2026-11-21). Console commands run for the base box as they always
   did; `box=S:<command>` runs one inside another box's slot (`device::box_prefix`, `bridge::box_command`): S is a slot (`0`,
   `1`) or a box type by its folder's name (`rytm`, `a4`, `dt`), which names the same box whatever its attach order. A selector

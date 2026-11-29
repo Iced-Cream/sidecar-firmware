@@ -501,6 +501,19 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
   return w > 0 && w < cap - n ? n + w : 0;
 }
 
+int transport_slot(int t) { return core::device::route_of(t); }
+namespace {
+void (*s_left_gen)(int) = nullptr;   // core/generic's slot_left (gen::begin set it)
+void (*s_left_pi)(int) = nullptr;
+void slot_left_both(int s) {
+  if (s_left_gen) s_left_gen(s);
+  if (s_left_pi) s_left_pi(s);
+}
+}  // namespace
+void on_slot_left(void (*f)(int)) {
+  if (core::device::g_slot_left != slot_left_both) s_left_gen = core::device::g_slot_left, core::device::g_slot_left = slot_left_both;
+  s_left_pi = f;
+}
 bool box_command(const char* p, void (*run)(void*, const char*), void* ctx) {
   const char* rest;
   const int s = core::device::box_prefix(p, &rest);

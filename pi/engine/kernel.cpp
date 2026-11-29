@@ -243,6 +243,7 @@ boolean CKernel::Initialize (void)
 	boolean bCard = bridge::begin (ToHost);	// the generic engine's core (core/generic): the card's state, the Rytm's profile
 	// the UID's MIDI ask (S6, device::ask_uid) never goes to a frozen box's stream, nor to any box while usbmidi=os may pass
 	// an OS upgrade (a box in its updater must hear nothing of ours): with it on, a box's UID comes from its USB only
+	bridge::on_slot_left ([] (int nSlot) { stor_pi::Transport (nSlot, 0xFC); });	// a box gone: its PLAY holds no wait (S6)
 	core::device::g_frozen = [] (int nSlot)
 	{
 		return (nSlot >= 0 && CObUsb::Frozen ((unsigned) nSlot)) || (s_pUidGate != 0 && s_pUidGate->OsUpdate ());
@@ -544,6 +545,16 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		s.Format (",\"link1\":{\"device\":%s,\"sysex\":%u,\"bad\":%u,\"sent\":%u,\"sendFail\":%u,\"inLost\":%u,\"outFull\":%u}",
 			  link1::Device () != 0 ? "true" : "false", L1.nSysEx, L1.nBadSysEx, L1.nSent, L1.nSendFail, L1.nInLost, L1.nOutFull);
 		pOut->Append (s);
+		// each transport's MIDI realtime as it reached the engine (cores.cpp RealtimeIn, S6 #48): whether a box's clock arrives
+		pOut->Append (",\"realtime\":[");
+		for (unsigned t = 0; t < 2; t++)
+		{
+			const CEngineCores::TRealtime R = CEngineCores::Realtime (t);
+			s.Format ("%s{\"transport\":%u,\"slot\":%d,\"clock\":%u,\"start\":%u,\"stop\":%u,\"songPos\":%u,\"noSlot\":%u}",
+				  t ? "," : "", t, R.nSlot, R.nClock, R.nStart, R.nStop, R.nSongPos, R.nNoSlot);
+			pOut->Append (s);
+		}
+		pOut->Append ("]");
 		char Store[240];		// the RAM store and the writes still on their way to the card
 		unsigned long nHeapFree = (unsigned long) CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_LOW);
 		if (bridge::store_json (Store, sizeof Store, nHeapFree) > 0) { pOut->Append (","); pOut->Append (Store); }
