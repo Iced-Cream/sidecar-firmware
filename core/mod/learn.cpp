@@ -280,6 +280,8 @@ CORE_COLD void load() {
 // 3(c) step 8: another slot's file, read by the card core at its attach, taken in its Scope
 CORE_COLD void take_text(const char* t, int len) {
   L().n = 0, L().locked = false, L().dirty = false;
+  // (no QP line: the default, as load: not the mode the slot's last box had, nor slot 0's boot load of /.rytm's file)
+  scene::set_qp_mode(scene::kQpMutedOnly), L().qp_saved = scene::kQpMutedOnly;
   char b[96];
   int n = 0, bad = 0;
   for (int i = 0; i < len;) {
