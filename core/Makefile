@@ -11,6 +11,7 @@ CORE_SRC := generic/generic.cpp screen/screen.cpp pistatus/pistatus.cpp clock/cl
             msamp/cardq.cpp lib/sha256.cpp browse/browse.cpp devmidi/devmidi.cpp host/platform_host.cpp \
             $(wildcard fmt/*.cpp) $(wildcard store/*.cpp) $(wildcard kv/*.cpp) $(wildcard locks/*.cpp) $(wildcard bundle/*.cpp) bulk/bulk.cpp route/route.cpp dsp/dsp.cpp code/loader.cpp code/code.cpp noteroute/noteroute.cpp
 CORE_SRC += $(wildcard pidisplay/*.cpp)   # the Pi-attached display (S8k): its stack, soft keys and touch calibration
+CORE_SRC += usbaout/usbaout.cpp          # the rules for what the boxes send to the USB-A devices (S8b)
 CORE_OBJ := $(patsubst %.cpp,$(B)/obj/%.o,$(CORE_SRC))
 DEPS_H   := $(filter-out version.h,$(wildcard *.h */*.h */*/*.h))
 TESTS    := $(patsubst tests/%.cpp,$(B)/%,$(wildcard tests/test_*.cpp))
