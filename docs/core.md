@@ -39,7 +39,7 @@ The Teensy gets the core as a generated Arduino library: `teensy/setup_core_lib.
 into the mod firmware's reports, so a stock Rytm's sequencer plays the voices: channel N (1..8) is voice N-1,
 note-on -> 0x04 TRIG+PARAMS with the voice's P1..P16, the sounding note's off (or velocity 0) -> 0x11 (an older
 note's off is ignored), CC 16..31 -> P1..P16 and a 0x03. `SetMachine(v, name)` picks the voice's machine and its
-sounding defaults (`plaits juno daisy dsps grain fm md wt gr livein chop`; `Names()`; `md`, the built-in MD, replaced DIGIDRUM's `dd` 2026-10-29). The reports go to the board's callback,
+sounding defaults (`plaits juno daisy dsps grain fm md wt wtplain gr livein chop`; `Names()`; `md`, the built-in MD, replaced DIGIDRUM's `dd` 2026-10-29). The reports go to the board's callback,
 `core::engine_sysex` or a wrapper: the adapter keeps only its own per-voice P values and last note, no render
 state, so one instance on the control side (never per render core, `RYTM_RENDER_CORES` untouched). Cold
 (`CORE_COLD`): one call per MIDI message.
