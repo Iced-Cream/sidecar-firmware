@@ -426,7 +426,7 @@ static void test_gen() {
     g->set_param(6, 127 * 64); g->set_param(7, 127 * 64); g->set_param(3, 127 * 64); g->set_param(8, 127 * 64);
     y = run_block(*g, std::vector<float>(48000, 0.0f));
     CHECK(peak(y) < 4.0f && rms(y, 12000, 48000) > 0.01f);
-    static_cast<proc::Proc*>(g)->~Proc();   // (through the base: clang refuses ~Proc on a Grain*)
+    g->~Grain();
   }
   // WTOSC (upstream's tables): built once; 375 Hz (C4 + 6.2318 semitones) repeats every 128 samples; every table
   // bounded; POS changes the wave; a high note stays finite and bounded (the mip levels)
