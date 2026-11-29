@@ -48,7 +48,7 @@ endif
 # and the Pi-side locks, the card browse, the USB-A MIDI devices; sha256 for the pairing code and the file service.
 CORE_SRC := $(addprefix $(CORE)/,generic/generic.cpp screen/screen.cpp screen/panel.cpp pistatus/pistatus.cpp clock/clock.cpp proc/proc.cpp hooks.cpp ui/canvas.cpp \
             msamp/cardq.cpp lib/sha256.cpp device/device.cpp device/sidecar_dir.cpp device/digitakt.cpp device/a4.cpp browse/browse.cpp devmidi/devmidi.cpp)
-CORE_SRC += $(wildcard $(CORE)/fmt/*.cpp) $(wildcard $(CORE)/store/*.cpp) $(wildcard $(CORE)/kv/*.cpp) $(wildcard $(CORE)/locks/*.cpp) $(CORE)/route/route.cpp $(CORE)/dsp/dsp.cpp $(CORE)/bulk/bulk.cpp $(wildcard $(CORE)/bundle/*.cpp) $(CORE)/code/loader.cpp $(CORE)/code/code.cpp $(CORE)/noteroute/noteroute.cpp
+CORE_SRC += $(wildcard $(CORE)/fmt/*.cpp) $(wildcard $(CORE)/store/*.cpp) $(wildcard $(CORE)/kv/*.cpp) $(wildcard $(CORE)/locks/*.cpp) $(CORE)/route/route.cpp $(CORE)/dsp/dsp.cpp $(CORE)/bulk/bulk.cpp $(wildcard $(CORE)/bundle/*.cpp) $(CORE)/code/loader.cpp $(CORE)/code/code.cpp $(CORE)/webmods/webmods.cpp $(CORE)/noteroute/noteroute.cpp
 CORE_SRC += $(wildcard $(CORE)/pidisplay/*.cpp)   # the Pi-attached display (S8k): stack, soft keys, touch calibration
 CORE_SRC += $(addprefix $(CORE)/,usbaout/usbaout.cpp msamp/sfz.cpp msamp/elmulti.cpp wavetable/tables.cpp samples/samples.cpp)   # USB-A out rules (S8b), the voice-graphs line (S8f)
 CORE_SRC += $(CORE)/recstream/recstream.cpp   # the card-stream import (S8g)

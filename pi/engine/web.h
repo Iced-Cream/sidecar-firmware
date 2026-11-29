@@ -24,6 +24,7 @@
 #include <circle/types.h>
 
 #include "ws_session.h"
+#include "webmods/webmods.h"
 
 class CConsole;
 
@@ -106,6 +107,8 @@ private:
 	static const char *WsCommand (void *pParam, const char *pCmd, int nBox);
 	void WsRefuse (const char *pStatus, const char *pWhy);
 	CSocket *m_pSocketForWs = 0;		// the socket being upgraded (UpgradeConnection; Circle keeps its own private)
+	core::webmods::Scope m_WsScope = {0, -1, ""};	// a mod page's /ws/mods/<name>[/<slot>] (S8j); owner -1: the plain /ws
+	static bool WsAllow (void *pParam, wsproto::Topic Topic, int nBox);
 	u64 m_nWsLogAt = 0;			// the "log" topic: the log position sent up to
 	boolean m_bWsLogStarted = FALSE;
 };

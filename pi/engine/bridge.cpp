@@ -36,6 +36,7 @@
 #include "spsc.h"
 #include "store/store.h"
 #include "usbaout/usbaout.h"
+#include "webmods/webmods.h"
 #include "ws_topics.h"   // the /ws clock@S payload (S8i)
 
 namespace core {
@@ -97,6 +98,10 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   bool bundle_ok = bk && jb && core::bulk::begin(bk, core::bundle::service::kBoxMax) &&
                    core::bundle::service::begin(jb, core::bundle::service::kJobBytes);
   core::log("bundle: %u MB job buffer %s", (unsigned)(core::bundle::service::kJobBytes >> 20), bundle_ok ? "ready" : "NOT ready");
+  // mods' web bundles (core/webmods, S8j): BULK kind 2 into /.sidecar/www-mods, served at /next/mods/<name>/
+  const bool web_ok = bundle_ok && core::webmods::begin();
+  core::log("webmods: %u KB a bundle, %u MB on the card %s", (unsigned)(core::webmods::kMaxBundle >> 10),
+            (unsigned)(core::webmods::kCardCap >> 20), web_ok ? "ready" : "NOT ready");
   // the sample pools (core/samples, S8f): one arena a box from the heap at boot, the voice line's 96 MB each; each box's
   // lists in its own folder (the "/.rytm/samples" literal mapped through device::state_path under the card core's CardScope)
   int pools = 0;
@@ -539,6 +544,13 @@ int generic_json(char* out, int cap) {
     n += m;
   }
   m = sniprintf(out + n, cap - n, "]}");
+  if (m <= 0 || m >= cap - n) return 0;
+  n += m;
+  // mods' web bundles (core/webmods, S8j): each box's list and the card
+  m = sniprintf(out + n, cap - n, ",\"webmods\":");
+  if (m <= 0 || m >= cap - n) return 0;
+  n += m;
+  m = (int)core::webmods::json(out + n, (size_t)(cap - n));
   return m > 0 && m < cap - n ? n + m : 0;
 }
 
@@ -920,6 +932,24 @@ bool generic_command(const char* p, char* out, int cap) {
       int w = sniprintf(out + n, cap - n, "; %s %s (owners %d %d, %d slots)", bv.name, hx, bv.owner, bv.owner1, bv.users);
       if (w < 0) break;
       n += w;
+    }
+    return true;
+  }
+  if (!strcmp(p, "webmods")) {   // mods' web bundles: "webmods: card 2 bundles 3 KB; slot 0 SCOPE 1a2b3c4d (owner 3) ..."
+    const core::webmods::Stats w = core::webmods::stats();
+    int n = sniprintf(out, cap, "webmods: card %lu bundles %lu KB, offers %lu fast %lu uploads %lu refused %lu (last %d)",
+                      (unsigned long)w.card_bundles, (unsigned long)(w.card_bytes >> 10), (unsigned long)w.offers,
+                      (unsigned long)w.fast, (unsigned long)w.uploads, (unsigned long)w.refused,
+                      w.refused ? w.last_refused : -1);
+    for (int b = 0; b < core::webmods::kBoxes && n > 0 && n < cap; ++b) {
+      core::webmods::View v;
+      for (int i = 0; n > 0 && n < cap && core::webmods::list(b, i, &v); ++i) {
+        char hx[9];
+        core::lib::hex(v.hash, 4, hx);
+        int k = sniprintf(out + n, cap - n, "; slot %d %s %s (owner %d)", b, v.name, hx, v.owner);
+        if (k < 0) break;
+        n += k;
+      }
     }
     return true;
   }

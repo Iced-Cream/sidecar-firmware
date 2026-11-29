@@ -103,6 +103,7 @@ this connection's scope],"ms":N}`; `unsub`'s has no `denied`.
 | `boxes` | Pi | `{"slots":[{"slot","box","name","uid","label","folder"} or null, ...]}`: which box holds each slot | when it changed, at most every `ms` (250..10000, default 1000) |
 | `box@S` | box slot | slot S's `/status` `boxes` entry (the same function, `bridge::box_json`): its box, folder, stream, base, transport, MIDI bridge, clock, screen, store, lock sets, route, DSP and processor slots | when it changed, at most every `ms` (250..10000, default 1000) |
 | `clock@S` | box slot | `{"tracks","transport","pattern","bpm10","ticks"}`: slot S's own clock (core/clock); transport 0 stop, 1 play, 2 pause | when it moved, at most every `ms` (33..1000, default 100) |
+| `mods@S` | box slot | `{"slot":S,"mods":[{"name","url","sha","bytes","owner"}]}`: the web bundles slot S's mods shipped this session (core/webmods, S8j); `url` is the page, `/next/mods/<name>/` | when it changed, at most every `ms` (250..10000, default 1000) |
 
 - **Per-box names.** A per-box topic is `<topic>@<slot>` (`box@0`, `clock@1`), slots 0 and 1 (`"slots":2` in the hello).
   In a `sub` or `unsub` the bare name (`clock`) means every slot, and the reply lists each instance. An `@` on a topic
@@ -116,7 +117,7 @@ this connection's scope],"ms":N}`; `unsub`'s has no `denied`.
 - Each topic's range is in the hello (`"rates":{"clock":[33,100],...}`, fastest and default, by the bare name), and the
   hello's `topics` lists every instance this build serves. `log` is open, as `GET /log` is; a new subscriber gets the
   last 8 KB first, and `gap` says bytes were lost (the 64 KB ring overwrote them).
-- Reserved for later (a `sub` lists them under `later`): `mods` (the mod web bundles, port plan S8j).
+- Reserved for later (a `sub` lists them under `later`): none now (`mods`, reserved by S8i, is served since S8j).
 
 A command taken by the Sidecar (from any connection, or `POST /cmd`) pushes `status` early: 40 ms after it, and once
 more 250 ms after that (each only if it changed), so a page shows its own click without waiting for the interval.
@@ -125,9 +126,14 @@ more 250 ms after that (each only if it changed), so a page shows its own click 
 
 `wsproto::Host::allow (param, topic, box)` (`ws_pi::TDevice::Allow` on the Pi) decides per connection which topics it may
 see: `box` is the slot, -1 for a topic that is one per Pi. A `sub` to an instance it refuses is answered under `denied`,
-and nothing is built or pushed for it. `0` (today's `/ws`) allows every topic. A mod's page (port plan S8j: served at
-`/next/mods/<name>/`, its /ws scoped to the owning mod) sets it on its connection; commands are scoped in the device's
-`Command` callback, which gets the request's `box` (-1 none) and can refuse a `c` that carries its own `box=` prefix.
+and nothing is built or pushed for it. `0` (the plain `/ws`) allows every topic.
+
+A mod's page (S8j, core/webmods: served at `/next/mods/<name>/`) opens **`/ws/mods/<name>[/<slot>]`**: the path form,
+because Circle hands `UpgradeConnection` the path without its query. The upgrade looks the mod up in the boxes' lists
+(`webmods::scope_of`): no box lists it, or two do and no slot is given, is a 404. The connection is then scoped to the
+owner that shipped the bundle on that slot: it sees that slot's per-box topics only (`mods@S`, `box@S`, `clock@S`; never
+`status`, `log` or `boxes`, which show every box), and its `cmd`s are refused ("a mod's page sends no console commands").
+The scope is fixed at the upgrade; a box's HELLO that empties its list does not close a connection already open.
 
 ## Commands
 
