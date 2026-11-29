@@ -9,7 +9,8 @@
 //               (34 CHUNK / 35 COMMIT retired 2026-11-29: dropped and counted; the upload is BULK's, below)
 //   Pi -> Rytm  73 SEND     <seq> <owner> <offset 5: 0>   the Pi lacks the blob: upload it over core/bulk
 //               74 LOADED   <seq> <owner> <name 8>     PLACE <name> works for this owner now
-//               75 REFUSED  <seq> <owner> <code>       3 full, 5 bad, 9 abi, 10 hash mismatch, 11 import, 12 name clash,
+//               75 REFUSED  <seq> <owner> <code>       3 full, 5 bad, 9 abi, 10 hash mismatch, 11 import, 12 clash (the
+//                                                      same box's other owner holds it, or the name),
 //                                                      13 crashed before
 // 32-bit values (size, offset) as 5 bytes (v >> 28, v >> 21 & 7F, v >> 14 & 7F, v >> 7 & 7F, v & 7F), as 51's project
 // ID. Names are upper case ASCII, NUL padded to 8.
@@ -81,10 +82,14 @@ bool is_code_op(uint8_t op);
 // control core: a whole 51 message with a code op. 0: done here (answered or dropped); 1: for the card core
 // (kv::link queues it to card_op); -1: malformed (dropped, counted).
 // Per box (S8): box is the link slot the message came in on. An owner is that box's owner byte keyed by its slot
-// (kv::owner_key): a blob one box's owner offered is PLACEd only by that box's owner, each answer goes to the box that
-// asked (take_answer's box), and a box's HELLO forgets only its own owners and pending OFFERs. The blobs and the card cache
-// stay shared (by hash: the same blob offered by both boxes is loaded once, and the second box's OFFER answers 75 12 while
-// the first box's owner holds it).
+// (kv::owner_key): a blob is PLACEd only by an owner that offered it, each answer goes to the box that asked
+// (take_answer's box), and a box's HELLO forgets only its own owners and pending OFFERs. The blobs and the card cache
+// stay shared by hash. A blob has one owner a box (S8 gap 4, 2026-11-29): the same blob offered by both boxes is loaded
+// once, the second box's OFFER answers 74 at once and either box's owner may PLACE it; a DROP lets go of that box's
+// hold only, and the blob is unloaded once neither box holds it and no slot does. Within one box a second owner byte
+// offering a blob the first holds still answers 75 12, and so does a new version of a name the other box holds.
+// Both boxes offering one blob neither has yet: both get 73; BULK takes one upload at a time, so the second box's OPEN
+// waits (6F busy) and uploads again, and its load is the first's (answered 74).
 int from_host(int box, const uint8_t* m, int n);
 void hello(int box);                        // control core: box's companion HELLO (or its link reset)
 void poll();                                // control core, often: loads what the card core read, drops, crash marks
@@ -97,7 +102,7 @@ void card_hello(int box);                      // box's companion HELLO reached 
 void card_poll();                              // often: crash marks, the index, a stalled transfer asked again
 
 // /status, tests
-struct BlobView { const char* name; const uint8_t* hash; int owner; int users; uint32_t bytes; };   // owner: a key, -1 none
+struct BlobView { const char* name; const uint8_t* hash; int owner, owner1; int users; uint32_t bytes; };   // box 0's, box 1's owner key, -1 none
 int loaded();
 bool blob(int i, BlobView* v);
 struct Stats {

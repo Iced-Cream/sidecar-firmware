@@ -24,6 +24,7 @@
 #include "bulk/bulk.h"
 #include "code/code.h"
 #include "code/loader.h"
+#include "device/device.h"
 #include "dsp/dsp.h"
 #include "fmt/fmt.h"
 #include "hooks.h"
@@ -39,15 +40,18 @@ using namespace core;
 using Bytes = std::vector<uint8_t>;
 
 static std::vector<Bytes> g_out;
-static void capture(const uint8_t* m, int n) { g_out.emplace_back(m, m + n); }
+static std::vector<int> g_out_link;   // the link each answer went out on (device::cur() while it was sent)
+static int g_box = 0;                 // the link send() speaks on: 0 the host link's box, 1 the second box's (S8 gap 4)
+static void capture(const uint8_t* m, int n) { g_out.emplace_back(m, m + n), g_out_link.push_back(device::cur().index); }
 static bool send(Bytes body) {
   Bytes m = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1};
   m.insert(m.end(), body.begin(), body.end());
   m.push_back(0xF7);
+  device::Scope sc(device::g_links[g_box]);
   return kv::link::from_host(m.data(), (int)m.size());
 }
 static std::vector<Bytes> answers() {
-  g_out.clear();
+  g_out.clear(), g_out_link.clear();
   for (int i = 0; i < 8; ++i) kv::link::host_step(64);   // (no card core: host_step runs the card ops)
   return g_out;
 }
@@ -81,6 +85,7 @@ static Ans parse(const Bytes& m) {
   return r;
 }
 static Ans one(const std::vector<Bytes>& a) {
+
   CHECK(a.size() == 1);
   return a.empty() ? Ans{} : parse(a[0]);
 }
@@ -484,6 +489,23 @@ static void block(int n) {
   }
   proc::end(0);
   route::end_block(0, n);
+  // box 1's (S8 gap 4: a shared blob's slots on the second box), on its own buffers: box 0's stay what the tests read
+  static float in1[12][256], out1[12][256], si1[route::kSlotChans][256], so1[route::kSlotChans][256];
+  static float* psi1[route::kSlotChans];
+  static float* pso1[route::kSlotChans];
+  for (int k = 0; k < route::kSlotChans; ++k) psi1[k] = si1[k], pso1[k] = so1[k];
+  proc::Block b1{};
+  for (int c = 0; c < 12; ++c) b1.in[c] = in1[c], b1.out[c] = out1[c];
+  b1.frames = n;
+  route::process_in(1, b1.in, b1.out, psi1, n);
+  proc::begin(1);
+  route::order(1, order);
+  for (int i = 0; i < route::kSlots; ++i) {
+    proc::run(1, order[i], b1, psi1, pso1);
+    route::process_slot(1, order[i], pso1, b1.out, psi1, n);
+  }
+  proc::end(1);
+  route::end_block(1, n);
 }
 static int place(int seq, int owner, int slot, const char* name) {
   Bytes b = {0x30, (uint8_t)seq, (uint8_t)owner, (uint8_t)slot};
@@ -608,6 +630,104 @@ static void test_tgain(const Bytes& tg) {
   CHECK(r.op == code::kLoaded);
   CHECK(place(37, 9, 0x7F, "TGAIN") >= 0);
   printf("test_code: TGAIN loaded, placed and run (%zu bytes)\n", tg.size());
+}
+
+// ---- one blob, two boxes (S8 gap 4): one load shared, each box's owner may PLACE it, each box lets go alone ----
+static bool all_on(int link) {
+  for (int l : g_out_link) if (l != link) return false;
+  return !g_out_link.empty();
+}
+static void test_two_boxes(const Bytes& tg) {
+  // the state test_tgain left: box 0's owner 9 holds a TGAIN in a slot. Freed and dropped first
+  g_box = 0;
+  CHECK(send({0x31, 9, 0x7F}));
+  send({code::kDrop, 9, 'T', 'G', 'A', 'I', 'N', 0, 0, 0});
+  settle();
+  CHECK(code::loaded() == 0);
+  const int lib0 = dsp::library_size();
+  Bytes t3 = tg;
+  t3[offsetof(scx_header, reserved)] ^= 0x02;   // another hash (tg itself is marked crashed by test_tgain)
+
+  // box 0 ships it; box 1 offers the same blob with the same owner byte: 74 at once on box 1's link, no second load
+  Ans r = ship(40, 9, t3, "TGAIN");
+  CHECK(r.op == code::kLoaded && code::loaded() == 1);
+  const uint32_t fast = code::stats().fast, sends = code::stats().sends, loads = code::stats().loaded;
+  g_box = 1;
+  r = offer(41, 9, t3, "TGAIN");
+  CHECK(r.op == code::kLoaded && r.seq == 41 && r.owner == 9 && all_on(1));
+  CHECK(code::stats().fast == fast + 1 && code::stats().sends == sends && code::stats().loaded == loads);
+  CHECK(code::loaded() == 1 && dsp::library_size() == lib0 + 1);
+  code::BlobView v;
+  CHECK(code::blob(0, &v) && v.owner == 9 && v.owner1 == kv::owner_key(1, 9));
+  // either box's owner PLACEs it, in its own slots; another owner byte on box 1 is refused (unknown) and its OFFER clashes
+  const int s1 = place(42, 9, 0x7F, "TGAIN");
+  CHECK(s1 >= 0 && all_on(1) && proc::slot(1, s1) && !strcmp(proc::slot(1, s1)->name(), "TGAIN"));
+  CHECK(place(43, 5, 0x7F, "TGAIN") == -dsp::kUnknown);
+  r = offer(44, 5, t3, "TGAIN");
+  CHECK(r.op == code::kRefused && r.code == code::kClash && all_on(1));
+  g_box = 0;
+  const int s0 = place(45, 9, 0x7F, "TGAIN");
+  CHECK(s0 >= 0 && all_on(0) && proc::slot(0, s0) && !strcmp(proc::slot(0, s0)->name(), "TGAIN"));
+  CHECK(code::blob(0, &v) && v.users == 2);
+  settle();
+
+  // box 0 drops it: box 1 still holds it (loaded, PLACEable by box 1, not by box 0); box 0's slot runs on until freed
+  send({code::kDrop, 9, 'T', 'G', 'A', 'I', 'N', 0, 0, 0});
+  settle();
+  CHECK(code::loaded() == 1 && code::blob(0, &v) && v.owner == -1 && v.owner1 == kv::owner_key(1, 9));
+  CHECK(place(46, 9, 0x7F, "TGAIN") == -dsp::kUnknown);
+  CHECK(send({0x31, 9, 0x7F}));
+  settle();
+  CHECK(code::loaded() == 1);
+  g_box = 1;
+  CHECK(place(47, 9, 0x7F, "TGAIN") >= 0);
+  // box 0's HELLO leaves box 1's hold alone; box 1's HELLO lets go (the blob stays loaded, evictable, PLACE needs an OFFER)
+  g_box = 0;
+  send({0x00, 0, 0, 0, 0, 1});
+  settle();
+  g_box = 1;
+  CHECK(code::blob(0, &v) && v.owner1 == kv::owner_key(1, 9));
+  send({0x00, 0, 0, 0, 0, 1});
+  settle();
+  CHECK(code::loaded() == 1 && code::blob(0, &v) && v.owner == -1 && v.owner1 == -1 && v.users == 0);
+  CHECK(place(48, 9, 0x7F, "TGAIN") == -dsp::kUnknown);
+  // offered again by both: shared again; box 1 drops while box 0 holds it, then box 0 drops: unloaded
+  CHECK(offer(49, 9, t3, "TGAIN").op == code::kLoaded);
+  g_box = 0;
+  CHECK(offer(50, 3, t3, "TGAIN").op == code::kLoaded && code::blob(0, &v) && v.owner == 3);
+  g_box = 1;
+  send({code::kDrop, 9, 'T', 'G', 'A', 'I', 'N', 0, 0, 0});
+  settle();
+  CHECK(code::loaded() == 1);
+  g_box = 0;
+  CHECK(place(51, 3, 0x7F, "TGAIN") >= 0 && send({0x31, 3, 0x7F}));
+  send({code::kDrop, 3, 'T', 'G', 'A', 'I', 'N', 0, 0, 0});
+  settle();
+  CHECK(code::loaded() == 0 && dsp::library_size() == lib0);
+
+  // both boxes offer a blob neither has: both 73. Box 0 uploads (74); box 1's upload after it is the same load (74)
+  Bytes t4 = tg;
+  t4[offsetof(scx_header, reserved)] ^= 0x04;
+  CHECK(offer(52, 9, t4, "TGAIN").op == code::kSend);
+  g_box = 1;
+  CHECK(offer(53, 9, t4, "TGAIN").op == code::kSend && all_on(1));
+  g_box = 0;
+  CHECK(bulk_open(100, 9, (uint32_t)t4.size(), "TGAIN", &t4).op == bulk::kWant);
+  CHECK(chunks(100, 9, t4, 0, (uint32_t)t4.size()).empty());
+  auto c = commit(100, 9);
+  CHECK(c.size() == 2 && c[0].op == bulk::kDone && c[0].code == 0 && c[1].op == code::kLoaded && all_on(0));
+  const uint32_t loads2 = code::stats().loaded;
+  g_box = 1;
+  CHECK(bulk_open(101, 9, (uint32_t)t4.size(), "TGAIN", &t4).op == bulk::kWant);
+  CHECK(chunks(101, 9, t4, 0, (uint32_t)t4.size()).empty());
+  c = commit(101, 9);
+  CHECK(c.size() == 2 && c[0].op == bulk::kDone && c[0].code == 0 && c[1].op == code::kLoaded && c[1].seq == 53 && all_on(1));
+  CHECK(code::loaded() == 1 && code::stats().loaded == loads2);
+  CHECK(code::blob(0, &v) && v.owner == 9 && v.owner1 == kv::owner_key(1, 9));
+  CHECK(place(54, 9, 0x7F, "TGAIN") >= 0);
+  g_box = 0;
+  CHECK(place(55, 9, 0x7F, "TGAIN") >= 0);
+  printf("test_code: one TGAIN load shared by both boxes\n");
 }
 
 // ---- a voice blob (SCX_VOICE=<plaits.scx>, sidecar-mods' PLAITS voice): trigs and knobs through TRIG / PARAM ----
@@ -779,6 +899,7 @@ int main() {
   while ((k = fread(buf, 1, sizeof buf, f)) > 0) tg.insert(tg.end(), buf, buf + k);
   fclose(f);
   test_tgain(tg);
+  test_two_boxes(tg);
   // The voice blob needs core/dsp's TRIG (37) / PARAM (38) ops: in since the voice-graphs port (S8f).
   constexpr bool kVoiceOps = true;
   if (const char* vp = getenv("SCX_VOICE"); vp && kVoiceOps) {

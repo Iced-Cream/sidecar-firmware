@@ -78,7 +78,11 @@ struct BlockInfo {
   int owner = -1;              // -1 any owner may PLACE it; -2 none; else only this owner (a shipped block's offerer, as
                                // kv::owner_key(box, owner): only that box's owner, S8)
   size_t shared = 0;           // of bytes, what a POLY's copies after the first leave out (proc.h share: the first's)
+  int owner2 = -2;             // a second owner, the other box's (a shipped block both boxes offered: one load, S8 gap 4);
+                               // -2 none
 };
+// may the box's owner (kv::owner_key) PLACE info
+inline bool may_place(const BlockInfo* info, int key) { return info->owner == -1 || info->owner == key || info->owner2 == key; }
 int library_size();                       // the built-ins, then the shipped blocks loaded now (core/code)
 const BlockInfo* library(int i);          // null past the end
 const BlockInfo* find(const char* name);  // null: unknown

@@ -531,8 +531,8 @@ int generic_json(char* out, int cap) {
   for (int i = 0; core::code::blob(i, &bv); ++i) {
     char hx[17];
     core::lib::hex(bv.hash, 8, hx);
-    m = sniprintf(out + n, cap - n, "%s[\"%s\",\"%s\",%d,%d,%lu]", i ? "," : "", bv.name, hx, bv.owner, bv.users,
-                  (unsigned long)bv.bytes);
+    m = sniprintf(out + n, cap - n, "%s[\"%s\",\"%s\",%d,%d,%lu,%d]", i ? "," : "", bv.name, hx, bv.owner, bv.users,
+                  (unsigned long)bv.bytes, bv.owner1);   // owner: box 0's key; the last: box 1's (-1 none)
     if (m <= 0 || m >= cap - n) return 0;
     n += m;
   }
@@ -871,7 +871,7 @@ bool generic_command(const char* p, char* out, int cap) {
     for (int i = 0; n > 0 && n < cap && core::code::blob(i, &bv); ++i) {
       char hx[9];
       core::lib::hex(bv.hash, 4, hx);
-      int w = sniprintf(out + n, cap - n, "; %s %s (owner %d, %d slots)", bv.name, hx, bv.owner, bv.users);
+      int w = sniprintf(out + n, cap - n, "; %s %s (owners %d %d, %d slots)", bv.name, hx, bv.owner, bv.owner1, bv.users);
       if (w < 0) break;
       n += w;
     }
