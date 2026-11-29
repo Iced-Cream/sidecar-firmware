@@ -180,8 +180,9 @@ int host_step(int max_msgs) {
     for (int an; k < max_msgs && (an = dsp::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
     for (int an; k < max_msgs && (an = samples::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   }
-  for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  // bulk before code: an upload's 6E DONE goes out before the 74 / 75 its blob's load brings (core/code)
   for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = bundle::service::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   while (k < max_msgs) {
     Msg* m = s_out.front();

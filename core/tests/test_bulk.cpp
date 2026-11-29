@@ -98,7 +98,7 @@ int main() {
   host_fake_time(true, 1000000);
   static uint8_t buf[64 * 1024];
   CHECK(bulk::begin(buf, sizeof buf));
-  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down}) && !bulk::set_kind(8, bulk::Kind{}));
+  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down, false}) && !bulk::set_kind(8, bulk::Kind{}));
   std::string d(5000, '\0');
   for (size_t i = 0; i < d.size(); ++i) d[i] = (char)(i * 7 + (i >> 5));
   uint8_t sha[32];
@@ -202,7 +202,7 @@ int main() {
 
   // ---- through kv::link as the Pi runs it (no card core here: host_step runs the card side)
   bulk::reset_for_tests();
-  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down}));
+  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down, false}));
   hooks.to_rytm = capture;
   g_out.clear();
   auto m = open(30, 2, 0, 0, 300, "LINK", nullptr);

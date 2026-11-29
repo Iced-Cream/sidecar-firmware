@@ -595,7 +595,8 @@ def bulk_close(seq, owner) -> bytes:
 # After the upload's COMMIT: BULK 6E DONE 0 = the Pi took the blob (it matched the OFFER and checks; on the card), and
 # the OFFER then ends with one 74 or 75 (its seq: the load's own result, 3 full or 12 clash). DONE non-zero ends the
 # OFFER instead (no 75 follows): 3 busy (the last blob still loading: offer again), 5 no OFFER from this owner by
-# that name or size, 9 abi, 10 not the OFFER's hash, 11 import.
+# that name or size, 9 abi, 10 not the OFFER's hash, 11 import. DONE always comes before the 74 / 75.
+# A BULK 6F during the upload (busy, no hash, the OPEN's hash wrong at COMMIT) leaves the OFFER pending: OPEN again.
 CODE_OFFER, CODE_DROP, CODE_SEND, CODE_LOADED, CODE_REFUSED = 0x33, 0x36, 0x73, 0x74, 0x75
 CODE_RETIRED = (0x34, 0x35)
 CODE_FULL, CODE_BAD, CODE_ABI, CODE_HASH_BAD, CODE_IMPORT, CODE_CLASH, CODE_CRASHED = 3, 5, 9, 10, 11, 12, 13

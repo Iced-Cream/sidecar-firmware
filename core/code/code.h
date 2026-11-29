@@ -18,8 +18,9 @@
 // (bulk::kKindCode), the OFFER's name and size and the SHA-256 (required for this kind), the bytes in 2D CHUNKs from the
 // 6C WANT's offset, then 2E COMMIT. BULK's 6E DONE then says whether code took the bytes: 0, they matched the OFFER
 // (owner, name, size, hash), checked, and are on the card, and the OFFER ends with one 74 or 75 (its seq) once the
-// control core has loaded them; non-zero, the OFFER ends there (no 75 follows): 3 busy (the last blob is still being
+// control core has loaded them (always after the DONE); non-zero, the OFFER ends there (no 75 follows): 3 busy (the last blob is still being
 // handed to the control core: offer again), 5 no such OFFER, 9 abi, 10 not the OFFER's hash, 11 import.
+// A BULK 6F during the upload (busy, no hash, the OPEN's hash wrong at COMMIT) leaves the OFFER pending: OPEN again.
 // The pending OFFERs (kPending, one an owner) are forgotten at a HELLO; a stalled upload is BULK's (5 s), and an OFFER
 // again starts it over or resumes it. One BULK transfer at a time: a code upload and a bundle's box project wait for
 // each other (6F 3 busy).
@@ -95,8 +96,8 @@ struct BlobView { const char* name; const uint8_t* hash; int owner; int users; u
 int loaded();
 bool blob(int i, BlobView* v);
 struct Stats {
-  uint32_t offers, fast, from_card, sends, uploads, loaded, refused, drops, unloaded, ops_bad;   // sends: 73s; uploads: BULK
-                                                                                                // kind 1 taken
+  // sends: 73s; uploads: BULK kind 1 taken; waited: of those, taken while the load buffer was still the control core's
+  uint32_t offers, fast, from_card, sends, uploads, waited, loaded, refused, drops, unloaded, ops_bad;
   int last_refused;
   uint32_t card_blobs;
   uint64_t card_bytes;

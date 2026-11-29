@@ -159,7 +159,7 @@ static Ans ship(int seq, int owner, const Bytes& blob, const char* name) {
   CHECK(d && d->seq == bs);
   if (!d) return Ans{};
   if (d->code) { CHECK(v.size() == 1); return *d; }   // non-zero: the OFFER ends there, no 75
-  CHECK(v.size() == 2);
+  CHECK(v.size() == 2 && v[0].op == bulk::kDone);     // DONE first, then the OFFER's answer
   const Ans* l = find(v, code::kLoaded);
   if (!l) l = find(v, code::kRefused);
   CHECK(l && l->seq == seq && l->owner == owner);
@@ -375,7 +375,7 @@ static void test_wire() {
   CHECK(r.op == bulk::kWant && r.offset == 336 && r.seq == 112);
   CHECK(chunks(112, 7, b4, 336, (uint32_t)b4.size()).empty());
   v = commit(112, 7);
-  CHECK(v.size() == 2 && find(v, bulk::kDone) && find(v, bulk::kDone)->code == 0);
+  CHECK(v.size() == 2 && v[0].op == bulk::kDone && v[0].code == 0);
   CHECK(find(v, code::kRefused) && find(v, code::kRefused)->code == code::kClash && find(v, code::kRefused)->seq == 12);
   CHECK(exists("/.rytm/code/" + hexhash(b4) + ".scx"));   // landed (and on the card); the name is a built-in's
 
@@ -401,7 +401,7 @@ static void test_wire() {
   CHECK(offer(14, 7, b7, "DELAY").op == code::kSend);
   CHECK(bulk_open(114, 7, (uint32_t)b7.size(), "DELAY", &b7).op == bulk::kWant);
   CHECK(chunks(114, 7, b7, 0, (uint32_t)b7.size()).empty());
-  const uint32_t up0 = code::stats().uploads;
+  const uint32_t up0 = code::stats().uploads, waited0 = code::stats().waited;
   {
     uint8_t h[32], p[40];
     lib::sha256(ba.data(), ba.size(), h);
@@ -413,7 +413,7 @@ static void test_wire() {
   }
   send({bulk::kCommit, 114, 7});
   v = all(answers());
-  CHECK(v.size() == 3 && code::stats().uploads == up0 + 1);
+  CHECK(v.size() == 3 && code::stats().uploads == up0 + 1 && code::stats().waited == waited0 + 1);
   int clashes = 0;
   for (const Ans& x : v) clashes += x.op == code::kRefused && x.code == code::kClash && (x.seq == 14 || x.seq == 15);
   CHECK(clashes == 2 && find(v, bulk::kDone) && find(v, bulk::kDone)->code == 0);

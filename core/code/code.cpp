@@ -339,7 +339,8 @@ struct Pending {
   uint32_t at;
 };
 Pending s_pend[kPending];
-// an upload taken while the load buffer was still the control core's: handed over from card_poll
+// an upload taken: handed over from card_poll (after BULK's DONE is queued; later still while the load buffer is the
+// control core's)
 struct Hold { bool on; uint8_t seq, owner; uint8_t hash[32]; uint32_t size; };
 Hold s_hold;
 int s_txbuf = 0;   // the card core's own buffer (the other is the load buffer)
@@ -621,9 +622,10 @@ int bulk_committed(int owner, const char* name, const uint8_t* d, uint32_t n) {
   } else {
     log("code: %s not written to the card (loaded for this boot only)", o.name);
   }
+  // handed over from card_poll, after BULK has queued its DONE: the box hears DONE 0 before the OFFER's 74 / 75
   s_hold = Hold{true, o.seq, o.owner, {0}, n};
   memcpy(s_hold.hash, h, 32);
-  if (load_free()) hold_to_load();
+  if (!load_free()) ++s_st.waited;
   return kOk;
 }
 }  // namespace
@@ -763,7 +765,7 @@ void card_poll() {
     }
   }
   if (s_idx_dirty) write_index();
-  if (s_hold.on && load_free()) hold_to_load();   // an upload taken while the load buffer was busy
+  if (s_hold.on && load_free()) hold_to_load();   // an upload taken (its DONE already queued)
   s_st.card_blobs = (uint32_t)s_nidx;
   s_st.card_bytes = idx_bytes();
 }
