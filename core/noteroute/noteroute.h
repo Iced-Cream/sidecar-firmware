@@ -24,8 +24,9 @@
 //     loses its held notes without note-offs (no processor to tell); its routes stay open for a new processor.
 //   - Both boxes keep their own table of kRoutes routes; route numbers are per box.
 //   - A link reset also drops the box's queued answers.
-// Proposed, for the owner to confirm with the wiring (it changes what slots get today): a processor slot gets keyboard
-// notes only through a note route (wiring step 1), not every USB-A message as devmidi's step 2 gives every filled slot.
+// Open (the owner's, asked 2026-11-29): whether a processor slot gets keyboard notes only through a note route. Until
+// then devmidi still gives every USB-A message to every filled slot of box 0 as well, so a routed slot of box 0 hears it
+// twice.
 //
 // Host link (51 STORE, version 1, box <-> Pi; sim/protocol.py "note routes"):
 //   box -> Pi  28 NOTES   <seq> <owner> <src> <chan> <slot>            a new route; answer 68 or 69
@@ -38,15 +39,16 @@
 //                         unasked (seq 7F) to every box after a plug or unplug
 //   6B is kept free for the service.
 //
-// Wiring (after S2, which reworks kernel / bridge / cores / ob_usb / core/device; not done in this step):
-//   1. set_sink(): to the box's processor slot (the per-box core/proc S2 brings), replacing devmidi's step 2 (every
-//      USB-A message to every filled slot), if the owner confirms the proposal above.
-//   2. feed(): devmidi::on_midi(listener -> feed(src, -1, ...)) for the USB-A devices (its unplug note-offs come the
-//      same way), and the USB-C gadget's per-cable MIDI OUT path (S8c) with the cable's box.
-//   3. devmidi plug / unplug -> plugged() (6A to each box) and gone(); a USB-C port gone -> gone(kUsbC, box).
-//   4. kv/link: is_op(m[6]) -> sysex(box, m, n) beside route::sysex; host_step drains take_answer(box) per box into a
-//      buffer of at least 128 bytes (link.cpp's is 32: a 6A takes up to 114; a longer answer than cap is dropped); the
-//      box's store HELLO and link reset -> reset(box). core/dsp's FREE -> slot_freed(box, slot).
+// Wiring (2026-11-29, after S2):
+//   - core/generic: a box's 51 note-route ops reach sysex(box) before the base-slot gate (both boxes served); tick() sends
+//     each box's answers on its own link (device::Scope). Its 35, its store HELLO (51 00) and another profile taking its
+//     slot (4F) -> reset(box); a periodic 4F keeps the routes.
+//   - sink: proc::midi_to(box, slot, src, ...); names: devmidi::name.
+//   - core/devmidi: every channel message -> feed(src, -1, ...) (its unplug note-offs too); plug / unplug -> plugged(),
+//     unplug -> gone(src).
+//   - core/dsp: a freed processor -> slot_freed(box, slot).
+//   - Not yet: the USB-C feed, the gadget's per-cable MIDI OUT path with the cable's box (S8c); gone(kUsbC, box) when
+//     that port goes. A box whose slot simply frees keeps its routes until the next box's hello or its own.
 //
 // Threads: everything on the control side (the Pi's core 3), one producer; the sink is called from feed / the
 // releases on that side (core/proc queues to the render side). Portable (Pi, Mac core, Linux tests).
