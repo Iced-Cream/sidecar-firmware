@@ -5,13 +5,14 @@
 // Host link (51, version 1; 32-bit values as 5 bytes; one job a Pi at a time; seq is the EXPORT / IMPORT's):
 //   box -> Pi  3E EXPORT <seq> <owner> <len> <project name, 1..16 printable ASCII>
 //                 79 PROGRESS phase 1: send the box project now (BULK up, kind 0, any name); on its COMMIT the Pi packs
-//                 the box stream, the open project's STORE folder and the hashes of the blobs loaded into
+//                 (phase 2) the box stream, the open project's STORE folder, its pool list and the pool samples it names
+//                 (the asking box's pool, core/samples) and the hashes of the blobs loaded into
 //                 /Bundles/<name>.sidecar.zip (" 2", " 3" ... when taken), then 7A DONE 0
 //              3F IMPORT <seq> <owner> <len> <file name in /Bundles, 1..100>
 //                 79 PROGRESS phases 3 (checking: the whole bundle, nothing written on one wrong byte), 4 (restoring:
-//                 the STORE folder under the bundle's project ID, or a new ID when that folder holds records; samples
-//                 into their card paths unless one is already there), then 7A DONE 0 with the project ID the box must
-//                 use and the box stream's size; the box takes the stream with BULK down, kind 0, "PROJECT"
+//                 the samples, then the STORE folder and the pool list under the bundle's project ID, or a new ID when
+//                 the box has records or a pool list under it), then 7A DONE 0 with the project ID the box must use and
+//                 the box stream's size; the box takes the stream with BULK down, kind 0, "PROJECT"
 //              25 CANCEL <seq> <owner>       the job ends, a half-done bundle or restore removed; 7A DONE 1
 //   Pi -> box  79 PROGRESS <seq> <owner> <phase> <done 5> <total 5>
 //              7A DONE <seq> <owner> <code> <project 5> <size 5> <len> <text>
@@ -19,9 +20,26 @@
 //                 1 cancelled, 3 full, 5 bad, 6 no such bundle, 7 no project open, 8 busy, 10 damaged, 11 a format
 //                 this Sidecar does not read
 //
-// Limits of this step: a bundle is built and read whole in the job buffer (the Pi's: kJobBytes), so one past it is
-// refused 3 (streaming by zip ranges comes with the pool samples, S8f); the write is fmt::AtomicWriter's, a piece a
-// card_poll; the box UID is the describe hook's ("00000000" until the per-box folders, S6).
+// Pool samples (S8n part 3, rules from the old line's BUNDLES.md "Import" / "Pool lists"):
+//   export: the card's pool list for the project (<box folder>/samples/<project>.lst) goes in as it is (entry
+//     "pool/samples.lst", format samplepool); every file it names is hashed (a piece a card_poll), files with the same
+//     content share one entry (all their paths listed), a file not on the card is listed in "missing". Entry names:
+//     "samples/<path below /Samples>", else "samples/_/<sha256, 16 hex>-<file name>".
+//   import: each sample path goes to the first of: its own path (under /Samples, no '.' folder), then
+//     /Samples/Projects/<project>/<path below /Samples>, /Samples/Projects/<project>/<file name>, "<name> 2" .. "<name> 9"
+//     there, that is free (written) or already holds the same content (reused; compared by SHA-256). The pool list is
+//     written under the project's ID with each row's path changed to where its sample went, so the box's sounds find
+//     their samples by the same index.
+// Streaming: samples never sit in the job buffer. The export renders the zip a 64 KB piece a card_poll (zip.h render)
+//   into <bundle>.tmp, reading each sample again from the card with its hashes checked as it goes (a file changed
+//   since it was hashed fails the export, 5), then renames it. The import reads the bundle by ranges: structure and
+//   manifest first, then every entry hashed (nothing written on one wrong byte), the restore plan, the samples copied
+//   (<dest>.tmp, renamed), the records and the pool list last. The job buffer holds the box stream (kBoxMax), the
+//   records, the pool list, the manifest (1 MB) and one piece: a project past it is refused 3.
+// Not covered: power cuts in the middle of a restore (no staging folder and commit log as the old line's); a sample
+//   whose content sits elsewhere on the card is written again (no library to look it up); an instrument (.sfz) moved
+//   away from its own path finds members it names relatively only where they moved with it; the box UID is the
+//   describe hook's ("00000000" until the per-box folders, S6).
 //
 // Threads: from_host / take_answer on the control core; card_* on the card core (bulk's kind 0 callbacks too).
 #pragma once
@@ -52,8 +70,8 @@ bool is_bundle_op(uint8_t op);
 int from_host(const uint8_t* m, int n);   // control core: 1 for the card core, 0 dropped here, -1 malformed
 int take_answer(uint8_t* out, int cap);   // control core
 
-void card_op(const uint8_t* m, int n);
-void card_poll();    // the bundle's write, a piece at a time
+void card_op(int box, const uint8_t* m, int n);   // box: the link slot the op came in on (its sample pool)
+void card_poll();    // the job's next piece (a hash, a write, a copy)
 void card_hello();   // the link's HELLO: a job under way ends (cancelled)
 
 struct Stats {

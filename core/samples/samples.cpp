@@ -653,6 +653,44 @@ Stats stats(int box) {
 State state(int box, int i) { Pool* x = at(box); return !x || i < 0 || i >= kEntries ? kEmpty : (State)x->e[i].state.load(std::memory_order_acquire); }
 const char* path(int box, int i) { Pool* x = at(box); return !x || i < 0 || i >= kEntries ? "" : x->e[i].path; }
 
+bool list_file(int box, uint32_t project, char* out, int cap) {
+  Pool* x = at(box);
+  if (!x || !project || cap < 1) return false;
+  list_path(*x, out, (size_t)cap, project);
+  return true;
+}
+int parse_list(const char* t, uint32_t n, Row* rows, int max) {
+  int k = 0;
+  bool seen[kEntries] = {};
+  for (uint32_t i = 0; i < n && k < max;) {
+    uint32_t e = i;
+    while (e < n && t[e] != '\n') ++e;
+    uint32_t le = e > i && t[e - 1] == '\r' ? e - 1 : e;
+    int idx = 0, off = 0;
+    while (i + off < le && t[i + off] >= '0' && t[i + off] <= '9' && off < 4) idx = idx * 10 + (t[i + off++] - '0');
+    const uint32_t ps = i + off + 1, pl = le > ps ? le - ps : 0;
+    if (off > 0 && i + off < le && t[i + off] == ' ' && idx < kEntries && !seen[idx] && pl && pl <= (uint32_t)kPathMax &&
+        t[ps] == '/') {
+      rows[k].index = (uint8_t)idx;
+      memcpy(rows[k].path, t + ps, pl);
+      rows[k].path[pl] = 0;
+      seen[idx] = true;
+      ++k;
+    }
+    i = e + 1;
+  }
+  return k;
+}
+int format_list(const Row* rows, int n, char* out, int cap) {
+  int at = 0;
+  for (int i = 0; i < n; ++i) {
+    int w = sniprintf(out + at, (size_t)(cap - at), "%d %s\n", rows[i].index, rows[i].path);
+    if (w < 0 || w >= cap - at) return -1;
+    at += w;
+  }
+  return at;
+}
+
 void reset_for_tests() {
   s_next = 0;
   for (Pool& P : s_pool) {

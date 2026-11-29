@@ -13,9 +13,9 @@ namespace core {
 namespace bundle {
 
 namespace {
-const char* const kKindNames[kKinds] = {"box", "store", "sample"};
+const char* const kKindNames[kKinds] = {"box", "store", "sample", "pool"};
 const char* const kNeedNames[kNeedKinds] = {"code", "www"};
-const char* const kDirs[kKinds] = {"box/", "store/", "samples/"};
+const char* const kDirs[kKinds] = {"box/", "store/", "samples/", "pool/"};
 const char* const kBoxTypes[] = {"rytm", "a4", "digitakt"};   // core/device Profile state folders without the dot
 void cpy(char* d, const char* s, int cap) { sniprintf(d, cap, "%s", s ? s : ""); }
 bool path_ok(const char* p) {   // a card path in a manifest: absolute, a bundle-safe name after the '/'
