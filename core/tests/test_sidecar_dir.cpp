@@ -63,6 +63,7 @@ static void test_migrate() {
   put("/.rytm/library/index.bin", "idx");
   put("/.rytm/update/state.txt", "state=trial\n");
   put("/.rytm/env", "hash=1\n");
+  put("/.rytm/cpu.txt", "cpumhz=1200\n");   // the generic line's CPU clock (kernel.cpp LoadClock)
   put("/.rytm/keys.txt", "keys=channel\n");        // the box's own: stays
   put("/.rytm/projects/a/samples.pool.txt", "p");  // the box's own: stays
   put("/.rytm/projects.txt", "a\n");
