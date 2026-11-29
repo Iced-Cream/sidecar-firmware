@@ -16,9 +16,11 @@
 //   4. A box leaving its slot (gone(box)) ends its senders.
 //
 // Threads: set_sender / gone may be called from any side (the senders are one word, changed atomically). channel()
-// and its ChannelFn run on the side that sends channel messages (the render side for S8f's MIDIOUT, its queue's one
-// producer); realtime() and its RealtimeFn on the side that has the boxes' realtime bytes (the control side, core 3).
-// The two never share a callback, so neither callback has two producers. Portable.
+// and its ChannelFn run on the side that sends channel messages: both boxes' render sides for S8f's MIDIOUT. On the Pi
+// both boxes' render sides (their OUT fills with the processor slots) run in core 0's xHCI interrupt, one context, so
+// the ChannelFn (devmidi::out's queue) and the channel / refused counts have one producer; a platform that ran the two
+// boxes' render sides on different cores would need one queue per box. realtime() and its RealtimeFn run on the side
+// that has the boxes' realtime bytes (the control side, core 3). The two paths never share a callback. Portable.
 #pragma once
 #include <stdint.h>
 
