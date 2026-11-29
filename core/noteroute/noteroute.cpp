@@ -37,8 +37,9 @@ void count_open(Box& x) {
   for (const R& r : x.r) n += r.open;
   x.st.open = n;
 }
-void send(int box, int slot, uint8_t s, uint8_t a, uint8_t b) {
-  if (s_sink) s_sink(box, slot, s, a, b);
+int src_of(int k) { return k == kKeyUsbC ? kUsbC : k; }
+void send(int box, int slot, int k, uint8_t s, uint8_t a, uint8_t b) {
+  if (s_sink) s_sink(box, slot, src_of(k), s, a, b);
 }
 int held_count(const R& r) {
   int n = 0;
@@ -59,13 +60,13 @@ void release(int box, R& r, int k, bool tell) {
         if (!bits) continue;
         for (int i = 0; i < 32; ++i)
           if (bits & 1u << i) {
-            if (tell) send(box, r.slot, (uint8_t)(0x80 | ch), (uint8_t)(w * 32 + i), 0);
+            if (tell) send(box, r.slot, kk, (uint8_t)(0x80 | ch), (uint8_t)(w * 32 + i), 0);
             ++x.st.released;
           }
         r.held[kk][ch][w] = 0;
       }
       if (r.sus[kk] & 1u << ch) {
-        if (tell) send(box, r.slot, (uint8_t)(0xB0 | ch), 64, 0);
+        if (tell) send(box, r.slot, kk, (uint8_t)(0xB0 | ch), 64, 0);
         r.sus[kk] &= (uint16_t)~(1u << ch);
       }
     }
@@ -139,7 +140,7 @@ void feed_box(int box, int k, uint8_t s, uint8_t a, uint8_t b) {
       else r.sus[k] &= (uint16_t)~(1u << ch);
     }
     got |= sb;
-    send(box, r.slot, s, a, b);
+    send(box, r.slot, k, s, a, b);
     ++x.st.delivered;
   }
 }

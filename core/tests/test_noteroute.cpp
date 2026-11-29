@@ -15,7 +15,7 @@ namespace nr = core::noteroute;
 
 struct Ev { int box, slot; uint8_t s, a, b; };
 static std::vector<Ev> g_ev;
-static void sink(int box, int slot, uint8_t s, uint8_t a, uint8_t b) { g_ev.push_back({box, slot, s, a, b}); }
+static void sink(int box, int slot, int src, uint8_t s, uint8_t a, uint8_t b) { g_ev.push_back({box, slot, s, a, b}); }
 static const char* g_dev[4] = {"", "", "", ""};
 static const char* names(int src) { return src >= 0 && src < 4 ? g_dev[src] : ""; }
 
@@ -160,13 +160,18 @@ int main() {
   CHECK(send(0, {nr::kUnnote, 5, nr::kEvery}));
   CHECK(!nr::route(0, 0).open && !nr::route(0, 1).open && nr::route(0, 2).open && nr::stats(0).open == 1);
 
-  // ---- held notes: unplug, through core/devmidi (its listener feeding the service, its unplug note-offs) ----
+  // ---- held notes: unplug, through core/devmidi (it feeds the service, its unplug note-offs too) ----
   fresh();
   static std::vector<std::vector<uint8_t>> fwd;   // what thru sends to the box
   devmidi::set_forward([](uint8_t s, uint8_t a, uint8_t b) { fwd.push_back({s, a, b}); });
-  CHECK(devmidi::on_midi([](int src, uint8_t s, uint8_t a, uint8_t b) { nr::feed(src, -1, s, a, b); }));
+  // devmidi feeds the service itself (wired 2026-11-29): no listener of the test's
   devmidi::plugged(0, true, "KEYSTEP");
   devmidi::plugged(1, true, "LAUNCHKEY");
+  for (int bx = 0; bx < nr::kBoxes; ++bx) {   // each plug queued a 6A for both boxes (wired in devmidi)
+    auto u = take(bx);
+    CHECK(u.size() > 8 && u[6] == nr::kDeviceList && u[7] == nr::kUnasked);
+    while (!take(bx).empty()) {}
+  }
   CHECK(notes(0, 1, 1, 0, nr::kAnyChan, 2) == 0);
   CHECK(notes(1, 2, 1, 1, nr::kAnyChan, 3) == 0);
   devmidi::midi(0, 0x90, 48, 100);

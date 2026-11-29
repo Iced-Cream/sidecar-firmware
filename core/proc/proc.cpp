@@ -4,7 +4,8 @@
 namespace core {
 namespace proc {
 namespace {
-struct Msg { int8_t slot; uint8_t param; uint16_t value; uint8_t m[3]; };   // slot -1: link_reset; -2: MIDI (param: src)
+struct Msg { int8_t slot; uint8_t param; uint16_t value; uint8_t m[3]; };   // slot -1: link_reset; -2: MIDI (param: src);
+                                                                            // -3 - s: MIDI to slot s only (core/noteroute)
 constexpr uint32_t kQ = 256;
 
 // one box's instance: nothing here is shared with the other box
@@ -92,6 +93,17 @@ bool midi(int box, int src, uint8_t status, uint8_t d1, uint8_t d2) {
   return true;
 }
 
+bool midi_to(int box, int s, int src, uint8_t status, uint8_t d1, uint8_t d2) {
+  Inst* x = at(box);
+  if (!x || s < 0 || s >= kSlots || !slot(box, s)) return false;
+  if (!x->push({(int8_t)(-3 - s), (uint8_t)src, 0, {status, d1, d2}})) {
+    ++x->st.dropped;
+    return false;
+  }
+  ++x->st.midi;
+  return true;
+}
+
 void begin(int box) {
   Inst* x = at(box);
   if (!x) return;
@@ -100,6 +112,8 @@ void begin(int box) {
   while (x->pop(&m)) {
     if (m.slot == -2) {
       for (int s = 0; s < kSlots; ++s) if (Proc* p = x->get(s)) p->midi(m.param, m.m[0], m.m[1], m.m[2]);
+    } else if (m.slot <= -3) {
+      if (Proc* p = x->get(-3 - m.slot)) p->midi(m.param, m.m[0], m.m[1], m.m[2]);
     } else if (m.slot < 0) {
       for (int s = 0; s < kSlots; ++s) if (Proc* p = x->get(s)) p->link_reset();
     } else if (Proc* p = x->get(m.slot)) {

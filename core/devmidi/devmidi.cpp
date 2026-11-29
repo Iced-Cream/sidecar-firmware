@@ -5,6 +5,7 @@
 
 #include "core_port.h"
 #include "platform.h"
+#include "noteroute/noteroute.h"
 #include "proc/proc.h"
 
 namespace core {
@@ -25,6 +26,7 @@ Stats g_st;
 void deliver(int src, uint8_t s, uint8_t a, uint8_t b, bool to_rytm) {
   if (to_rytm && g_thru && g_fwd) g_fwd(s, a, b), ++g_st.forwarded;
   if (proc::any() && proc::midi(src, s, a, b)) ++g_st.to_slots;
+  if (s < 0xF0) noteroute::feed(src, -1, s, a, b);   // the boxes' note routes (core/noteroute), into their own slots
   for (ListenFn f : g_ln) if (f) f(src, s, a, b);
 }
 // every held note's note-off: to the Rytm (rytm), to the slots and listeners (all)
@@ -66,12 +68,15 @@ void plugged(int src, bool on, const char* nm) {
     log("devmidi: %d %s gone", src + 1, x.name);
     x.on = false;
     x.name[0] = 0;
+    noteroute::gone(src, -1);   // anything the routes still hold from it (its note-offs above came through deliver)
+    noteroute::plugged();       // 6A to both boxes
     return;
   }
   memset(x.held, 0, sizeof x.held);
   x.on = true;
   sniprintf(x.name, sizeof x.name, "%s", nm && *nm ? nm : "USB MIDI");
   log("devmidi: %d %s: %s", src + 1, x.name, g_thru ? "its MIDI goes to the Rytm" : "thru off");
+  noteroute::plugged();
 }
 
 void midi(int src, uint8_t s, uint8_t a, uint8_t b) {

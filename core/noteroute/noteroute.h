@@ -68,8 +68,8 @@ enum Op : uint8_t { kNotes = 0x28, kRenote = 0x29, kUnnote = 0x2A, kDevices = 0x
                     kNoted = 0x68, kRefused = 0x69, kDeviceList = 0x6A };
 enum Code : uint8_t { kFull = 3, kBad = 5 };
 
-// box, its processor slot, one channel voice message
-using SinkFn = void (*)(int box, int slot, uint8_t status, uint8_t d1, uint8_t d2);
+// box, its processor slot, the source, one channel voice message (proc::midi_to)
+using SinkFn = void (*)(int box, int slot, int src, uint8_t status, uint8_t d1, uint8_t d2);   // src: 0..3 or kUsbC
 using NameFn = const char* (*)(int src);   // a USB-A device's name, "" or null when none (devmidi::name)
 
 void set_sink(SinkFn f);

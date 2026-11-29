@@ -5,6 +5,7 @@
 
 #include <new>
 
+#include "../noteroute/noteroute.h"
 #include "../route/route.h"
 #include "blocks.h"
 
@@ -95,6 +96,7 @@ void poll_box(int box) {
     Slot& s = B.slot[i];
     if (s.state == kFading && route::slot_quiet(box, i)) {
       proc::clear_slot(box, i);
+      noteroute::slot_freed(box, i);   // notes routed into it are gone with its processor; the routes stay
       s.state = kReleasing;
     }
     if (s.state == kReleasing && proc::released(box, i)) {
