@@ -10,9 +10,7 @@
 #include "hooks.h"
 #include "machines.h"
 namespace core { void link_reset(const char* why); void slot_gone(int slot); }
-#if CORE_MSAMP
 #include "msamp/cardq.h"
-#endif
 #include "device/sidecar_dir.h"
 #include "platform.h"
 
@@ -397,14 +395,14 @@ static CORE_COLD void finish_moves() {
     }
   }
 }
-#if CORE_MSAMP
-// The move on the card core (a kFnReq: after the card requests queued before it, before the attach's reads of the folder)
+// The move on the card core (a kFnReq: after the card requests queued before it, before the attach's reads of the folder;
+// the control core, which also carries the audio return, never holds the card for the renames). No card worker (the host
+// tests, cardq=0): in place
 static struct Move { cardq::Req rq; const char* t; uint32_t uid; } s_move[kLinks];
 static void move_fn(cardq::Req* r) {
   for (Move& m : s_move)
     if (&m.rq == r) move_old(m.t, m.uid);
 }
-#endif
 // Slot l's folder for holder h with UID uid (select). A known UID: its UID folder (the type's old layout moved in first, the
 // type's `last` written); none: `last`'s folder, else the type folder itself (a card no UID was ever read for: as before).
 static CORE_COLD void resolve(Link& l, const Profile* h, uint32_t uid) {
@@ -414,7 +412,6 @@ static CORE_COLD void resolve(Link& l, const Profile* h, uint32_t uid) {
   if (uid) {
     static char names[1][64];
     if (old_entries(t, names, 1)) {
-#if CORE_MSAMP
       Move& m = s_move[l.index];
       if (cardq::worker() && cardq::idle(&m.rq)) {
         memset(&m.rq, 0, sizeof m.rq);
@@ -423,9 +420,6 @@ static CORE_COLD void resolve(Link& l, const Profile* h, uint32_t uid) {
       } else {
         move_old(t, uid);
       }
-#else
-      move_old(t, uid);
-#endif
     }
     char u[9];
     uid_text(uid, u);
@@ -596,8 +590,14 @@ static CORE_COLD void learn_uid(Link& l, uint32_t uid) {
     log(CORE_STR("device: slot %d: its UID %s"), l.index, d);
     return;
   }
+  // another box than the folder said (`last` named another unit of its type): what its services hold came from that other
+  // box's folder, so they are reset as for a box leaving (its Scope, core/generic slot_left) before the slot reads its own
   const Profile* h = l.held;
   const bool presumed = l.presumed;
+  if (!presumed && g_slot_left) {
+    Scope sc(l);
+    g_slot_left(l.index);
+  }
   select(l, h, uid);
   l.presumed = presumed;
 }
@@ -804,8 +804,10 @@ CORE_COLD int uid_request(uint16_t seq, uint8_t* m) {
   return n;
 }
 CORE_COLD bool uid_answer(const uint8_t* d, int len, uint32_t* uid) {
-  if (len < 8 || d[0] != 0xF0 || d[1] != 0x00 || d[2] != 0x20 || d[3] != 0x3C || d[5] != 0x00 || d[len - 1] != 0xF7) return false;
-  if (d[4] == 0x7D || d[4] == 0x07) return false;   // (analoghealth's channel, the Rytm's own dumps)
+  // only the RPC's own framing (F0 00 20 3C 10 00, as uid_request sends): a box's dumps (07 the Rytm's, others' ids) and
+  // analoghealth's 7D never decode to an 0x83 here
+  if (len < 8 || d[0] != 0xF0 || d[1] != 0x00 || d[2] != 0x20 || d[3] != 0x3C || d[4] != 0x10 || d[5] != 0x00 || d[len - 1] != 0xF7)
+    return false;
   uint8_t m[16];
   int n = 0;
   for (int i = 6; i < len - 1 && n < (int)sizeof m; i += 8)   // 8-to-7: a group's top bits first, then up to 7 bytes

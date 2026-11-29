@@ -281,8 +281,23 @@ int main() {
   CHECK(device::g_links[0].uid == 0 && !strcmp(device::g_links[0].dir, "/.rytm/9f003fa2") && device::asking(0));
   device::step(true);
   CHECK(requests(g_out) == 1);
-  send(0, uid_answer(kA));
+  {   // the answer is another unit than `last` said: its services reset (slot_left in its Scope) before it reads its own folder
+    void (*real)(int) = device::g_slot_left;
+    static int s_left = -1;
+    static void (*s_real)(int) = nullptr;
+    s_real = real, s_left = -1;
+    device::g_slot_left = [](int s) { CHECK(device::cur().index == s); s_left = s; s_real(s); };
+    send(0, uid_answer(kA));
+    device::g_slot_left = real;
+    CHECK(s_left == 0);
+  }
   CHECK(device::g_links[0].uid == kA && !strcmp(device::g_links[0].dir, "/.rytm/1234abcd") && !device::asking(0));
+  {   // a dump in Elektron's framing that is not the RPC's (another device id) is never taken as an answer
+    std::vector<uint8_t> d = uid_answer(kB);
+    d[4] = 0x07;
+    uint32_t u = 0;
+    CHECK(!device::uid_answer(d.data(), (int)d.size(), &u));
+  }
   // an answer is the box's, never a service's message (gen::sysex_link takes it first)
   const uint32_t un = gen::stats().unrouted, msgs = gen::stats().messages;
   send(0, uid_answer(kA));
