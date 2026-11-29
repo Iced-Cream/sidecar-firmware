@@ -11,7 +11,7 @@ using namespace core::locks;
 
 struct Hit { int slot, param, v; };
 static std::vector<Hit> g_hits;
-static void sink(int slot, int param, int v) { g_hits.push_back({slot, param, v}); }
+static void sink(int box, int slot, int param, int v) { (void)box; g_hits.push_back({slot, param, v}); }
 
 static bool send(std::vector<uint8_t> body) {
   std::vector<uint8_t> m = {0xF0, 0x7D, 0x52, 0x54, 0x51, 0x01};

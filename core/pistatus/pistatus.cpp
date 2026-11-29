@@ -50,8 +50,7 @@ void this_head(Tlv& t) {
     t.text(kUid, u);
   }
 }
-// The other slot's box: link 0 when none, else its type, its UID's tail, its project (while it is the base box: kv's
-// project is the base box's alone), and whether it plays
+// The other slot's box: link 0 when none, else its type, its UID's tail, its project and whether it plays
 void other_box(Tlv& t) {
   const int k = device::cur().index == 0 ? 1 : 0;
   const device::Profile* p = there(k);
@@ -65,35 +64,26 @@ void other_box(Tlv& t) {
     device::uid_text(l.uid, u);
     t.text(kOtherUid, u + 4);
   }
-  if (&l == device::g_base) {
-    const char* nm = kv::link::project_name();
-    if (nm[0]) t.text(kOtherProject, nm);
-  }
+  const char* nm = kv::link::project_name(k);   // its own project (S8a: kv per box)
+  if (nm[0]) t.text(kOtherProject, nm);
   t.num(kOtherPlaying, clock::slot(k).transport() == clock::kPlay ? 1 : 0);
 }
 
 void this_box(Tlv& t) {
-  const int box = device::cur().index;
-  // the store's project, records and lock sets are the base box's (kv and locks are single-instance until their S8
-  // step): another box's reply leaves them out rather than giving it the base box's
-  if (&device::cur() == device::g_base) {
-    uint32_t id = 0;
-    const char* nm = kv::link::project_name(&id);
-    if (nm[0]) t.text(kProject, nm);
-    if (id) t.num(kProjectId, id);
-    int rec = kv::link::store_stats().records;
-    if (rec >= 0) t.num(kRecords, (uint32_t)rec);
-    int sets = 0;
-    for (int i = 0; i < locks::kSets; ++i) sets += locks::declared(i);
-    t.num(kLockSets, (uint32_t)sets);
-  }
-  // the asking box's route and processor slots (per box, S8d)
+  const int box = device::cur().index;   // the asking box's project, records and lock sets (S8a), route and processor slots (S8d)
+  uint32_t id = 0;
+  const char* nm = kv::link::project_name(box, &id);
+  if (nm[0]) t.text(kProject, nm);
+  if (id) t.num(kProjectId, id);
+  int rec = kv::link::store_stats(box).records;
+  if (rec >= 0) t.num(kRecords, (uint32_t)rec);
+  t.num(kLockSets, (uint32_t)locks::stats(box).sets);
   int open = route::stats(box).open;
   t.num(kRoutePoints, (uint32_t)(open > 0 ? open : 0));
   int slots = 0;
   for (int i = 0; i < proc::kSlots; ++i) slots += proc::slot(box, i) != nullptr;
   t.num(kProcSlots, (uint32_t)slots);
-  const clock::Clock& ck = clock::slot(box);   // its own clock (S8a)
+  const clock::Clock& ck = clock::slot(box);   // its own step clock (S8a)
   double bpm = ck.bpm();
   if (bpm > 0 || ck.pattern() >= 0) {
     uint32_t b10 = bpm > 0 ? (uint32_t)(bpm * 10 + 0.5) : 0;

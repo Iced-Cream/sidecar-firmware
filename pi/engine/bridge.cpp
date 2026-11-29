@@ -28,9 +28,11 @@
 #include "platform.h"
 #include "proc/proc.h"
 #include "route/route.h"
+#include "samples/samples.h"
 #include "screen/screen.h"
 #include "spsc.h"
 #include "store/store.h"
+#include "usbaout/usbaout.h"
 
 namespace core {
 void link_reset(const char* why);   // core/generic/generic.cpp: the clock, the slots and the listeners reset
@@ -45,10 +47,11 @@ bool take_restart() { bool r = s_restart; s_restart = false; return r; }
 extern "C" int rytm_render_core() __attribute__((weak));   // platform_pi.cpp: the calling core (the host tests: none, one thread)
 static bool control_core() { return !rytm_render_core || rytm_render_core() == 3; }   // (core/device/device.h path_link)
 
-static void name_changed(const char* name, uint32_t id);
+static void name_changed(const char* name, uint32_t id, int box);
 static void pi_status_items(core::pistatus::Tlv& t);
 static int slot_link(int s);
 static bool s_card;
+constexpr size_t kSampleBytes = 96u << 20;   // a box's sample pool arena (S8f)
 static const core::code::Board* s_code_board;
 void set_code_board(const core::code::Board* b) { s_code_board = b; }
 bool begin(void (*to_host)(const uint8_t*, int)) {
@@ -90,6 +93,18 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   bool bundle_ok = bk && jb && core::bulk::begin(bk, core::bundle::service::kBoxMax) &&
                    core::bundle::service::begin(jb, core::bundle::service::kJobBytes);
   core::log("bundle: %u MB job buffer %s", (unsigned)(core::bundle::service::kJobBytes >> 20), bundle_ok ? "ready" : "NOT ready");
+  // the sample pools (core/samples, S8f): one arena a box from the heap at boot, the voice line's 96 MB each; each box's
+  // lists in its own folder (the "/.rytm/samples" literal mapped through device::state_path under the card core's CardScope)
+  int pools = 0;
+  for (int b = 0; b < core::samples::kBoxes; ++b) {
+    uint8_t* sa = new uint8_t[kSampleBytes];
+    if (sa && core::samples::begin(b, sa, kSampleBytes)) ++pools;
+  }
+  core::log("samples: %d boxes x %u MB %s", core::samples::kBoxes, (unsigned)(kSampleBytes >> 20),
+            pools == core::samples::kBoxes ? "ready" : "NOT ready (a box without a pool)");
+  // USB-A out (S8b's rules, S8f's MIDIOUT): channel messages from both boxes' render sides into devmidi's out queue, which
+  // kernel.cpp's USB-A loop sends (DevMidiSend); the realtime bytes go where usba_realtime_out says (cores.cpp)
+  core::usbaout::set_channel_out(core::devmidi::out);
   return s_card;
 }
 void sysex(const uint8_t* d, int len) { core::gen::sysex(d, len); }
@@ -218,6 +233,9 @@ int card_service(int n) {
   while (k < n && core::cardq::service()) ++k;
   if (k < n) k += core::kv::link::card_step(n - k);   // 51 STORE ops on the card (core/kv, this core's own)
   if (k < n) k += core::browse::card_step();           // a folder's listing for the Rytm (core/browse)
+  // the sample pools' loads (S8f): card_step above gave them one step; a pool still loading counts as a request, so the
+  // card pass gives it its next chunk with the MIDI between (card_pass.h), not one chunk a loop
+  if (k < n && core::cardq::worker() && core::samples::card_poll()) ++k;
   return k;
 }
 bool card_busy() { return core::cardq::busy(); }
@@ -241,6 +259,38 @@ void devmidi_plugged(int src, bool on, const char* name) { core::devmidi::plugge
 void devmidi(int src, uint8_t st, uint8_t d1, uint8_t d2) { core::devmidi::midi(src, st, d1, d2); }
 void devmidi_set_forward(void (*f)(uint8_t, uint8_t, uint8_t)) { core::devmidi::set_forward(f); }
 
+// each box's realtime bytes (S8f): its own slot's MIDI clock, and S8b's rule 3 for USB-A (the box's clock goes there only
+// while its senders alone are registered). F2 (song position) is the clock's only; usbaout takes F8 FA FB FC.
+void usba_realtime_out(void (*f)(uint8_t)) { core::usbaout::set_realtime_out(f); }
+void box_realtime(int slot, uint8_t st, uint16_t spp) {
+  if (slot < 0 || slot >= core::clock::kSlots) return;
+  core::clock::slot(slot).realtime(st, spp, core::now_us());
+  if (st != 0xF2) core::usbaout::realtime(slot, st);
+}
+int voice_json(char* out, int cap) {
+  int n = sniprintf(out, cap, "\"samples\":[");
+  if (n <= 0 || n >= cap) return 0;
+  for (int b = 0; b < core::samples::kBoxes; ++b) {
+    const core::samples::Stats q = core::samples::stats(b);
+    int m = sniprintf(out + n, cap - n, "%s{\"box\":%d,\"ready\":%s,\"project\":%lu,\"listed\":%d,\"loaded\":%d,"
+                      "\"adds\":%lu,\"drops\":%lu,\"loads\":%lu,\"fails\":%lu,\"bytesUsed\":%lu,\"bytesTotal\":%lu}",
+                      b ? "," : "", b, core::samples::ready(b) ? "true" : "false", (unsigned long)q.project, q.listed,
+                      q.ready, (unsigned long)q.adds, (unsigned long)q.drops, (unsigned long)q.loads,
+                      (unsigned long)q.fails, (unsigned long)q.bytes_used, (unsigned long)q.bytes_total);
+    if (m <= 0 || m >= cap - n) return 0;
+    n += m;
+  }
+  const core::usbaout::Stats u = core::usbaout::stats();
+  const core::devmidi::Stats d = core::devmidi::stats();
+  int m = sniprintf(out + n, cap - n, "],\"usbaOut\":{\"senders\":%lu,\"sole\":%d,\"channel\":[%lu,%lu],\"clock\":[%lu,%lu],"
+                    "\"refused\":%lu,\"heldBoth\":%lu,\"heldNone\":%lu,\"queued\":%lu,\"dropped\":%lu}",
+                    (unsigned long)core::usbaout::senders(), core::usbaout::sole_box(), (unsigned long)u.channel[0],
+                    (unsigned long)u.channel[1], (unsigned long)u.clock[0], (unsigned long)u.clock[1],
+                    (unsigned long)u.refused, (unsigned long)u.held_both, (unsigned long)u.held_none,
+                    (unsigned long)d.out, (unsigned long)d.out_dropped);
+  return m > 0 && m < cap - n ? n + m : 0;
+}
+
 int store_json(char* out, int cap, unsigned long heap_free) {
   uint32_t fo = 0, fn = core::fmt::unwritten(&fo), co = core::cardq::oldest_ms();
   int cn = core::cardq::pending();
@@ -254,7 +304,9 @@ int store_json(char* out, int cap, unsigned long heap_free) {
 }
 // The project's name and ID as the companion sends them (51 STORE's 04 NAME, core/kv), logged as they change
 const char* project() { return core::kv::link::project_name(); }
-static void name_changed(const char* name, uint32_t id) { core::log("project: \"%s\" (id %08lx)", name, (unsigned long)id); }
+static void name_changed(const char* name, uint32_t id, int box) {
+  core::log("project: slot %d: \"%s\" (id %08lx)", box, name, (unsigned long)id);
+}
 // A name for JSON: quotes, backslashes and control characters as '?'
 static void json_name(char* q, int cap, const char* s) {
   int j = 0;
@@ -327,9 +379,11 @@ int generic_json(char* out, int cap) {
   const core::browse::Stats bs = core::browse::stats();
   const core::devmidi::Stats ds = core::devmidi::stats();
   const core::kv::link::Stats ls = core::kv::link::stats();
-  const core::kv::link::StoreStats ks = core::kv::link::store_stats();
-  const core::locks::Stats lk = core::locks::stats();
-  uint32_t pid = 0;
+  const core::kv::link::StoreStats ks = core::kv::link::store_stats(0), ks1 = core::kv::link::store_stats(1);
+  const core::locks::Stats lk = core::locks::stats(0), lk1 = core::locks::stats(1);
+  uint32_t pid = 0, pid1 = 0;
+  char pname1[core::kv::link::kNameMax + 1];
+  json_name(pname1, sizeof pname1, core::kv::link::project_name(1, &pid1));
   char pname[core::kv::link::kNameMax + 1];
   json_name(pname, sizeof pname, core::kv::link::project_name(&pid));
   char devs[160];
@@ -395,16 +449,23 @@ int generic_json(char* out, int cap) {
                     (unsigned long)ds.forwarded, (unsigned long)ds.to_slots, (unsigned long)bs.asks,
                     (unsigned long)bs.listings, bs.folders, (unsigned long)bs.left_out, (unsigned long)bs.errors);
   if (n <= 0 || n >= cap) return 0;
+  // the record store and the lock sets per box (S8a): slot 0's members as before, the other box's in their "slot1"
   int m = sniprintf(out + n, cap - n,
                     ",\"kv\":{\"project\":%lu,\"records\":%d,\"hellos\":%lu,\"reads\":%lu,\"writes\":%lu,"
                     "\"keeps\":%lu,\"refused\":%lu,\"lastRefused\":%d,\"in\":%lu,\"out\":%lu,\"names\":%lu,"
-                    "\"droppedIn\":%lu,\"droppedOut\":%lu},"
-                    "\"locks\":{\"sets\":%d,\"ops\":%lu,\"bad\":%lu,\"values\":%lu}",
+                    "\"droppedIn\":%lu,\"droppedOut\":%lu,"
+                    "\"slot1\":{\"project\":%lu,\"name\":\"%s\",\"records\":%d,\"hellos\":%lu,\"reads\":%lu,\"writes\":%lu,"
+                    "\"keeps\":%lu,\"refused\":%lu,\"lastRefused\":%d}},"
+                    "\"locks\":{\"sets\":%d,\"ops\":%lu,\"bad\":%lu,\"values\":%lu,"
+                    "\"slot1\":{\"sets\":%d,\"ops\":%lu,\"bad\":%lu,\"values\":%lu}}",
                     (unsigned long)ks.project, ks.records, (unsigned long)ks.hellos, (unsigned long)ks.reads,
                     (unsigned long)ks.writes, (unsigned long)ks.keeps, (unsigned long)ks.refused, ks.last_refused,
                     (unsigned long)ls.in, (unsigned long)ls.out, (unsigned long)ls.names, (unsigned long)ls.dropped_in,
-                    (unsigned long)ls.dropped_out, lk.sets, (unsigned long)lk.ops, (unsigned long)lk.bad,
-                    (unsigned long)lk.values);
+                    (unsigned long)ls.dropped_out, (unsigned long)ks1.project, pname1, ks1.records,
+                    (unsigned long)ks1.hellos, (unsigned long)ks1.reads, (unsigned long)ks1.writes,
+                    (unsigned long)ks1.keeps, (unsigned long)ks1.refused, ks1.last_refused, lk.sets, (unsigned long)lk.ops,
+                    (unsigned long)lk.bad, (unsigned long)lk.values, lk1.sets, (unsigned long)lk1.ops, (unsigned long)lk1.bad,
+                    (unsigned long)lk1.values);
   if (m <= 0 || m >= cap - n) return 0;
   n += m;
   // the route and the DSP slots, per box: slot 0's members as before, the other box's in their "slot1"
@@ -560,10 +621,11 @@ bool generic_command(const char* p, char* out, int cap) {
     return true;
   }
   if (!strcmp(p, "kv")) {
-    const core::kv::link::StoreStats k = core::kv::link::store_stats();
-    const core::locks::Stats l = core::locks::stats();
-    sniprintf(out, cap, "kv: project %08lx, %d records, hellos %lu reads %lu writes %lu keeps %lu refused %lu (last %d); "
-              "locks: %d sets, ops %lu bad %lu values %lu", (unsigned long)k.project, k.records,
+    const int box = core::device::cur().index;   // the box in hand (box=S:kv), else the base box's (S8a: per box)
+    const core::kv::link::StoreStats k = core::kv::link::store_stats(box);
+    const core::locks::Stats l = core::locks::stats(box);
+    sniprintf(out, cap, "kv: slot %d: project %08lx, %d records, hellos %lu reads %lu writes %lu keeps %lu refused %lu (last %d); "
+              "locks: %d sets, ops %lu bad %lu values %lu", box, (unsigned long)k.project, k.records,
               (unsigned long)k.hellos, (unsigned long)k.reads, (unsigned long)k.writes, (unsigned long)k.keeps,
               (unsigned long)k.refused, k.last_refused, l.sets, (unsigned long)l.ops, (unsigned long)l.bad,
               (unsigned long)l.values);
@@ -669,6 +731,28 @@ bool generic_command(const char* p, char* out, int cap) {
                       (unsigned long)d.to_slots, (unsigned long)d.released, (unsigned long)d.ignored);
     for (int i = 0; i < core::devmidi::kSrcs && n > 0 && n < cap; ++i) {
       int w = sniprintf(out + n, cap - n, " %d:%s", i + 1, core::devmidi::present(i) ? core::devmidi::name(i) : "-");
+      if (w < 0) break;
+      n += w;
+    }
+    // what the boxes send there (S8b / S8f): senders (bit box x 4 + slot), the sole box (-1 none or both), per box
+    const core::usbaout::Stats u = core::usbaout::stats();
+    if (n > 0 && n < cap)
+      sniprintf(out + n, cap - n, "; out: senders %03lx sole %d, channel %lu/%lu clock %lu/%lu refused %lu held both %lu "
+                "none %lu, queued %lu dropped %lu", (unsigned long)core::usbaout::senders(), core::usbaout::sole_box(),
+                (unsigned long)u.channel[0], (unsigned long)u.channel[1], (unsigned long)u.clock[0],
+                (unsigned long)u.clock[1], (unsigned long)u.refused, (unsigned long)u.held_both,
+                (unsigned long)u.held_none, (unsigned long)d.out, (unsigned long)d.out_dropped);
+    return true;
+  }
+  if (!strcmp(p, "samples")) {   // each box's pool: "samples: box 0 ready, project 1a2b3c4d, 3 listed 3 loaded, 12/96 MB ..."
+    int n = 0;
+    for (int b = 0; b < core::samples::kBoxes && n >= 0 && n < cap; ++b) {
+      const core::samples::Stats q = core::samples::stats(b);
+      int w = sniprintf(out + n, cap - n, "%ssamples: box %d %s, project %08lx, %d listed %d loaded, %lu/%lu MB, adds %lu "
+                        "drops %lu loads %lu fails %lu", b ? " | " : "", b, core::samples::ready(b) ? "ready" : "NOT ready",
+                        (unsigned long)q.project, q.listed, q.ready, (unsigned long)(q.bytes_used >> 20),
+                        (unsigned long)(q.bytes_total >> 20), (unsigned long)q.adds, (unsigned long)q.drops,
+                        (unsigned long)q.loads, (unsigned long)q.fails);
       if (w < 0) break;
       n += w;
     }

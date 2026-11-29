@@ -3,7 +3,7 @@
 // Each box its own registered clients and 58 list, its own top client, frames and keys on its own link only, both pages open
 // at once; the clients' callbacks in their slot's Scope; a Pi-wide popup (over) on both boxes, a box's own popup on its box
 // only; a box leaving closes its clients and leaves the other box's open; the status reply's head (slot, link, type, UID)
-// and the other box's items (link, type, UID tail, playing) for each box, the base box's store items for the base box only,
+// and the other box's items (link, type, UID tail, playing) for each box, each box's own store items,
 // the platform's link kind.
 #include <cstring>
 #include <vector>
@@ -162,7 +162,7 @@ int main() {
   CHECK(find_tag(t, pistatus::kSlot) == 0 && num(t, pistatus::kSlot) == 1);
   CHECK(num(t, pistatus::kLink) == pistatus::kLinkUsba && num(t, pistatus::kBoxType) == pistatus::kTypeA4);
   CHECK(text(t, pistatus::kUid, "3fa2c001"));
-  CHECK(find_tag(t, pistatus::kLockSets) < 0 && find_tag(t, pistatus::kRecords) < 0);   // the base box's store: not the A4's
+  CHECK(find_tag(t, pistatus::kLockSets) >= 0);   // its own lock sets (S8a: per box)
   CHECK(find_tag(t, pistatus::kRoutePoints) >= 0 && find_tag(t, pistatus::kProcSlots) >= 0);
   CHECK(num(t, pistatus::kOtherLink) == 1 && num(t, pistatus::kOtherType) == pistatus::kTypeRytm);
   CHECK(text(t, pistatus::kOtherUid, "2c3d") && num(t, pistatus::kOtherPlaying) == 0);
@@ -174,7 +174,7 @@ int main() {
   CHECK(num(t, pistatus::kBoxType) == pistatus::kTypeRytm && text(t, pistatus::kUid, "0a1b2c3d"));
   CHECK(find_tag(t, pistatus::kLockSets) >= 0);
   CHECK(num(t, pistatus::kOtherLink) == 1 && num(t, pistatus::kOtherType) == pistatus::kTypeA4 && text(t, pistatus::kOtherUid, "c001"));
-  CHECK(find_tag(t, pistatus::kOtherProject) < 0);   // (the A4 is not the base box: its project is not kept yet)
+  CHECK(find_tag(t, pistatus::kOtherProject) < 0);   // (the A4 has named no project)
   // the platform's link kind
   pistatus::set_link_kind(link_kind);
   clear();

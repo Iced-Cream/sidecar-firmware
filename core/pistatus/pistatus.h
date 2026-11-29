@@ -6,10 +6,8 @@
 //
 // Per box (S8h, one screen a slot): the box asking is the slot in hand (device::cur()); the other box is the other slot.
 // Written here from what the core keeps: this box's slot, link, type and UID (core/device; the head of the reply), its
-// route points, processor slots and clock (its own, S8a); the project's name and ID, the store's records and the lock
-// sets only for the base box (kv and locks are single-instance: another box gets none rather than the base box's, a
-// named gap until their S8 step); the other box's link (0 none), type, UID tail (its last 4 hex digits), project (when it
-// is the base box) and whether it plays. Providers the platform sets add to a group (Pi-wide: Wi-Fi, address, paired
+// project's name and ID, store records and lock sets (its own, S8a), route points, processor slots and clock; the other
+// box's link (0 none), type, UID tail (its last 4 hex digits), project and whether it plays. Providers the platform sets add to a group (Pi-wide: Wi-Fi, address, paired
 // devices, USB-C, uptime, temperature, power, card), from counters it already keeps for /status.
 // Threads: the control core (ask() from core/kv/link.cpp's from_host). Portable.
 #pragma once

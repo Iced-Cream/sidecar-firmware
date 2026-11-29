@@ -60,6 +60,16 @@ void devmidi_set_forward(void (*f)(uint8_t, uint8_t, uint8_t));
 // The computer's channel messages on the USB-C MIDI port of the box in slot `box` (S8c part 2), from the control core: to
 // that box's note routes (core/noteroute kUsbC); st 0: that port went (held notes released)
 void usbc_note(int box, uint8_t st, uint8_t d1, uint8_t d2);
+// The voice graphs' Pi wiring (S8f, after S6). box_realtime: one realtime byte (F8 FA FB FC, F2 with spp in 16ths) of the box
+// in slot `slot`, from the control core (cores.cpp RealtimeIn): onto that slot's MIDI clock (core/clock Clock::realtime: CLFO's
+// clock) and through S8b's USB-A rule 3 (core/usbaout realtime). usba_realtime_out: where rule 3's bytes go (cores.cpp: a
+// queue to core 0's USB-A loop); set before the first box_realtime. MIDIOUT's channel messages need nothing here:
+// begin() points usbaout's ChannelFn at devmidi::out, which kernel.cpp's USB-A loop drains (devmidi::take_out).
+void box_realtime(int slot, uint8_t st, uint16_t spp);
+void usba_realtime_out(void (*f)(uint8_t st));
+// /status "samples" (each box's pool, core/samples) and "usbaOut" (core/usbaout's senders and counts, devmidi's out queue);
+// the console's samples (the control core; any core reads the counts: a stale value at worst). 0: no room.
+int voice_json(char* out, int cap);
 
 // "store":{files,bytes,ready,unwritten,oldestMs,held,heapFree} (docs/pi-engine.md); heap_free: the kernel's
 // CMemorySystem::GetHeapFreeSpace(HEAP_LOW)
@@ -70,7 +80,7 @@ uint32_t to_host_dropped();
 const char* machine_name(int voice);
 uint32_t machine_gen(int voice);
 // /status's generic members ("generic", "clock", "proc", "screen", "devmidi", "browse", "dsp", "code"); the console's
-// gen, clock, proc, dsp, dsp?, code, rui, rui=on|off, usba, usba=thru|off, browse (the control core; false: not one of them)
+// gen, clock, proc, dsp, dsp?, code, samples, rui, rui=on|off, usba, usba=thru|off, browse (the control core; false: not one of them)
 int generic_json(char* out, int cap);
 // /status "slots" (core/device/device.h, port plan S2): the two box slots as [{"slot","box","name","hello","folder","stream",
 // "base","dropped"}]. box / name: the box's short and full name (its hello's profile; slot 0 with no hello: the Rytm when it

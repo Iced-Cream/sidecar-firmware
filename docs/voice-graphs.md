@@ -4,7 +4,7 @@ The voice-graphs line (fork branch `voice-graphs-pi-link`, 19ddbc0) on the gener
 instruments, the DSP library's voice blocks, mod points, CLFO, the TRIG / PARAM / CHAIN ops and MIDIOUT. Everything is
 per box (decided 2026-11-28, scope section 8): box 0 and box 1 are the link slots, as for the route and the processor
 slots (S8d). The core part is ported with host tests; the Pi wiring (pool arenas, the card core's pool steps, each box's
-realtime bytes into its clock, the USB-A packet loop) follows once S6 lands (decided 2026-11-29).
+realtime bytes into its clock, the USB-A packet loop) came after S6 (decided 2026-11-29; "Pi wiring" below).
 
 Code shipping (S8e) was already on the branch, so its commits (35dc1ea, 819d485, 58b5afd) and the uac2lr commits
 (c2f8983, 9eb06c0, the same as a4219af / 5069944) were not taken again.
@@ -62,10 +62,29 @@ a named gap); their code was checked with `g++ -fsyntax-only` with the aarch64 g
 proc::slot calls moved to box 0's, stale since S8d). A blob takes params 0..63: core/code drops a set past them.
 pi/engine: test_midiout_q (the per-device USB-A queue, back from 5f36882).
 
-## Not done here (after S6)
+## Pi wiring (after S6)
 
-- Pi wiring: `samples::begin` per box in bridge, `samples::card_poll` on the card core, each box's realtime bytes into
-  `clock::slot(box).realtime` and `usbaout::realtime`, `usbaout::set_channel_out(devmidi::out)`, kernel.cpp's USB-A loop
-  draining `devmidi::take_out` into `midiout_q.h` (11f3fe0's DevMidiSend), /status and console lines.
-- QEMU two-box gate with a graph on each box; a USB-A MIDI device model in sidecar-emu (none yet: host only).
+- Pools: `bridge::begin` gives each box a 96 MB arena (`samples::begin(box, ...)`, the lists through the box's own folder,
+  a UID folder when S6 made one: `/.rytm/<uid>/samples/<project>.lst`). The card core steps them through kv's
+  `card_step`, and `bridge::card_service` counts a pool still loading as a request, so `card_pass.h` gives it its next
+  32 KB chunk with the MIDI between, not one chunk a loop.
+- Each box's realtime: `cores.cpp` RealtimeIn, after the storage bench's wait, calls `bridge::box_realtime(slot, ...)`:
+  `clock::slot(slot).realtime` (CLFO's clock, that box's alone) and `usbaout::realtime` (rule 3; F2 is the clock's only).
+  What rule 3 lets through is queued to core 0 (`g_UsbaRealtime`, the control core its one producer).
+- USB-A out: `usbaout::set_channel_out(devmidi::out)` at boot; kernel.cpp's `DevMidiSend` (11f3fe0's, upstream's
+  AsampMidiSend) drains the realtime queue first, then `devmidi::take_out`, into one `MidiOutQ` a device, one async
+  transfer in flight each (circle-midi-async.patch). It runs in core 0's loop and between the card pass's reads.
+- /status: `samples` (each box's pool), `usbaOut` (senders, the sole box, channel and clock counts per box, held both /
+  none, devmidi's queued / dropped), `usbaQ` (each device's queue: [queued, dropped, note-offs dropped, transfers failed],
+  null no device). Console: `samples`, and `usba`'s "out:" part.
+- Tests: `pi/engine/tests/test_voice_pi.cpp` (host). QEMU: `tools/qemu/voice_gate.py KERNEL OUTDIR` with sidecar-emu
+  (EMU=, QEMU=, CPUS=): a Rytm (slot 0) and an A4 (slot 1), each box's link a scripted stub; each box sets its project,
+  adds its own WAV, places SAMPLE (slot 0, SMP = that entry) routed onto MAIN L and MIDIOUT (slot 1), plays MIDI clock and
+  trigs; judged: every answer on its own link, both pools loaded under their own projects, both graphs in /status, rule 3
+  on each box's clock (box 1 alone: its clock out, box 0's held; both: none, held_both rising), channel messages from both,
+  each pool list in its box's folder on the card, no panic.
+
+## Not done here
+
+- A USB-A MIDI device model in sidecar-emu: `usbaQ` and the async sends are exercised on hardware only.
 - Bundles (S8n) listing a project's pool: `samples::path(box, i)` for every listed entry.

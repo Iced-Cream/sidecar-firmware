@@ -291,7 +291,7 @@ bool data_out(void*, int entry, uint32_t off, uint8_t* buf, uint32_t n) {
 
 // the box project, the records and the pool list into s_buf; the pool's files listed for hashing
 int collect(const uint8_t* d, uint32_t n) {
-  const uint32_t project = kv::link::store_stats().project;
+  const uint32_t project = kv::link::store_stats(s_job.box).project;   // the box's own store (S8a)
   if (!project) return kNoProject;
   if (n > kBoxMax || n + kScratch > s_cap) return kFull;
   s_m.clear();
@@ -826,7 +826,7 @@ void card_op(int box, const uint8_t* m, int n) {
   s_job.seq = (uint8_t)seq, s_job.owner = (uint8_t)owner, s_job.box = (uint8_t)(box >= 0 && box < samples::kBoxes ? box : 0);
   if (m[6] == kExport) {
     ++s_st.exports;
-    const uint32_t project = kv::link::store_stats().project;
+    const uint32_t project = kv::link::store_stats(s_job.box).project;   // the asking box's store (S8a)
     s_job.kind = kJobExport;
     if (!project) return finish(kNoProject);
     sniprintf(s_job.name, sizeof s_job.name, "%s", text);

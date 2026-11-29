@@ -31,6 +31,7 @@ namespace gen {
 namespace {
 constexpr int kListeners = 4;
 LinkFn g_link_fn[kListeners];
+SlotFn g_slot_fn[kListeners];
 StoreFn g_store;
 Stats g_st;
 uint32_t g_reset_ms;
@@ -87,6 +88,7 @@ void slot_left(int s) {
   noteroute::reset(s);
   screen::slot_left();   // its screen's open clients closed, as at boot (S8h: one screen a slot)
   slot_gone(s);   // its route points, DSP slots and processors (S8d)
+  for (SlotFn f : g_slot_fn) if (f) f(s);   // its locks and STORE (S8a)
 }
 
 // note routes (core/noteroute): routed messages to one processor slot of the box, devmidi's device names for 6A
@@ -159,9 +161,9 @@ void sysex_slot(const uint8_t* d, int len) {
   }
   if (cmd == 0x35) noteroute::reset(nbox);
   sync_boxes();
-  // Until the other services are per box (port plan S8, S8d), only the base slot's box reaches them (device::g_base: the Rytm
-  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its records and screen never land
-  // in the base box's state or folder. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
+  // Until the other services are per box (port plan S8, S8d, S8a), only the base slot's box reaches them (device::g_base: the Rytm
+  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its shipped code never lands in the
+  // base box's state. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
   // The screen is per box (S8h): its 30..3F reach its own screen instance, its stack ops (51 18..1B) and its status asks
   // (51 1C) go through kv::link's ops in its Scope, so the answers and frames go to its own box.
   // The route and the processor slots are per box (S8d): the other box's route / DSP ops and its companion's HELLO (which
@@ -173,10 +175,11 @@ void sysex_slot(const uint8_t* d, int len) {
     if (cmd == 0x51 && len >= 8 && d[5] == 1) {
       if (route::is_route_op(d[6])) { route::sysex(b, d, len); return; }
       if (dsp::is_dsp_op(d[6])) { dsp::sysex(b, d, len); return; }
-      // its sample pool (S8f): its ops and its project's NAME reach its own pool through kv::link (the card core's)
-      if ((samples::is_samples_op(d[6]) || d[6] == 0x04) && g_store && g_store(d, len)) return;
+      // its sample pool (S8f) and its STORE and lock sets (S8a, Q1a): its records in its own folder, its locks on its own
+      // clock, through kv::link (whose HELLO also closes its route points and frees its DSP slots)
+      if ((samples::is_samples_op(d[6]) || d[6] <= 0x04 || (d[6] >= 0x10 && d[6] <= 0x15)) && g_store && g_store(d, len))
+        return;
       if ((screen::is_stack_op(d[6]) || d[6] == pistatus::kOpAsk) && g_store && g_store(d, len)) return;
-      if (d[6] == 0x00) route::reset(b), dsp::reset(b);   // (kv's HELLO: the rest of it is the base slot's STORE)
     }
     ++g_st.other_slot;
     return;
@@ -211,6 +214,7 @@ bool idle_save() {
 }
 
 bool on_link(LinkFn f) { return add(g_link_fn, f); }
+bool on_slot_left(SlotFn f) { return add(g_slot_fn, f); }
 void set_store(StoreFn f) { g_store = f; }
 Stats stats() { return g_st; }
 }  // namespace gen

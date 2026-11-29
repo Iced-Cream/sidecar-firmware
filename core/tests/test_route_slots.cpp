@@ -3,7 +3,7 @@
 // (slot 1). Each box's
 // 51 route / DSP ops reach its own instances and are answered on its own transport; the A4's route takes the A4's
 // channels (its profile's audio row) from its hello; its companion HELLO and its leaving close its points and free its
-// slots, never the Rytm's; the Rytm's link going closes only its own; the lock service's values go to the base slot's box.
+// slots, never the Rytm's; the Rytm's link going closes only its own; the lock service's values go to the box whose sets they are.
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -118,7 +118,7 @@ int main() {
   CHECK(!strcmp(proc::slot(1, 0)->name(), "WIDTH") && !strcmp(proc::slot(0, 0)->name(), "DELAY"));
   CHECK(gen::stats().other_slot == 0);   // (the route and DSP ops are not the base-slot-only services)
 
-  // the lock service's values go to the base slot's box (the Rytm's): a GAIN on point 0 reaches slot 0's only
+  // the lock service's values go to the box whose sets they are (the Rytm's here): a GAIN on point 0 reaches slot 0's only
   in(0, {0x51, 1, 0x10, 6, 1, route::kTarget, 0, 1});         // set 6: track 1, target 64 (the gains), param 0 (point 0)
   in(0, {0x51, 1, 0x11, 6, 0, 1, 1234 >> 7, 1234 & 0x7F});    // its base
   CHECK(route::point(0, 0).gain == 1234 && route::point(1, 0).gain == 8192);
@@ -148,7 +148,10 @@ int main() {
   in(1, {0x51, 1, 0x00, 0, 0, 0, 0, 0x2A});
   CHECK(!route::point(1, 0).open && route::point(0, 0).open);
   CHECK(dsp::slot(1, 0).state != dsp::kPlacedState && dsp::slot(0, ds).state == dsp::kPlacedState);
-  CHECK(gen::stats().other_slot == 1);   // (the rest of it is the base slot's STORE: counted, dropped)
+  // (the rest of it is the A4's own STORE since S8a: answered on its own link, nothing counted as another slot's)
+  CHECK(gen::stats().other_slot == 0);
+  CHECK(!g_out1.empty() && g_out1.back()[4] == 0x51 && g_out1.back()[6] == 0x40 && g_out0.empty());
+  g_out1.clear();
 
   // the Rytm's link gone (the Pi's bridge::rytm_gone: a link reset of slot 0): slot 0's points close and its blocks are
   // freed; the A4's stay
