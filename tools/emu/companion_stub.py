@@ -10,10 +10,11 @@ Every SysEx the Pi sends back is logged as "RX <hex>" (the gate reads the log). 
 firmware here.
 
 --caps sets the caps byte of that 35 hello (default 3: 36 understood, 16 send FX tables; 19 adds bit 4, the S8h screen
-stack). --cmd FILE: each line appended to FILE (hex bytes, one whole MIDI message) is sent to the Pi as it comes, from
+stack); --screen36 sends that hello as 36, as a box other than the Rytm does (core/device translate: a non-Rytm box's
+35 is dropped, its 36 becomes its screen's 35). --cmd FILE: each line appended to FILE (hex bytes, one whole MIDI message) is sent to the Pi as it comes, from
 the moment the host link is up (the S8h and MIDI bridge gates drive a box so).
 
-  companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] [--caps N] [--cmd FILE] --project HEX --name NAME
+  companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] [--caps N] [--screen36] [--cmd FILE] --project HEX --name NAME
       --record TEXT [--blk0 N]
 """
 import argparse, math, os, socket, struct, sys, threading, time
@@ -28,6 +29,7 @@ P.add_argument("--name", required=True)
 P.add_argument("--record", required=True)
 P.add_argument("--blk0", type=int, default=0)
 P.add_argument("--caps", type=int, default=3)
+P.add_argument("--screen36", action="store_true")
 P.add_argument("--cmd")
 A = P.parse_args()
 PROJECT = int(A.project, 16)
@@ -51,7 +53,7 @@ def pack7(d):
 
 
 REC = A.record.encode()
-SCRIPT = ([sx(0x35, 1, 0, 100, A.caps & 0x7F)] if A.rytm35 else []) + [
+SCRIPT = ([sx(0x36 if A.screen36 else 0x35, 1, 0, 100, A.caps & 0x7F)] if A.rytm35 else []) + [
     sx(0x51, 1, 0x00, p5(PROJECT)),                                                  # HELLO <project>
     sx(0x51, 1, 0x04, p5(PROJECT), len(A.name), list(A.name.encode())),              # NAME
     sx(0x51, 1, 0x02, 1, 3, 0, len(REC), 0, 0, pack7(REC)),                          # WRITE seq 1 scope 3

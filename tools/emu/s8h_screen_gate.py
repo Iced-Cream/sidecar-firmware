@@ -5,7 +5,8 @@ boxes, each with its companion, each running the stack, and a test Pi client (cm
 sidecar-emu (main) boots KERNEL on raspi4b with two boxes behind the board hub, each on a companion_stub.py link (tools/emu,
 the S8a gate's), a fresh FAT32 card, a fixed pairing code (so the pairing popup can be asked for) and scrtest=1 (one
 "SCRTEST" Pi client registered a slot: bridge::screen_test; its frame is a block on the left half of the screen for slot 0,
-the right half for slot 1). Each companion says the Rytm's hello 35 with caps 0x13 (36 understood, bit 4 the stack), and
+the right half for slot 1). Each companion says its screen's hello with caps 0x13 (36 understood, bit 4 the stack: 35 from
+a Rytm, 36 from an A4, which the Pi takes as its 35), and
 the gate drives each box through its stub's --cmd file. --pair names the boxes in attach order: rytm-a4, a4-rytm or
 rytm-rytm2 (two Rytms by UID). Judged, each precondition before what depends on it:
   - the web is up, the engine is the generic one, both boxes in their slots (first 0, second 1);
@@ -15,14 +16,15 @@ rytm-rytm2 (two Rytms by UID). Judged, each precondition before what depends on 
   - 18 SCRLIST with a seq of its own per box: 58 with that seq on the asking box's link only;
   - 1C STATUS (all groups): the 5C parts come back on the asking box's link only and say its slot, type, UID, project, and
     the other box's type, link up, UID tail and project;
-  - 19 SCRTOP SCRTEST on the first box: its link gets the 37 mask, 38 tiles and a 39 commit, every tile in its slot's half;
+  - 19 SCRTOP SCRTEST on the first box: its link gets the 37 mask, 38 tiles and a 39 commit, and the frame they draw is
+    its slot's (pixels in x 0..63 only);
     the second box's link gets no 38; /status: the first box's top is SCRTEST's id, the second's -1;
   - a key (31 YES) from the first box reaches its client only (testKeys 1 and 0);
-  - 19 SCRTOP SCRTEST on the second box too: both pages open at once, each box's frames in its own half on its own link;
+  - 19 SCRTOP SCRTEST on the second box too: both pages open at once, its frame (x 64..127) on its own link only;
   - 19 7F on the first box (a box page on top): its top -1, no more 38 or 3C to it, the second still gets 3C keepalives;
     1A SCRCLOSED on the first box: counted, its client still registered;
-  - the pairing popup (POST /pair/show): a 36 splash on both boxes' links (over the second box's open page) and
-    /status popups up on both;
+  - the pairing popup (POST /pair/show; the gate paired after the hellos, which took their popup off): a 36 splash on the first
+    box's link (no page open), drawn into the second box's open page (38 and 39 on its link), /status popups up on both;
   - the second box unplugged: the first box's screen untouched (registered 1, stack true); plugged back, its new hello gets
     58 7F again on its link (the client stayed registered for the next box in the slot);
   - no panic/assert in the UART log.
@@ -82,7 +84,7 @@ def plug(b, blk0):
     f = open(b["log"], "a")
     cmd = [sys.executable, os.path.join(HERE, "companion_stub.py"), "unix:" + b["sock"], "--go", b["go"], "--cmd", b["cmd"],
            "--hello", str(b["hello"]), "--project", b["project"], "--name", b["name"], "--record", b["record"],
-           "--blk0", str(blk0), "--rytm35", "--caps", "19"]
+           "--blk0", str(blk0), "--rytm35", "--caps", "19"] + (["--screen36"] if b["box"] != "rytm" else [])
     stubs[b["key"]] = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
     log("plug", b["key"], b["box"], b["env"])
 
@@ -181,14 +183,22 @@ def num(v):
     return r
 
 
-def tile_cols(msgs):
-    """the 38 tile rects' columns: 38 <ver> <seq> <col0> <page0> <ncols> <npages> ..."""
-    cols = set()
+def drawn_x(msgs):
+    """the framebuffer the 38s since a mark leave (each rect: 38 <ver> <seq> <c0> <page> <ncols> <npages> <packed>, one
+    byte a pixel column of that page, 7 -> 8 packed): the x columns with any pixel set"""
+    fb = {}
     for m in msgs:
         b = bytes.fromhex(m)
-        if len(b) > 10 and b[4] == 0x38:
-            cols.update(range(b[7], b[7] + b[9]))
-    return cols
+        if len(b) < 11 or b[4] != 0x38:
+            continue
+        c0, pg, nc, pk = b[7], b[8], b[9], b[11:-1]
+        raw, i = [], 0
+        while i < len(pk):
+            hi, g = pk[i], pk[i + 1:i + 8]
+            raw += [x | ((hi >> j) & 1) << 7 for j, x in enumerate(g)]; i += 1 + len(g)
+        for k, v in enumerate(raw[:nc * 8]):
+            fb[(c0 * 8 + k, pg)] = v
+    return {x for (x, _), v in fb.items() if v}
 
 
 card = os.path.join(A.outdir, "card.img")
@@ -250,6 +260,12 @@ try:
         check(f"/status boxes[{b['slot']}].screen: stack true, registered 1, caps 19",
               s.get("stack") is True and s.get("registered") == 1 and s.get("caps") == 19, json.dumps(s))
 
+    # the pairing popup each box's hello brought (30 s, over any page) would draw over the frames and take the keys: pair
+    # now, which takes it off; /pair/show later still shows it (a request without the token is an unpaired one)
+    s, body = http("/pair", data=urllib.parse.urlencode({"code": PAIRCODE, "name": "s8h-gate", "remember": "0"}))
+    check("POST /pair with the fixed code: paired (the hellos' popup off)", s == 200 and json.loads(body).get("ok") is True, f"({s})")
+    time.sleep(2)
+
     # ---- 1B SCRKEYS
     for b in BOXES:
         send(b, 0x51, 1, 0x1B, b["keys"], 1)
@@ -306,12 +322,12 @@ try:
     send(first, 0x51, 1, 0x19, ids["a"] if ids["a"] is not None else 0)
     time.sleep(3)
     fa, fb = rx(first, mk["a"]), rx(second, mk["b"])
-    ca = tile_cols(fa)
-    half = set(range(0, 8)) if first["slot"] == 0 else set(range(8, 16))
+    ca = drawn_x(fa)
     check("19 on a: its link gets 37 mask, 38 tiles and 39 commit", bool([m for m in fa if m[8:10] == "37"]) and
           bool([m for m in fa if m[8:10] == "38"]) and bool([m for m in fa if m[8:10] == "39"]),
           f"({sum(m[8:10] == '37' for m in fa)} 37, {sum(m[8:10] == '38' for m in fa)} 38, {sum(m[8:10] == '39' for m in fa)} 39)")
-    check("19 on a: every tile in slot 0's half (columns 0..7)", bool(ca) and ca <= half, f"(columns {sorted(ca)})")
+    check("19 on a: its frame is slot 0's (pixels set in x 0..63 only, all of them)", ca == set(range(0, 64)),
+          f"(x {min(ca) if ca else None}..{max(ca) if ca else None}, {len(ca)} columns)")
     check("19 on a: b's link gets no 38", not [m for m in fb if m[8:10] == "38"], f"({sum(m[8:10] == '38' for m in fb)})")
     st = status()
     check("/status: a's top is SCRTEST's id, client SCRTEST; b's top -1",
@@ -329,11 +345,11 @@ try:
     mk = {b["key"]: mark(b) for b in BOXES}
     send(second, 0x51, 1, 0x19, ids["b"] if ids["b"] is not None else 0)
     time.sleep(3)
-    cb = tile_cols(rx(second, mk["b"]))
-    check("19 on b: its link gets 38 tiles, every one in slot 1's half (columns 8..15)", bool(cb) and cb <= set(range(8, 16)),
-          f"(columns {sorted(cb)})")
-    check("19 on b: a's link gets no 38 of b's half", not (tile_cols(rx(first, mk["a"])) & set(range(8, 16))),
-          f"(columns {sorted(tile_cols(rx(first, mk['a'])))})")
+    cb = drawn_x(rx(second, mk["b"]))
+    check("19 on b: its frame on its link is slot 1's (pixels set in x 64..127 only, all of them)", cb == set(range(64, 128)),
+          f"(x {min(cb) if cb else None}..{max(cb) if cb else None}, {len(cb)} columns)")
+    check("19 on b: a's link gets no 38", not [m for m in rx(first, mk["a"]) if m[8:10] == "38"],
+          f"({sum(m[8:10] == '38' for m in rx(first, mk['a']))})")
     st = status()
     check("/status: both tops SCRTEST", scr(st, 0).get("top") == ids["a"] and scr(st, 1).get("top") == ids["b"],
           json.dumps([scr(st, 0).get("top"), scr(st, 1).get("top")]))
@@ -369,9 +385,12 @@ try:
     time.sleep(4)
     st = status()
     p1 = [scr(st, s).get("popups", 0) for s in (0, 1)]
-    check("pair/show: a 36 splash on both boxes' links", bool([m for m in rx(first, mk["a"]) if m[8:10] == "36"]) and
-          bool([m for m in rx(second, mk["b"]) if m[8:10] == "36"]),
-          f"({sum(m[8:10] == '36' for m in rx(first, mk['a']))}, {sum(m[8:10] == '36' for m in rx(second, mk['b']))})")
+    ra, rb = rx(first, mk["a"]), rx(second, mk["b"])
+    check("pair/show: a 36 splash on a's link (no page open there)", any(m[8:10] == "36" for m in ra),
+          f"({sum(m[8:10] == '36' for m in ra)})")
+    check("pair/show: drawn over b's open page (38 tiles and a 39 commit on b's link)",
+          any(m[8:10] == "38" for m in rb) and any(m[8:10] == "39" for m in rb),
+          f"({sum(m[8:10] == '38' for m in rb)} 38, {sum(m[8:10] == '39' for m in rb)} 39)")
     check("pair/show: /status popups up on both boxes", p1[0] > p0[0] and p1[1] > p0[1], f"({p0} -> {p1})")
     send(second, 0x51, 1, 0x19, 0x7F); send(second, 0x51, 1, 0x1A, ids["b"] if ids["b"] is not None else 0)
     time.sleep(2)
@@ -383,8 +402,12 @@ try:
     check("b left: a's screen untouched (registered 1, stack true)", scr(st, 0).get("registered") == 1 and scr(st, 0).get("stack") is True,
           json.dumps(scr(st, 0)))
     mb = mark(second)
+    os.unlink(second["go"])   # its companion waits for the slot again before its hello
     plug(second, 1 << 20)
-    open(second["go"], "w").close()   # its companion says its hello again at once
+    back = wait_for(lambda: (lambda s: s if s.get("slots", [{}] * 2)[1].get("box") and (s["slots"][1].get("hello") or not second["hello"])
+                             else None)(status()), 90, 2)
+    check("b back in slot 1", bool(back))
+    open(second["go"], "w").close()
     lst = wait_for(lambda: [c for c in (clients58(m) for m in ops(rx(second, mb), "510158")) if c and c[0] == 0x7F], 90, 2)
     check("b back: its new hello gets 58 7F listing SCRTEST again", bool(lst) and any(n == "SCRTEST" for _, n in lst[-1][1]),
           json.dumps(lst[-1:] if lst else []))
