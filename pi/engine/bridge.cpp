@@ -270,7 +270,7 @@ void usbc_note(int box, uint8_t st, uint8_t d1, uint8_t d2) {
 }
 void devmidi_plugged(int src, bool on, const char* name) { core::devmidi::plugged(src, on, name); }
 void devmidi(int src, uint8_t st, uint8_t d1, uint8_t d2) { core::devmidi::midi(src, st, d1, d2); }
-void devmidi_set_forward(void (*f)(uint8_t, uint8_t, uint8_t)) { core::devmidi::set_forward(f); }
+void devmidi_set_forward(int box, void (*f)(uint8_t, uint8_t, uint8_t)) { core::devmidi::set_forward(box, f); }
 
 // each box's realtime bytes (S8f): its own slot's MIDI clock, and S8b's rule 3 for USB-A (the box's clock goes there only
 // while its senders alone are registered). F2 (song position) is the clock's only; usbaout takes F8 FA FB FC.

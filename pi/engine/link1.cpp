@@ -6,6 +6,7 @@
 
 #include "bridge.h"
 #include "device/device.h"
+#include "devfwd.h"
 #include "usbmidi_pack.h"
 
 namespace link1 {
@@ -21,6 +22,17 @@ static RealtimeAsm s_Rt;			// the control core's: the box's clock (S6, #48)
 static TTap *volatile s_pTap;
 static Spsc<uint32_t, kFromComputerPackets> s_FromComputer;	// xHCI IRQ -> core 0's loop (Send), whole event packets
 static boolean s_bComputerSysEx;		// the computer's SysEx is part way out: the engine's records wait
+static Spsc<uint32_t, kKeys> s_Keys;		// control core -> core 0's loop: the USB-A devices' messages (S8b)
+static devfwd::OpenSysEx s_EngineOpen;		// core 0's loop: an engine SysEx sent in pieces is half out: the keys wait
+static unsigned s_nLastKeys;			// the transfer in flight holds this many keys' packets (lost if it fails)
+static boolean s_bKeysTurnUsed;			// the last transfer was the keys': the computer's and the engine's go next
+
+bool Key (uint32_t w)
+{
+	if (s_Keys.push (w)) return true;
+	s_Stats.nKeysFull++;
+	return false;
+}
 
 const TStats &Stats (void) { return s_Stats; }
 CUSBMIDIDevice *Device (void) { return s_pDevice; }
@@ -87,7 +99,11 @@ void Send (void)
 		s_Reader.Drain ();			// no box: the engine's records for it go nowhere (whole)
 		uint32_t w;
 		while (s_FromComputer.pop (&w)) s_nComputerLost++;	// nor the relay's computer's packets (lost: counted)
+		while (s_Keys.pop (&w)) s_Stats.nKeysLost++;		// nor the USB-A devices' (no box to play them)
 		s_bComputerSysEx = FALSE;
+		s_EngineOpen.reset ();
+		s_nLastKeys = 0;
+		s_bKeysTurnUsed = FALSE;
 		s_nRec = s_nRecOff = 0;
 		return;
 	}
@@ -97,8 +113,10 @@ void Send (void)
 	{
 		s_Stats.nSendFail++;
 		if (s_bLastComputer) s_nComputerLost++;	// the computer's packets in it (usbmidi=os: aborts an upgrade)
+		s_Stats.nKeysLost += s_nLastKeys;	// the keys' in it
 	}
 	s_bLastComputer = FALSE;
+	s_nLastKeys = 0;
 	// the rest of an engine record first: nothing lands inside it
 	if (s_nRecOff < s_nRec)
 	{
@@ -112,14 +130,31 @@ void Send (void)
 		{
 			s_Stats.nSendFail++;
 			s_nRec = s_nRecOff = 0;		// the rest dropped: the box sees a cut SysEx, the next record goes
+			s_EngineOpen.reset ();		// (and the keys may go: that SysEx is over for the box)
 		}
 		return;
 	}
-	// the computer's next (a relay's or the USB-C mirror's, up to 16 packets a transfer); while its SysEx is part way
-	// out, the engine's records wait so they never land inside it
 	static uint32_t s_Batch[kTxBytes / 4];
 	unsigned nBatch = 0;
 	uint32_t w;
+	// the USB-A devices' messages first (S8b), as on the host link (usbmidi_merge.h, 1 the keys): between whole messages,
+	// so never while the computer's SysEx or a piece-by-piece engine SysEx is part way out. One transfer a Send (not the
+	// host link's blocking sends), so the keys take turns with the rest: a controller streaming CCs never holds back the
+	// engine's replies or the computer's MIDI for more than one transfer
+	if (!s_bComputerSysEx && !s_EngineOpen.open && !s_bKeysTurnUsed)
+	{
+		while (nBatch < kTxBytes / 4 && s_Keys.pop (&w)) s_Batch[nBatch++] = w;
+		if (nBatch != 0)
+		{
+			if (!p->SendEventPacketsAsync ((const uint8_t *) s_Batch, nBatch * 4)) s_Stats.nSendFail++, s_Stats.nKeysLost += nBatch;
+			else s_Stats.nKeys += nBatch, s_nLastKeys = nBatch;
+			s_bKeysTurnUsed = TRUE;
+			return;
+		}
+	}
+	s_bKeysTurnUsed = FALSE;		// whatever goes now (or nothing), the keys may go in the next Send
+	// the computer's next (a relay's or the USB-C mirror's, up to 16 packets a transfer); while its SysEx is part way
+	// out, the engine's records wait so they never land inside it
 	while (nBatch < kTxBytes / 4 && s_FromComputer.pop (&w))
 	{
 		s_Batch[nBatch++] = w;
@@ -135,10 +170,16 @@ void Send (void)
 	if (s_bComputerSysEx) return;
 	int nLen;
 	const uint8_t *pRec = s_Reader.Next (&nLen);
-	if (pRec == 0) return;
+	if (pRec == 0)
+	{
+		s_EngineOpen.quiet ();			// a half-sent engine SysEx whose next piece never came: the keys go again
+		s_Stats.nEngineStalls = s_EngineOpen.stalls;
+		return;
+	}
 	int n = usbmidi_pack_sysex (pRec, nLen, s_Packets);
 	if (n == 0) n = usbmidi_pack_piece (pRec, nLen, s_Packets);
 	if (n == 0) return;				// (the engine sends whole SysEx, or pieces of one)
+	s_EngineOpen.record (pRec, nLen);
 	s_nRec = (unsigned) n;
 	s_nRecOff = 0;
 	unsigned k = s_nRec < kTxBytes ? s_nRec : kTxBytes;
@@ -151,6 +192,7 @@ void Send (void)
 	{
 		s_Stats.nSendFail++;
 		s_nRec = s_nRecOff = 0;			// lost whole (as before)
+		s_EngineOpen.reset ();
 	}
 }
 

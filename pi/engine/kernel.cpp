@@ -548,9 +548,21 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		const boolean bRytm = RytmPresent (k->m_pMIDI);	// the host link's USB MIDI: a Rytm's, or a lone A4's (UpdateMIDI)
 		if (bridge::slots_json (Slots, sizeof Slots, Stream, bRytm) > 0) { pOut->Append (","); pOut->Append (Slots); }
 		const link1::TStats &L1 = link1::Stats ();	// the second box's USB MIDI (link1.h)
-		s.Format (",\"link1\":{\"device\":%s,\"sysex\":%u,\"bad\":%u,\"sent\":%u,\"sendFail\":%u,\"inLost\":%u,\"outFull\":%u}",
-			  link1::Device () != 0 ? "true" : "false", L1.nSysEx, L1.nBadSysEx, L1.nSent, L1.nSendFail, L1.nInLost, L1.nOutFull);
+		s.Format (",\"link1\":{\"device\":%s,\"sysex\":%u,\"bad\":%u,\"sent\":%u,\"sendFail\":%u,\"inLost\":%u,\"outFull\":%u,"
+			  "\"keys\":%u,\"keysLost\":%u,\"keysFull\":%u,\"engineStalls\":%u}",
+			  link1::Device () != 0 ? "true" : "false", L1.nSysEx, L1.nBadSysEx, L1.nSent, L1.nSendFail, L1.nInLost, L1.nOutFull,
+			  L1.nKeys, L1.nKeysLost, L1.nKeysFull, L1.nEngineStalls);
 		pOut->Append (s);
+		// the USB-A devices' messages per box slot (S8b, cores.cpp DevToSlot): queued to its transport, lost, no transport
+		pOut->Append (",\"devfwd\":[");
+		for (unsigned i = 0; i < 2; i++)
+		{
+			const CEngineCores::TDevFwd F = CEngineCores::DevFwd (i);
+			s.Format ("%s{\"slot\":%u,\"transport\":%d,\"queued\":%u,\"full\":%u,\"noTransport\":%u}",
+				  i ? "," : "", i, F.nTransport, F.nQueued, F.nFull, F.nNoTransport);
+			pOut->Append (s);
+		}
+		pOut->Append ("]");
 		// each transport's MIDI realtime as it reached the engine (cores.cpp RealtimeIn, S6 #48): whether a box's clock arrives
 		pOut->Append (",\"realtime\":[");
 		for (unsigned t = 0; t < 2; t++)

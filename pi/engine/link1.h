@@ -4,7 +4,8 @@
 // records, sent from core 0's loop. Nothing here touches link 0's queues (g_MidiIn / g_MidiOut), so a Rytm alone runs as it did.
 //
 //   core 0, USB IRQ   Packet         the box's MIDI bytes -> g_Link1In
-//   core 0, loop      Send           g_Link1Out's records -> the box's MIDI OUT, packed as USB MIDI event packets
+//   core 0, loop      Send           g_Link1Out's records -> the box's MIDI OUT, packed as USB MIDI event packets;
+//                                    before them the USB-A devices' messages for this box (Key, S8b), between whole messages
 //   core 0, loop      SetDevice      the box came (its CUSBMIDIDevice) or went (0)
 //   control core      Poll           g_Link1In -> whole SysEx -> engine_sysex_link(1, ...); the sender handed to
 //                                    core::device::set_out(1, ...) while a device is there
@@ -30,6 +31,10 @@ struct TStats {
 	unsigned nSent, nSendFail;	// SysEx sent to it; failed sends (the message dropped)
 	unsigned nSysEx, nBadSysEx;	// whole SysEx handed to the engine; pieces dropped (too long, broken)
 	unsigned nRealtime;	// its realtime messages (F8 FA FB FC F2) handed on (Poll's pRealtime)
+	unsigned nKeys, nKeysLost;	// the USB-A devices' messages handed to a transfer to it (S8b, devfwd.h); lost: a failed
+					// transfer, or no box (core 0's loop)
+	unsigned nKeysFull;	// lost before that: the queue was full (the control core's)
+	unsigned nEngineStalls;	// an engine SysEx left open with no next piece for devfwd::OpenSysEx::kStall Polls
 };
 const TStats &Stats (void);
 
@@ -42,6 +47,10 @@ void Send (void);
 typedef void TRealtime (int nTransport, uint8_t uchStatus, uint16_t usSpp);
 void Poll (TRealtime *pRealtime = 0);
 void ToBox (const uint8_t *pData, int nLength);	// core::device::set_out(1, ...): records into g_Out
+// S8b: the USB-A devices' MIDI for the box on this transport (core/devmidi's forward of its slot, devfwd.h), one USB MIDI
+// event packet word each; the control core pushes, core 0's loop (Send) sends them between whole messages, first.
+const unsigned kKeys = 512;			// as g_KeysToRytm
+bool Key (uint32_t w);				// false: the queue is full (dropped, counted)
 
 // usb=mirror through a Teensy relay (teensy_target.cpp, docs/teensy-mirror.md): the box's USB MIDI to and from the relay's
 // computer, beside the engine. Event packets (4 bytes, cable + CIN first), as on the wire.
