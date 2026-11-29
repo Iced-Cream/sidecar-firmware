@@ -1175,6 +1175,159 @@ int main() {
     }
     CTimer::s_now = 0;
   }
+  {  // RL1 (T516): the frozen box hangs off the Pi's own hub (2109:3431) and the hub no longer answers: the port disable
+     // waits its 3 s and removes nothing. No rescan (it would wait 3 s on each port); the hub's root port is reset
+     // instead (obhubreset=1, twice a boot, a minute apart); otherwise nothing goes to the hub for a
+     // minute. A quick refusal (the hub answered no) is a try spent, without the rescan.
+    struct Port : CUSBHCIRootPort {
+      int rescans = 0;
+      boolean ReScanDevices() override { ++rescans; return TRUE; }
+    } port;
+    CUSBDevice hd;
+    hd.desc.idVendor = 0x2109, hd.desc.idProduct = 0x3431;
+    hd.root = &port;
+    CUSBStandardHub vl805(&hd);
+    CTimer::s_now64 = 0, CTimer::s_now = 200000000;   // 200 s: the SR1 budget forgotten once a box streams
+    size_t l0 = CLogger::Get()->lines.size();
+    // one frozen spell of the slot-0 Rytm on the hub: streams, the budget forgotten, then nothing completes
+    auto freeze = [&](CUSBDevice& dev, Bus& r) {
+      uint16_t c = 0;
+      for (int k = 0; k < 20; ++k) r.in(1, c), r.out_done();
+      CObUsb::PollHalt();   // streaming, no failures: a budget older than kForgetMs is forgotten
+      r.host.in.front()->ep->GetXHCIEndpoint()->state = 1;
+      int n0 = dev.removes;
+      for (int t = 0; t < 60 && dev.removes == n0; ++t) CTimer::s_now += 100000, CObUsb::PollHalt();
+      return dev.removes - n0;
+    };
+    {  // 1: no answer (3 s): the hub reset at its root port, once (a try: the box is enumerated again with the hub)
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1);
+      CHECK(vl805.rescans == 0 && port.removes == 1 && port.rescans == 1 && CObUsb::HubResets() == 1);
+      CHECK(count_lines("the Pi's USB hub did not answer (the port disable waited 3000 ms): resetting it at its root "
+                        "port (reset 1 of 2 since boot)", l0) == 1);
+      CHECK(count_lines("the Pi's USB hub is back after its reset", l0) == 1);
+      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2)", l0) == 1);
+    }   // (the Bus deletes the function, as the hub's removal would)
+    {  // 2: again 10 s later: no second reset within the minute; nothing sent to the hub for a minute after
+      CTimer::s_now += 10000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1);
+      CHECK(port.removes == 1 && vl805.rescans == 0 && CObUsb::HubResets() == 1);
+      CHECK(count_lines("nothing removed, nothing sent to the hub for 60 s (its last reset was less than a minute ago)", l0) == 1);
+      // still frozen: the watch asks again every kHoldMs, but no request goes out, and the budget is untouched (its 1:
+      // the reset's try 10 s ago)
+      for (int t = 0; t < 200; ++t) CTimer::s_now += 100000, CObUsb::PollHalt();
+      CHECK(r.dev.removes == 1 && port.removes == 1);
+      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2, it did not answer)", l0) == 1);
+    }
+    {  // a minute on, the hub may be asked again: it answers no at once (a refusal): a try spent, no rescan, no reset
+      CTimer::s_now += 60000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 1000;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1);
+      CHECK(vl805.rescans == 0 && port.removes == 1);
+      CHECK(count_lines("its hub refused to disable the port (1 ms): nothing removed, not enumerated again", l0) == 1);
+      size_t l1 = CLogger::Get()->lines.size();
+      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2)", l1) == 1);
+    }
+    {  // 3: obhubreset=0: no reset, said so
+      CTimer::s_now += 120000000;
+      opt->num["obhubreset"] = 0;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1);
+      CHECK(port.removes == 1 && CObUsb::HubResets() == 1 && count_lines("(obhubreset=0)", l0) == 1);
+      opt->num.erase("obhubreset");
+    }
+    {  // 4: the second and last reset of the boot, then spent
+      CTimer::s_now += 120000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1 && port.removes == 2 && CObUsb::HubResets() == 2);
+    }
+    {
+      CTimer::s_now += 120000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1 && port.removes == 2 && count_lines("(its resets for this boot spent)", l0) == 1);
+    }
+    {  // 5: a hub that answers: removed and rescanned as before (the SR1 path), no reset
+      CTimer::s_now += 120000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805;
+      CHECK(r.ob && r.ob->Configure());
+      CHECK(freeze(r.dev, r) == 1 && vl805.rescans == 1 && port.removes == 2);
+    }
+    {  // 6: obhubreset!: the root-port reset at the next pass, the hub answering; outside the hub's budget
+      CTimer::s_now += 120000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805;
+      CHECK(r.ob && r.ob->Configure());
+      uint16_t c = 0;
+      r.in(1, c), r.out_done();
+      size_t l1 = CLogger::Get()->lines.size();
+      CHECK(CObUsb::Command("obhubreset!"));
+      CObUsb::PollHalt();
+      CHECK(port.removes == 3 && port.rescans == 3 && CObUsb::HubResets() == 2 && r.dev.removes == 0);
+      CHECK(count_lines("obhubreset!: resetting the Pi's USB hub at its root port (Analog Rytm MKII in slot 0 on it; 1 asked", l1) == 1);
+      CHECK(count_lines("the Pi's USB hub is back after its reset", l1) == 1);
+    }
+    {  // 7: behind another hub (not the Pi's own): never re-enumerated, and the budget is spent as before: three lines, then
+       // the "frozen again" line once (no try given back: the hub was never asked)
+      CTimer::s_now += 120000000;
+      CUSBDevice ed;
+      ed.desc.idVendor = 0x05e3, ed.desc.idProduct = 0x0608, ed.root = &port;
+      CUSBStandardHub ext(&ed);
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &ext;
+      CHECK(r.ob && r.ob->Configure());
+      size_t l1 = CLogger::Get()->lines.size();
+      uint16_t c = 0;
+      for (int k = 0; k < 20; ++k) r.in(1, c), r.out_done();
+      CObUsb::PollHalt();
+      r.host.in.front()->ep->GetXHCIEndpoint()->state = 1;
+      for (int t = 0; t < 400; ++t) CTimer::s_now += 100000, CObUsb::PollHalt();   // 40 s frozen
+      CHECK(count_lines("but it hangs off another hub: no re-enumeration", l1) == 3);
+      CHECK(count_lines("its stream is frozen again after 3 re-enumerations", l1) == 1);
+      CHECK(r.dev.removes == 0 && ext.rescans == 0);
+    }
+    {  // 8: obhubnoanswer=0 (a test of HubNoAnswer on a hub that answers): nothing sent to the hub, the no-answer handling
+       // runs (here the boot's two resets are spent: the quiet spell); armed again inside the spell it is used up, not kept;
+       // past the spell the hub is asked as usual
+      CTimer::s_now += 120000000;
+      Bus r(g_rytm, 0x0b48);
+      r.dev.hub = &vl805;
+      CHECK(r.ob && r.ob->Configure());
+      uint16_t c = 0;
+      r.in(1, c), r.out_done();
+      size_t l1 = CLogger::Get()->lines.size();
+      int pr = port.removes, vr = vl805.rescans;
+      CHECK(CObUsb::Command("obhubnoanswer=0") && !CObUsb::Command("obhubnoanswer=2"));
+      CHECK(CObUsb::Command("obreenum=0"));
+      CObUsb::PollHalt();
+      CHECK(r.dev.removes == 0 && port.removes == pr && vl805.rescans == vr);
+      CHECK(count_lines("obhubnoanswer: slot 0's port disable not sent, taken as not answered (a test)", l1) == 1);
+      CHECK(count_lines("the Pi's USB hub did not answer (the port disable waited 3000 ms): nothing removed, nothing sent "
+                        "to the hub for 60 s (its resets for this boot spent)", l1) == 1);
+      CTimer::s_now += 10000000;
+      CHECK(CObUsb::Command("obhubnoanswer=0") && CObUsb::Command("obreenum=0"));
+      CObUsb::PollHalt();
+      CHECK(r.dev.removes == 0 && count_lines("obhubnoanswer: not used: the hub did not answer 10 s ago", l1) == 1);
+      CTimer::s_now += 60000000;
+      CHECK(CObUsb::Command("obreenum=0"));
+      CObUsb::PollHalt();
+      CHECK(r.dev.removes == 1 && vl805.rescans == vr + 1 && port.removes == pr);   // asked as usual: answered, rescanned
+    }
+    CTimer::s_now = 0;
+  }
   {  // a Rytm at full speed (issue 11, the A4 replug): refused before any request, its root port enumerates it again
     struct Port : CUSBHCIRootPort {
       int rescans = 0;
@@ -1194,6 +1347,7 @@ int main() {
     CHECK(port.rescans == 0);
     CTimer::s_now64 = 12000000, CObUsb::PollReEnum(), CObUsb::PollReEnum();
     CHECK(port.rescans == 1);   // once
+    CHECK(port.removes == 1);   // the refused box removed first: its MIDI kept it on the port (SR4, T482)
     {  // the port's new reset gives high speed: streams, and the budget is back
       Bus b(g_rytm, 0x0b48);
       b.dev.root = &port;
@@ -1221,11 +1375,12 @@ int main() {
       CUSBStandardHub vl805(&hd);
       for (int k = 0; k < 3; ++k) {
         Bus b(g_rytm, 0x0b48);
-        b.dev.speed = USBSpeedFull, b.dev.hub = &vl805;
+        b.dev.speed = USBSpeedFull, b.dev.hub = &vl805, b.dev.hub_port = 3;   // Pi port 4 (0-based 3), as SR4's Rytm
         CHECK(b.ob && !b.ob->Configure());
         CHECK(CLogger::Get()->lines.back().find("(try " + std::to_string(k + 1) + " of 3)") != std::string::npos);
         CTimer::s_now64 += 10000000, CObUsb::PollReEnum();
         CHECK(vl805.rescans == k + 1);
+        CHECK(vl805.removes == k + 1 && vl805.removed_at == 3);   // that port emptied before the rescan, else it is skipped
       }
       Bus b(g_rytm, 0x0b48);   // still at full speed after three: stays off, says so
       b.dev.speed = USBSpeedFull, b.dev.hub = &vl805;
@@ -1233,6 +1388,105 @@ int main() {
       CHECK(CLogger::Get()->lines.back().find("still at FS after 3 tries") != std::string::npos);
       CTimer::s_now64 += 60000000, CObUsb::PollReEnum();
       CHECK(vl805.rescans == 3 && port.rescans == 1);
+    }
+    {  // the hub refuses to disable the port: no rescan (it would skip the port anyway), the log says so
+      CUSBDevice hd;
+      hd.desc.idVendor = 0x2109, hd.desc.idProduct = 0x3431;
+      hd.root = &port;
+      CUSBStandardHub vl805(&hd);
+      vl805.remove_ok = FALSE;
+      CTimer::s_now64 += 60000000;   // a new plug: the budget is full again
+      Bus b(g_rytm, 0x0b48);
+      b.dev.speed = USBSpeedFull, b.dev.hub = &vl805, b.dev.hub_port = 2;
+      CHECK(b.ob && !b.ob->Configure());
+      CTimer::s_now64 += 2000000, CObUsb::PollReEnum();
+      CHECK(vl805.removes == 1 && vl805.removed_at == 2 && vl805.rescans == 0);
+      CHECK(CLogger::Get()->lines.back().find("its hub refused to disable the port (0 ms): the box stays as it is") != std::string::npos);
+    }
+    {  // the hub does not answer the port disable (its 3 s timeout): #51's no-answer handling, the hub reset at its root
+       // port (that enumerates the box again with the rest); with the boot's resets spent, nothing more sent to it
+      struct RPort : CUSBHCIRootPort {
+        int rescans = 0;
+        boolean ReScanDevices() override { ++rescans; return TRUE; }
+      } rport;
+      CUSBDevice hd;
+      hd.desc.idVendor = 0x2109, hd.desc.idProduct = 0x3431;
+      hd.root = &rport;
+      CUSBStandardHub vl805(&hd);
+      vl805.remove_ok = FALSE, vl805.remove_us = 3000000;
+      CObUsb::ForgetHub();
+      size_t l1 = CLogger::Get()->lines.size();
+      for (int k = 0; k < 3; ++k) {   // two resets a boot, a minute apart; the third finds them spent
+        CTimer::s_now64 += 60000000;   // a new plug each time
+        Bus b(g_rytm, 0x0b48);
+        b.dev.speed = USBSpeedFull, b.dev.hub = &vl805, b.dev.hub_port = 1;
+        CHECK(b.ob && !b.ob->Configure());
+        CTimer::s_now64 += 2000000, CObUsb::PollReEnum();
+        CHECK(vl805.removes == k + 1 && vl805.rescans == 0);
+        CHECK(rport.removes == (k < 2 ? k + 1 : 2) && rport.rescans == (k < 2 ? k + 1 : 2));
+      }
+      CHECK(CObUsb::HubResets() == 2);
+      CHECK(count_lines("Analog Rytm MKII (slot 0): the Pi's USB hub did not answer (the port disable waited 3000 ms): resetting "
+                        "it at its root port", l1) == 2);
+      CHECK(count_lines("nothing sent to the hub for 60 s (its resets for this boot spent)", l1) == 1);
+      {  // inside the quiet spell the next retry sends nothing to it
+        Bus b(g_rytm, 0x0b48);
+        b.dev.speed = USBSpeedFull, b.dev.hub = &vl805, b.dev.hub_port = 1;
+        CHECK(b.ob && !b.ob->Configure());
+        CTimer::s_now64 += 5000000, CObUsb::PollReEnum();   // (try 2 of this plug: 5 s)
+        CHECK(vl805.removes == 3 && rport.removes == 2);
+        CHECK(count_lines("the Pi's USB hub did not answer 5 s ago: nothing sent to it, the box stays off", l1) == 1);
+      }
+      CObUsb::ForgetHub();
+    }
+    {  // obfsnext=<slot> (a test): a box at high speed in that slot refused once as if at full speed, then enumerated again
+       // as SR4's needs (removed, rescanned); it comes back at high speed and streams. Used once; another slot untouched.
+       // With obhubnoanswer=<slot> too, the retry's port disable is taken as not answered: the hub reset
+      struct RPort : CUSBHCIRootPort {
+        int rescans = 0;
+        boolean ReScanDevices() override { ++rescans; return TRUE; }
+      } rport;
+      CUSBDevice hd;
+      hd.desc.idVendor = 0x2109, hd.desc.idProduct = 0x3431;
+      hd.root = &rport;
+      CUSBStandardHub vl805(&hd);
+      size_t l1 = CLogger::Get()->lines.size();
+      CHECK(CObUsb::Command("obfsnext=0") && !CObUsb::Command("obfsnext=2") && !CObUsb::Command("obfsnext="));
+      CTimer::s_now64 += 60000000;
+      {
+        Bus b(g_rytm, 0x0b48);
+        b.dev.hub = &vl805, b.dev.hub_port = 3;   // at high speed
+        CHECK(b.ob && !b.ob->Configure());
+        CHECK(b.host.ctl.empty() && b.host.in.empty());
+        CHECK(count_lines("obfsnext: slot 0 taken as full speed (a test; it is at HS)", l1) == 1);
+        CHECK(CLogger::Get()->lines.back().find("came up at FS, Overbridge needs HS: enumerating it again in 2 s (try 1 of 3)") != std::string::npos);
+      }
+      CTimer::s_now64 += 2000000, CObUsb::PollReEnum();
+      CHECK(vl805.removes == 1 && vl805.removed_at == 3 && vl805.rescans == 1);
+      {
+        Bus b(g_rytm, 0x0b48);   // back at high speed: streams; the hook is used up
+        b.dev.hub = &vl805, b.dev.hub_port = 3;
+        CHECK(b.ob && b.ob->Configure());
+      }
+      CTimer::s_now64 += 60000000, CObUsb::PollReEnum();
+      CHECK(vl805.rescans == 1);
+      CHECK(CObUsb::Command("obfsnext=1"));
+      {
+        Bus b(g_rytm, 0x0b48);   // slot 0 again: not this one's
+        b.dev.hub = &vl805;
+        CHECK(b.ob && b.ob->Configure());
+      }
+      CHECK(CObUsb::Command("obfsnext=0") && CObUsb::Command("obhubnoanswer=0"));   // (slot 1's overwritten)
+      CTimer::s_now64 += 60000000;
+      {
+        Bus b(g_rytm, 0x0b48);
+        b.dev.hub = &vl805, b.dev.hub_port = 2;
+        CHECK(b.ob && !b.ob->Configure());
+      }
+      CTimer::s_now64 += 2000000, CObUsb::PollReEnum();
+      CHECK(vl805.removes == 1 && rport.removes == 1 && rport.rescans == 1 && CObUsb::HubResets() == 1);
+      CHECK(count_lines("obhubnoanswer: slot 0's port disable not sent, taken as not answered (a test)", l1) == 1);
+      CObUsb::ForgetHub();
     }
     CTimer::s_now64 = 0;
   }

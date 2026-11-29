@@ -679,7 +679,8 @@ static CORE_COLD void usb_take() {   // (the control core: step, claim)
 // its MIDI scan has made it a transport (kernel.cpp UpdateMIDI, every 250 ms beside a host link), which can come after the
 // control core took the box's USB reservation; a box that says hello or a 35 claims its slot that way anyway, but a stock
 // Rytm says neither, so a Rytm in slot 1 (an A4 first, or its replug) had its MIDI go nowhere: no 51 ROUTE, no 60 ROUTED.
-// A slot another transport already carries keeps that route (a box speaks on one transport).
+// A slot another transport already carries keeps that route (a box speaks on one transport). The same fix as the voice line's
+// #53 (unit run CK2, T521: a stock A4 on link1 had its clock dropped), which port step S7 brings: this one stands for both.
 static CORE_COLD void midi_follow() {
   for (int t = 0; t < kLinks; ++t) {
     const int s = __atomic_load_n(&s_midi_slot[t], __ATOMIC_RELAXED);

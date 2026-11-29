@@ -214,6 +214,20 @@ int main() {
   idle(1);
   CHECK(device::route_of(0) == 0 && device::route_of(1) == 1);
 
+  // ---- a stock box (no hello) whose USB MIDI the Pi matches only after its stream took the slot: its transport routed then
+  // (unit run CK2, T521: the A4 on link1 had no route, its clock dropped; #53, port step S7: midi_follow)
+  fresh();
+  CHECK(device::usb_attach(&device::kA4) == 0);
+  idle(1);
+  CHECK(held(0) == &device::kA4 && device::route_of(0) < 0 && device::route_of(1) < 0);   // (no MIDI matched yet)
+  device::set_midi_slot(1, 0);
+  device::step(true);
+  CHECK(device::route_of(1) == 0 && device::g_links[0].out);   // link1 now carries slot 0
+  device::step(true);
+  CHECK(device::route_of(1) == 0 && device::route_of(0) < 0);   // nothing moves on later passes
+  device::set_midi_slot(1, -1);
+  printf("  a stock box's USB MIDI matched after its stream: its transport routed\n");
+
   // ---- the Rytm's USB first at boot: her presumed slot 0 confirmed (reserved, then taken), an A4's USB after her slot 1
   fresh();
   CHECK(device::usb_attach(kRytmP()) == 0);
