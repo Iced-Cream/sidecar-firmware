@@ -380,6 +380,42 @@ int main() {
   CHECK(d && (*d)[9] == webmods::kFull && !exists("/.sidecar/www-mods/more"));
   webmods::set_cap(0, 0);
 
+  // ---- BULK takes one transfer a Pi: the Rytm's upload refused busy (6F 3) while the A4's is under way keeps the OFFER
+  // pending; the Rytm opens again once the A4's ends, and its bundle is stored
+  const Bytes late = make_bundle({{"index.html", "late"}});
+  const Bytes a4web = make_bundle({{"index.html", "a4 web"}});
+  clear();
+  in(1, offer(40, 6, a4web, "A4WEB"));
+  run(30);
+  CHECK(last_op(g_out1, webmods::kSend));
+  {   // the A4 opens its upload and stops after the OPEN
+    Bytes o = {0x51, 1, bulk::kOpen, 41, 6, bulk::kUp, (uint8_t)webmods::kBulkKind};
+    p32(o, (uint32_t)a4web.size());
+    name8(o, "A4WEB");
+    Bytes h = sha37(a4web);
+    o.insert(o.end(), h.begin(), h.end());
+    in(1, o);
+    run(30);
+    CHECK(bulk::stats().on);
+  }
+  in(0, offer(42, 3, late, "LATE"));
+  run(30);
+  CHECK(last_op(g_out0, webmods::kSend));
+  clear();
+  upload(0, 43, 3, late, "LATE");
+  const int ib = index_of(g_out0, bulk::kRefused);   // the OPEN's 6F 3 (the COMMIT after it: 6F 5, no transfer)
+  const Bytes* busy = ib >= 0 ? &g_out0[(size_t)ib] : nullptr;
+  CHECK(busy && (*busy)[9] == bulk::kFull && ops(g_out0, webmods::kReady) == 0);
+  upload(1, 41, 6, a4web, "A4WEB");   // the A4 finishes its own
+  CHECK(last_op(g_out1, webmods::kReady));
+  clear();
+  upload(0, 44, 3, late, "LATE");     // open again: the OFFER was still pending
+  d = last_op(g_out0, bulk::kDone);
+  CHECK(d && (*d)[9] == 0 && last_op(g_out0, webmods::kReady));
+  CHECK(exists("/.sidecar/www-mods/late/index.html") && exists("/.sidecar/www-mods/a4web/index.html"));
+  in(0, drop(3, "LATE"));
+  in(1, drop(6, "A4WEB"));
+
   // ---- a box's HELLO empties its own list (the other box's stays)
   in(1, offer(31, 3, keys, "KEYS"));   // evicted above: uploaded again
   run(30);
