@@ -30,7 +30,8 @@ P.add_argument("--web-file", default="")
 P.add_argument("--web-owner", type=int, default=5)
 A = P.parse_args()
 WEB = open(A.web_file, "rb").read() if A.web else b""
-WEB_SEND = threading.Event()   # the reader saw 7C WEB SEND
+WEB_SEND = threading.Event()   # the reader saw 7C WEB SEND (or a 6F busy: open again)
+WEB_ANS = []                   # the BULK answers to the upload's OPEN: 0x6C WANT or 0x6F REFUSED (with its code)
 PROJECT = int(A.project, 16)
 
 
@@ -110,6 +111,8 @@ def reader(c):
                             print("RX", bytes(sysex).hex(), flush=True)
                             if len(sysex) > 7 and sysex[4] == 0x51 and sysex[6] == 0x7C:
                                 WEB_SEND.set()
+                            if A.web and len(sysex) > 9 and sysex[4] == 0x51 and sysex[6] in (0x6C, 0x6F) and sysex[7] == 22:
+                                WEB_ANS.append((sysex[6], sysex[9]))
                             sysex = None
             else:
                 print("bad", k, flush=True); return
@@ -148,12 +151,19 @@ while True:
                     name8 = list(A.web.encode()[:8]) + [0] * (8 - len(A.web[:8]))
                     send_midi(c, sx(0x51, 1, 0x26, 21, A.web_owner, pack7(h), p5(len(WEB)), name8))
                     print("TX web offer", A.web, len(WEB), flush=True)
-            if A.web and WEB_SEND.is_set():   # BULK kind 2: OPEN up with the hash, the CHUNKs, COMMIT
+            if A.web and WEB_SEND.is_set():   # BULK kind 2: OPEN up with the hash, its 6C WANT, the CHUNKs, COMMIT
                 WEB_SEND.clear()
                 h = hashlib.sha256(WEB).digest()
                 name8 = list(A.web.encode()[:8]) + [0] * (8 - len(A.web[:8]))
+                del WEB_ANS[:]
                 send_midi(c, sx(0x51, 1, 0x2C, 22, A.web_owner, 0, 2, p5(len(WEB)), name8, pack7(h)))
-                time.sleep(0.3)
+                end = time.time() + 3
+                while not WEB_ANS and time.time() < end:
+                    time.sleep(0.01)
+                if not WEB_ANS or WEB_ANS[0][0] != 0x6C:   # refused (3: the other box's transfer is under way): again
+                    print("TX web open refused", WEB_ANS[:1], "- again in 1 s", flush=True)
+                    threading.Timer(1.0, WEB_SEND.set).start()
+                    continue
                 for off in range(0, len(WEB), 112):
                     send_midi(c, sx(0x51, 1, 0x2D, 22, A.web_owner, p5(off), pack7(WEB[off:off + 112])))
                     time.sleep(0.01)

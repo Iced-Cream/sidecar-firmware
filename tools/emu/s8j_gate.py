@@ -5,7 +5,8 @@ browser fetches it over HTTP.
 sidecar-emu (main) boots KERNEL on raspi4b with two boxes behind the board hub, each on a companion_stub.py link, on a
 fresh FAT32 card: the Rytm at boot (LINK, mod SCOPE, owner 5) and the A4 (A4_LINK, hello id 3, mod KEYS, owner 5: the same
 owner byte on both boxes, two owners). Once both are in their slots each companion opens its store session and offers its
-bundle (51 26 WEB OFFER); the Pi lacks it (7C WEB SEND), the companion uploads it over BULK kind 2. Judged:
+bundle (51 26 WEB OFFER); the Pi lacks it (7C WEB SEND), the companion uploads it over BULK kind 2 (both at once: BULK
+takes one transfer a Pi, so one box may get 6F 3 busy and open again, as a mod does). Judged:
   - each box: 7C, then BULK 6E DONE 0, then 7B WEB READY, all on its own link, none on the other's;
   - HTTP: /next/mods/scope/ and /next/mods/keys/ give each bundle's index.html, a nested file its bytes; an unknown
     mod, a hidden name and a ".." are 404;
@@ -228,6 +229,9 @@ for b, other in ((first, second), (second, first)):
           and o.index(0x6E) < o.index(PR.WEB_READY), ready and ready[-1].hex())
     check(f"box {b['key']}: no 7D refused", PR.WEB_REFUSED not in o)
     check(f"box {b['key']}: its owner 5 as sent", bool(ready) and ready[-1][8] == 5)
+
+busy = [b["key"] for b in BOXES if "web open refused" in open(b["log"], errors="replace").read()]
+log("BULK busy (one transfer a Pi; the box opens again):", busy or "none")
 
 # ---- HTTP
 for b in BOXES:
