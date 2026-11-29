@@ -38,8 +38,8 @@
 //   records, the pool list, the manifest (1 MB) and one piece: a project past it is refused 3.
 // Not covered: power cuts in the middle of a restore (no staging folder and commit log as the old line's); a sample
 //   whose content sits elsewhere on the card is written again (no library to look it up); an instrument (.sfz) moved
-//   away from its own path finds members it names relatively only where they moved with it; the box UID is the
-//   describe hook's ("00000000" until the per-box folders, S6).
+//   away from its own path finds members it names relatively only where they moved with it; a box whose UID was
+//   never read (a hello or a stock Rytm's 35 with no USB UID and no RPC answer) exports UID 00000000.
 //
 // Threads: from_host / take_answer on the control core; card_* on the card core (bulk's kind 0 callbacks too).
 #pragma once
@@ -60,8 +60,8 @@ constexpr uint32_t kBoxMax = 4u << 20;      // a box project's stream (the bulk 
 constexpr const char* kDir = "/Bundles";
 
 // What the service needs to know about the box and the Sidecar for a manifest (box type / UID / name, the Sidecar's
-// version and board, created / clock). Called on the card core at an export. Null: the box from core/device's active
-// profile, UID 00000000.
+// version and board, created / clock). Called on the card core at an export. Null: the box of the job's link slot
+// (its holder's type, its DeviceUID, its name.txt label); 00000000 when its UID is not known.
 using Describe = void (*)(Manifest* m);
 // Boot: the job buffer. Registers bulk kind 0. False: no buffer.
 bool begin(uint8_t* job, uint32_t bytes, Describe d = nullptr);
