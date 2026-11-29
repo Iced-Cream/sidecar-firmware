@@ -218,12 +218,23 @@ bool list_exists(int box, uint32_t project) {
   return fs.exists(p);
 }
 
+// The box the job is for: the holder of its link slot (s_job.box), its DeviceUID and its name (the folder's name.txt,
+// Link::label; else the type's short name). A slot nobody holds (the box left during the job): core/device's active
+// profile, UID 00000000 (unknown) as before. Read on the card core: the link's fields are the control core's, each
+// loaded once (a label renamed in the same moment may come out cut, never past its NUL).
 void describe_default(Manifest* m) {
-  const device::Profile& p = device::active();
+  const int s = s_job.box < device::kLinks ? s_job.box : 0;
+  const device::Link& l = device::g_links[s];
+  const device::Profile* held = __atomic_load_n(&l.held, __ATOMIC_ACQUIRE);
+  const device::Profile& p = held ? *held : device::active();
   const char* t = device::type_word(&p);   // "/.a4" -> "a4", "/.dt" -> "dt"
   sniprintf(m->box_type, sizeof m->box_type, "%s", t);
-  sniprintf(m->box_uid, sizeof m->box_uid, "00000000");
-  sniprintf(m->box_name, sizeof m->box_name, "%s", device::short_name(p));
+  const uint32_t uid = held ? __atomic_load_n(&l.uid, __ATOMIC_RELAXED) : 0;
+  device::uid_text(uid, m->box_uid);
+  char label[sizeof l.label];
+  memcpy(label, l.label, sizeof label);
+  label[sizeof label - 1] = 0;
+  sniprintf(m->box_name, sizeof m->box_name, "%s", held && label[0] ? label : device::short_name(p));
   sniprintf(m->clock, sizeof m->clock, "none");
 }
 void clean_name(const char* in, char* out, int cap) {   // a project name as a card file name
