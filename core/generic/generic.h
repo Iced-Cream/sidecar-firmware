@@ -29,6 +29,10 @@ bool idle_save();                        // one step of the card's writes (true:
 
 using LinkFn = void (*)(const char* why);
 bool on_link(LinkFn f);                  // the link reset's listeners (4); false: no room
+// A box left its slot (core/device release; slot_left, in that slot's Scope, after the slot's clock, routes and processors
+// are reset): the per-box services registered here forget what they held for it (core/kv: the slot's locks and STORE).
+using SlotFn = void (*)(int slot);
+bool on_slot_left(SlotFn f);             // listeners (4); false: no room
 
 constexpr uint8_t kStoreFirst = 0x51, kStoreLast = 0x53;
 using StoreFn = bool (*)(const uint8_t* d, int len);

@@ -45,7 +45,7 @@ bool take_restart() { bool r = s_restart; s_restart = false; return r; }
 extern "C" int rytm_render_core() __attribute__((weak));   // platform_pi.cpp: the calling core (the host tests: none, one thread)
 static bool control_core() { return !rytm_render_core || rytm_render_core() == 3; }   // (core/device/device.h path_link)
 
-static void name_changed(const char* name, uint32_t id);
+static void name_changed(const char* name, uint32_t id, int box);
 static void pi_status_items(core::pistatus::Tlv& t);
 static bool s_card;
 static const core::code::Board* s_code_board;
@@ -251,7 +251,9 @@ int store_json(char* out, int cap, unsigned long heap_free) {
 }
 // The project's name and ID as the companion sends them (51 STORE's 04 NAME, core/kv), logged as they change
 const char* project() { return core::kv::link::project_name(); }
-static void name_changed(const char* name, uint32_t id) { core::log("project: \"%s\" (id %08lx)", name, (unsigned long)id); }
+static void name_changed(const char* name, uint32_t id, int box) {
+  core::log("project: slot %d: \"%s\" (id %08lx)", box, name, (unsigned long)id);
+}
 // A name for JSON: quotes, backslashes and control characters as '?'
 static void json_name(char* q, int cap, const char* s) {
   int j = 0;
@@ -324,9 +326,11 @@ int generic_json(char* out, int cap) {
   const core::browse::Stats bs = core::browse::stats();
   const core::devmidi::Stats ds = core::devmidi::stats();
   const core::kv::link::Stats ls = core::kv::link::stats();
-  const core::kv::link::StoreStats ks = core::kv::link::store_stats();
-  const core::locks::Stats lk = core::locks::stats();
-  uint32_t pid = 0;
+  const core::kv::link::StoreStats ks = core::kv::link::store_stats(0), ks1 = core::kv::link::store_stats(1);
+  const core::locks::Stats lk = core::locks::stats(0), lk1 = core::locks::stats(1);
+  uint32_t pid = 0, pid1 = 0;
+  char pname1[core::kv::link::kNameMax + 1];
+  json_name(pname1, sizeof pname1, core::kv::link::project_name(1, &pid1));
   char pname[core::kv::link::kNameMax + 1];
   json_name(pname, sizeof pname, core::kv::link::project_name(&pid));
   char devs[160];
@@ -392,16 +396,23 @@ int generic_json(char* out, int cap) {
                     (unsigned long)ds.forwarded, (unsigned long)ds.to_slots, (unsigned long)bs.asks,
                     (unsigned long)bs.listings, bs.folders, (unsigned long)bs.left_out, (unsigned long)bs.errors);
   if (n <= 0 || n >= cap) return 0;
+  // the record store and the lock sets per box (S8a): slot 0's members as before, the other box's in their "slot1"
   int m = sniprintf(out + n, cap - n,
                     ",\"kv\":{\"project\":%lu,\"records\":%d,\"hellos\":%lu,\"reads\":%lu,\"writes\":%lu,"
                     "\"keeps\":%lu,\"refused\":%lu,\"lastRefused\":%d,\"in\":%lu,\"out\":%lu,\"names\":%lu,"
-                    "\"droppedIn\":%lu,\"droppedOut\":%lu},"
-                    "\"locks\":{\"sets\":%d,\"ops\":%lu,\"bad\":%lu,\"values\":%lu}",
+                    "\"droppedIn\":%lu,\"droppedOut\":%lu,"
+                    "\"slot1\":{\"project\":%lu,\"name\":\"%s\",\"records\":%d,\"hellos\":%lu,\"reads\":%lu,\"writes\":%lu,"
+                    "\"keeps\":%lu,\"refused\":%lu,\"lastRefused\":%d}},"
+                    "\"locks\":{\"sets\":%d,\"ops\":%lu,\"bad\":%lu,\"values\":%lu,"
+                    "\"slot1\":{\"sets\":%d,\"ops\":%lu,\"bad\":%lu,\"values\":%lu}}",
                     (unsigned long)ks.project, ks.records, (unsigned long)ks.hellos, (unsigned long)ks.reads,
                     (unsigned long)ks.writes, (unsigned long)ks.keeps, (unsigned long)ks.refused, ks.last_refused,
                     (unsigned long)ls.in, (unsigned long)ls.out, (unsigned long)ls.names, (unsigned long)ls.dropped_in,
-                    (unsigned long)ls.dropped_out, lk.sets, (unsigned long)lk.ops, (unsigned long)lk.bad,
-                    (unsigned long)lk.values);
+                    (unsigned long)ls.dropped_out, (unsigned long)ks1.project, pname1, ks1.records,
+                    (unsigned long)ks1.hellos, (unsigned long)ks1.reads, (unsigned long)ks1.writes,
+                    (unsigned long)ks1.keeps, (unsigned long)ks1.refused, ks1.last_refused, lk.sets, (unsigned long)lk.ops,
+                    (unsigned long)lk.bad, (unsigned long)lk.values, lk1.sets, (unsigned long)lk1.ops, (unsigned long)lk1.bad,
+                    (unsigned long)lk1.values);
   if (m <= 0 || m >= cap - n) return 0;
   n += m;
   // the route and the DSP slots, per box: slot 0's members as before, the other box's in their "slot1"
@@ -557,10 +568,11 @@ bool generic_command(const char* p, char* out, int cap) {
     return true;
   }
   if (!strcmp(p, "kv")) {
-    const core::kv::link::StoreStats k = core::kv::link::store_stats();
-    const core::locks::Stats l = core::locks::stats();
-    sniprintf(out, cap, "kv: project %08lx, %d records, hellos %lu reads %lu writes %lu keeps %lu refused %lu (last %d); "
-              "locks: %d sets, ops %lu bad %lu values %lu", (unsigned long)k.project, k.records,
+    const int box = core::device::cur().index;   // the box in hand (box=S:kv), else the base box's (S8a: per box)
+    const core::kv::link::StoreStats k = core::kv::link::store_stats(box);
+    const core::locks::Stats l = core::locks::stats(box);
+    sniprintf(out, cap, "kv: slot %d: project %08lx, %d records, hellos %lu reads %lu writes %lu keeps %lu refused %lu (last %d); "
+              "locks: %d sets, ops %lu bad %lu values %lu", box, (unsigned long)k.project, k.records,
               (unsigned long)k.hellos, (unsigned long)k.reads, (unsigned long)k.writes, (unsigned long)k.keeps,
               (unsigned long)k.refused, k.last_refused, l.sets, (unsigned long)l.ops, (unsigned long)l.bad,
               (unsigned long)l.values);

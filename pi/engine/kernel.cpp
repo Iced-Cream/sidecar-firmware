@@ -533,7 +533,7 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		  k->m_nWakes[0], k->m_nWakes[1], k->m_nWakes[2], k->m_nWakes[3]);
 	pOut->Append (s);
 	{
-		static char Gen[4096];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points a box), the slots, dsp, the remote screen
+		static char Gen[6144];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points a box), the slots, dsp, the remote screen
 		if (bridge::generic_json (Gen, sizeof Gen) > 0) { pOut->Append (","); pOut->Append (Gen); }
 		// the box slots (core/device/device.h, port plan S2 / S4): by attach order, each slot's holder and stream
 		char Slots[1024];

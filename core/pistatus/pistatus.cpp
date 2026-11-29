@@ -19,27 +19,26 @@ Stats g_st;
 int gi(Group g) { return g == kThis ? 0 : g == kOther ? 1 : 2; }
 
 void this_box(Tlv& t) {
+  const int box = device::cur().index;   // the asking box's project, records and lock sets (S8a), route and processor slots (S8d)
   uint32_t id = 0;
-  const char* nm = kv::link::project_name(&id);
+  const char* nm = kv::link::project_name(box, &id);
   if (nm[0]) t.text(kProject, nm);
   if (id) t.num(kProjectId, id);
-  int rec = kv::link::store_stats().records;
+  int rec = kv::link::store_stats(box).records;
   if (rec >= 0) t.num(kRecords, (uint32_t)rec);
-  int sets = 0;
-  for (int i = 0; i < locks::kSets; ++i) sets += locks::declared(i);
-  t.num(kLockSets, (uint32_t)sets);
-  const int box = device::cur().index;   // the asking box's route and processor slots (per box, S8d)
+  t.num(kLockSets, (uint32_t)locks::stats(box).sets);
   int open = route::stats(box).open;
   t.num(kRoutePoints, (uint32_t)(open > 0 ? open : 0));
   int slots = 0;
   for (int i = 0; i < proc::kSlots; ++i) slots += proc::slot(box, i) != nullptr;
   t.num(kProcSlots, (uint32_t)slots);
-  double bpm = clock::bpm();
-  if (bpm > 0 || clock::pattern() >= 0) {
+  const clock::Clock& ck = clock::slot(box);   // its own step clock (S8a)
+  double bpm = ck.bpm();
+  if (bpm > 0 || ck.pattern() >= 0) {
     uint32_t b10 = bpm > 0 ? (uint32_t)(bpm * 10 + 0.5) : 0;
     if (b10 > 16383) b10 = 16383;
-    int p = clock::pattern();
-    uint8_t c[4] = {(uint8_t)(clock::transport() == clock::kPlay), (uint8_t)(b10 >> 7), (uint8_t)(b10 & 0x7F),
+    int p = ck.pattern();
+    uint8_t c[4] = {(uint8_t)(ck.transport() == clock::kPlay), (uint8_t)(b10 >> 7), (uint8_t)(b10 & 0x7F),
                     (uint8_t)(p >= 0 ? p : 0x7F)};
     t.bytes(kClock, c, 4);
   }
