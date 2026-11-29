@@ -54,6 +54,8 @@ static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build wi
 #include "stor_pi.h"
 #include "pi_display.h"	// the Pi-attached display (S8k): pidisplay=1
 #include "code_mmu.h"		// shipped code: the code arena's pages
+#include "devmidi/devmidi.h"	// MIDIOUT's messages for the USB-A devices (DevMidiSend, S8f)
+#include "midiout_q.h"		// their queues
 #include "version.h"
 #include <circle/new.h>
 
@@ -82,6 +84,7 @@ extern bool g_bCardGuard;			// card_guard.cpp: testcard=1
 static const char From[] = "engine";
 static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn);	// /.sidecar/usbpair.txt (S8c)
 static void UsbCNote (int nBox, u8 uchStatus, u8 uchData1, u8 uchData2);	// the gadget IRQ -> g_UsbCNotes (S8l)
+static void UsbaQStatus (CString *pOut);	// /status "usbaQ": each USB-A device's out queue (DevMidiSend, S8f)
 static const char RebootMagic[] = "RYTM-REBOOT";
 static volatile boolean s_bRebootRequested = FALSE;
 static void RebootRequest (void) { s_bRebootRequested = TRUE; }   // UART IRQ: core 0's loop stops cleanly first
@@ -555,6 +558,11 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 			pOut->Append (s);
 		}
 		pOut->Append ("]");
+		// what the boxes send to the USB-A devices (S8f): "samples" and "usbaOut" (core/samples, core/usbaout), then each
+		// device's queue here (DevMidiSend): [queued, dropped, note-offs dropped, transfers failed], null no device
+		static char Voice[640];
+		if (bridge::voice_json (Voice, sizeof Voice) > 0) { pOut->Append (","); pOut->Append (Voice); }
+		UsbaQStatus (pOut);
 		char Store[240];		// the RAM store and the writes still on their way to the card
 		unsigned long nHeapFree = (unsigned long) CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_LOW);
 		if (bridge::store_json (Store, sizeof Store, nHeapFree) > 0) { pOut->Append (","); pOut->Append (Store); }
@@ -830,6 +838,72 @@ static void KeysRemoved (CDevice *pDevice, void *pContext)
 	KeysPush ((u32) i << 24 | 0xF4u << 16);
 	LeaveCritical ();
 }
+// What the boxes send to the USB-A devices (S8f on S8b's rules, core/usbaout.h): the voice graphs' MIDIOUT channel messages,
+// queued on the render side (core/devmidi out: dst 0 every device, n device n), and the sole sending box's realtime bytes,
+// queued by the control core (g_UsbaRealtime). Sent from here (core 0) as upstream's AsampMidiSend sent the MIDI machine's
+// (11f3fe0): USB-A never waits, each device has a queue (midiout_q.h) and one transfer in flight (circle-midi-async.patch),
+// so a device that does not drain costs only its own queue; what it cannot take is shed, clock first, note-offs last. A
+// failed transfer's note-offs go again, 100 ms later. The realtime bytes go in first: a clock is never behind a burst of
+// values from the same pass. A device that was not there when a message was queued does not get it.
+static MidiOutQ s_OutQ[MaxKeyboards];
+static unsigned s_nOutFail[MaxKeyboards];	// transfers refused or failed, per device (/status "usbaQ")
+static void DevMidiSend (void)
+{
+	u8 r;
+	while (g_UsbaRealtime.pop (&r))
+		for (unsigned i = 0; i < MaxKeyboards; i++)
+			if (s_pKeyboard[i] != 0) s_OutQ[i].push (0x0Fu | (u32) r << 8);	// CIN F: a single byte, cable 0
+	u32 w;
+	while (core::devmidi::take_out (&w))
+	{
+		unsigned nDst = (w >> 4) & 0x0F;
+		w &= ~0xF0u;				// cable 0
+		for (unsigned i = 0; i < MaxKeyboards; i++)
+			if (s_pKeyboard[i] != 0 && (nDst == 0 || nDst == i + 1)) s_OutQ[i].push (w);
+	}
+	for (unsigned i = 0; i < MaxKeyboards; i++)
+	{
+		CUSBMIDIDevice *p = (CUSBMIDIDevice *) s_pKeyboard[i];
+		if (p == 0)
+		{
+			s_OutQ[i].clear ();
+			continue;
+		}
+		unsigned nState = p->GetSendState ();
+		if (nState == 1) continue;		// a transfer in flight
+		unsigned nNow = CTimer::GetClockTicks ();	// (1 MHz)
+		if (nState == 2)			// the last one failed
+		{
+			s_OutQ[i].failed ();
+			s_OutQ[i].hold (nNow);
+			s_nOutFail[i]++;
+		}
+		if (s_OutQ[i].held (nNow)) continue;
+		u32 Batch[MidiOutQ::kBatch];
+		unsigned n = s_OutQ[i].pop (Batch);
+		if (n != 0 && !p->SendEventPacketsAsync ((const u8 *) Batch, n * 4))
+		{
+			s_OutQ[i].failed ();
+			s_OutQ[i].hold (nNow);
+			s_nOutFail[i]++;
+		}
+	}
+}
+
+static void UsbaQStatus (CString *pOut)		// (a web task on core 0, as DevMidiSend: plain reads)
+{
+	CString s;
+	pOut->Append (",\"usbaQ\":[");
+	for (unsigned i = 0; i < MaxKeyboards; i++)
+	{
+		if (s_pKeyboard[i] == 0) s.Format ("%snull", i ? "," : "");
+		else s.Format ("%s[%u,%u,%u,%u]", i ? "," : "", s_OutQ[i].size (), s_OutQ[i].dropped (), s_OutQ[i].offs_dropped (),
+			       s_nOutFail[i]);
+		pOut->Append (s);
+	}
+	pOut->Append ("]");
+}
+
 static TUsbBox BoxOf (CDevice *p)
 {
 	return usb_box (p->GetProperty (CDevice::PropertyVendor), p->GetProperty (CDevice::PropertyProduct));
@@ -1325,6 +1399,7 @@ void CKernel::Run (void)
 		{ mbtrace::Scope Mb (11, 200); if (m_pGadget != 0) m_pGadget->Poll (); }
 		{ mbtrace::Scope Mb (12, 200); if (m_pSidecar != 0) m_pSidecar->Poll (); }
 		{ mbtrace::Scope Mb (13, 200); UpdateMIDI (); }
+		DevMidiSend ();							// what the boxes send to the USB-A devices (S8f)
 		CObUsb::PollAssign ();			// usb=mirror with two boxes: who goes where, USB-C first (mirror_assign.h)
 		CObUsb::SetMidiDevices (m_pMIDI, link1::Device ());	// which slot's box each MIDI transport is (attach order)
 		// link1's box's USB MIDI to the computer of whichever port shows it, in whichever slot: USB-C (GadgetTap above) or the relay
@@ -1364,6 +1439,7 @@ void CKernel::Run (void)
 				   [this]
 				   {
 					if (m_pTransport == &m_Usb) { mbtrace::Scope Mb (14, 200); m_Usb.Poll (); }
+					DevMidiSend ();				// USB-A out between the card's reads too (card_pass.h)
 				   });
 		};
 		CardPass ();								// the streams' card requests first (core/msamp/cardq.h)

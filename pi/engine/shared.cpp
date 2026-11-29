@@ -8,6 +8,7 @@ RecordReader<Spsc<uint8_t, kMidiOutBytes>> g_ToHost (&g_MidiOut);
 Spsc<TCmd, 16> g_Cmds;
 Spsc<uint32_t, 1024> g_KeysIn;
 Spsc<uint32_t, 512> g_UsbCNotes;
+Spsc<uint8_t, 256> g_UsbaRealtime;
 Spsc<uint32_t, 512> g_KeysToRytm;
 char g_KeyNames[5][24];
 volatile bool g_bRytmGone = false;
