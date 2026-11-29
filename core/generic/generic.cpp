@@ -107,6 +107,8 @@ bool begin() {
 // Transport t's whole SysEx (generic.h): its slot (a box's hello moves t to slot 1, core/device/device.h slot_of), then
 // handled as that slot's, its answers to that slot's box (device::Scope)
 void sysex_link(int t, const uint8_t* d, int len) {
+  // the MIDI RPC's DeviceUID answer (0x83) to device::ask_uid: the box's UID, not a message for any service (S6)
+  if (len >= 8 && d[1] == 0x00 && d[2] == 0x20 && device::take_answer(t, d, len)) return;
   int slot = device::slot_of(t, d, len);
   if (slot < 0) {   // a transport that goes nowhere (attach order: until its box's hello or 35), or a hello refused
     ++g_st.messages;

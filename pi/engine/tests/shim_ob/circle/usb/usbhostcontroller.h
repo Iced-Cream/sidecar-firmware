@@ -24,8 +24,8 @@ class CUSBHostController {
     return TRUE;
   }
   std::vector<TCtl> ctl, vendor;
-  std::function<int(u8, u8*, unsigned)> vendor_in;
   std::deque<CUSBRequest*> in, out, ep0;
   std::function<int(u8, u8, u16, u8*, unsigned)> get_string;
+  std::function<int(u8, u8*, unsigned)> vendor_in;   // null: the box STALLs it (no UID)
   bool refuse = false;
 };

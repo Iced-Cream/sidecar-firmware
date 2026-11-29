@@ -7,6 +7,7 @@
 #include "blackbox_pi.h"	// the black box (2026-10-30): the whole log appended to /.sidecar/blackbox.log
 #include "crumb.h"		// the crash breadcrumb (2026-10-29): kept over a watchdog reset, reported here at the next boot
 
+static CSidecarGadget *volatile s_pUidGate = 0;	// the gadget's usbmidi=os gate, for core::device::g_frozen (S6)
 static volatile unsigned s_nTempC;	// the SoC temperature as the stats line last read it (once a second); /status and the UI show this
 
 #include <circle/alloc.h>
@@ -240,6 +241,12 @@ boolean CKernel::Initialize (void)
 	unsigned t0 = m_Timer.GetClockTicks ();
 	bridge::set_code_board (code_mmu_board ());	// shipped code (core/code): the code arena's pages
 	boolean bCard = bridge::begin (ToHost);	// the generic engine's core (core/generic): the card's state, the Rytm's profile
+	// the UID's MIDI ask (S6, device::ask_uid) never goes to a frozen box's stream, nor to any box while usbmidi=os may pass
+	// an OS upgrade (a box in its updater must hear nothing of ours): with it on, a box's UID comes from its USB only
+	core::device::g_frozen = [] (int nSlot)
+	{
+		return (nSlot >= 0 && CObUsb::Frozen ((unsigned) nSlot)) || (s_pUidGate != 0 && s_pUidGate->OsUpdate ());
+	};
 	m_Logger.Write (From, LogNotice, "engine: generic services, begin %s in %u ms (heap %u KB free)",
 			bCard ? "ok" : "WITHOUT a card", (m_Timer.GetClockTicks () - t0) / 1000,
 			(unsigned) (CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) >> 10));
@@ -297,7 +304,7 @@ boolean CKernel::Initialize (void)
 		m_bUsbPair = m_Options.GetAppOptionDecimal ("usbpair", 1) != 0;
 		pSidecar->SetPair (LoadUsbPair (bCard, m_bUsbPair));
 		pSidecar->SetUsbCNote (UsbCNote);		// the computer's notes per port for the note routes (S8l)
-		if (pSidecar->Start ()) m_pSidecar = pSidecar;
+		if (pSidecar->Start ()) m_pSidecar = pSidecar, s_pUidGate = pSidecar;
 		else m_nUsbModes = 0;
 		const boolean bNoMirror = m_UsbMode == usb_mode::kMirror && !CSidecarGadget::MirrorBuilt ();
 		m_Logger.Write (From, LogNotice, "gadget: USB-C mode %s (%s)%s%s%s", m_UsbMode == usb_mode::kMirror ? "OVERBRIDGE" : "CLASS COMPLIANT",

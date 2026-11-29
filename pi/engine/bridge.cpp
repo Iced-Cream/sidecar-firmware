@@ -486,6 +486,15 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
                       stream[k] ? "\"" : "", core::device::g_base == &l ? "true" : "false", presumed ? "true" : "false",
                       l.parting ? "true" : "false", l.holding ? "true" : "false", tr, (unsigned long)l.dropped);
     if (w <= 0 || w >= cap - n) return 0;
+    n += w - 1;   // (its closing brace written again after the box's identity)
+    // its DeviceUID and name (two boxes of one type, S6): "uid" 8 hex digits or null (not known), "label" its UID folder's
+    // name.txt or null
+    char u[9], lb[32];
+    if (p && l.uid) core::device::uid_text(l.uid, u);
+    json_name(lb, sizeof lb, p && l.label[0] ? l.label : nullptr);
+    w = sniprintf(out + n, cap - n, ",\"uid\":%s%s%s,\"label\":%s%s%s}", p && l.uid ? "\"" : "", p && l.uid ? u : "null",
+                  p && l.uid ? "\"" : "", lb[0] ? "\"" : "", lb[0] ? lb : "null", lb[0] ? "\"" : "");
+    if (w <= 0 || w >= cap - n) return 0;
     n += w;
   }
   int w = sniprintf(out + n, cap - n, "]");
@@ -498,6 +507,10 @@ bool box_command(const char* p, void (*run)(void*, const char*), void* ctx) {
   if (s == -1) return false;
   if (s < 0) {
     core::log("console: %s: %s", p, rest);
+    return true;
+  }
+  if (!strncmp(rest, "name=", 5)) {   // box=S:name=<text>: the box's name, in its UID folder's name.txt (design 2026-11-26)
+    if (!core::device::set_label(s, rest + 5)) core::log("console: %s: not named (no UID folder, or an empty name)", p);
     return true;
   }
   core::device::Scope in(core::device::g_links[s]);

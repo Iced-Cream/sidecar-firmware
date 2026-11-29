@@ -10,6 +10,10 @@
 #include "hooks.h"
 #include "machines.h"
 namespace core { void link_reset(const char* why); void slot_gone(int slot); }
+#if CORE_MSAMP
+#include "msamp/cardq.h"
+#endif
+#include "device/sidecar_dir.h"
 #include "platform.h"
 
 namespace core {
@@ -37,6 +41,8 @@ Link* g_base = &g_links[0];
 int g_depth = 0;
 volatile int8_t g_web_link = 0;
 static volatile int8_t s_card_link = -1;   // the card core's request in hand: its link (CardScope)
+static int s_raw = 0;                       // RawPaths open on the control core
+static volatile bool s_card_raw = false;    // one open on another core (the card core's move into a UID folder)
 static struct LinkIndex {
   LinkIndex() {
     for (int k = 0; k < kLinks; ++k) g_links[k].index = (uint8_t)k;
@@ -47,7 +53,8 @@ static struct LinkIndex {
 static inline bool on_control() { return !hooks.control_core || hooks.control_core(); }
 
 int path_link() {
-  if (on_control()) return g_cur->index;
+  if (on_control()) return s_raw ? -1 : g_cur->index;
+  if (__atomic_load_n(&s_card_raw, __ATOMIC_RELAXED)) return -1;
   int c = __atomic_load_n(&s_card_link, __ATOMIC_RELAXED);
   return c >= 0 && c < kLinks ? c : g_web_link >= 0 && g_web_link < kLinks ? g_web_link : 0;
 }
@@ -61,9 +68,19 @@ CardScope::~CardScope() {
   if (on_control()) g_cur = --g_depth ? was_cur : g_base;
   else __atomic_store_n(&s_card_link, was, __ATOMIC_RELAXED);
 }
+RawPath::RawPath() {
+  if (on_control()) ++s_raw;
+  else __atomic_store_n(&s_card_raw, true, __ATOMIC_RELAXED);
+}
+RawPath::~RawPath() {
+  if (on_control()) --s_raw;
+  else __atomic_store_n(&s_card_raw, false, __ATOMIC_RELAXED);
+}
 uint32_t g_hold_ms = 0;
 void (*g_slot_left)(int s) = nullptr;
-static void select(Link& l, const Profile* h);
+static void select(Link& l, const Profile* h, uint32_t uid = 0);
+static void resolve(Link& l, const Profile* h, uint32_t uid);
+static void finish_moves();
 static void usb_take();
 
 const Profile& rytm() { return kRytm; }
@@ -87,12 +104,22 @@ CORE_COLD int box_prefix(const char* p, const char** rest) {
     s = a[0] - '0';
     if (!held(s)) return *rest = "no box in that slot", -2;
   } else {
-    for (int k = 0; k < kLinks; ++k) {
+    // its type's word ("rytm": the first of its type, "rytm2" the second), or its UID (8 hex digits, or the last 4 as its name shows)
+    int seen = 0;
+    for (int k = 0; k < kLinks && s < 0; ++k) {
       const Profile* h = __atomic_load_n(&g_links[k].held, __ATOMIC_RELAXED);
       const char* w = h ? type_word(h) : nullptr;
-      if (w && (int)strlen(w) == n && !strncmp(w, a, n)) s = k;
+      if (!w) continue;
+      const int wn = (int)strlen(w);
+      if (wn <= n && !strncmp(w, a, wn)) {
+        ++seen;
+        if (wn == n ? seen == 1 : n == wn + 1 && a[wn] == '0' + seen) s = k;
+      }
+      char u[9];
+      uid_text(g_links[k].uid, u);
+      if (g_links[k].uid && ((n == 8 && !strncmp(a, u, 8)) || (n == 4 && !strncmp(a, u + 4, 4)))) s = k;
     }
-    if (s < 0) return *rest = "no such box attached (rytm / a4 / dt)", -2;
+    if (s < 0) return *rest = "no such box attached (rytm / a4 / dt, rytm2 the second of a type, or its UID)", -2;
   }
   *rest = c + 1;
   return s;
@@ -102,6 +129,47 @@ CORE_COLD int slot_held_by(const Profile* p) {
   for (int k = 0; k < kLinks; ++k)
     if (g_links[k].held == p) return k;
   return -1;
+}
+
+static inline bool kept(const Link& l) { return l.parting || l.holding; }   // (its last holder's still: leaving, or held for it)
+CORE_COLD int boxes_of(const Profile* p) {
+  if (!p) p = &kRytm;
+  int n = 0;
+  for (const Link& l : g_links)
+    if (l.held == p || (!l.held && kept(l) && l.was == p)) ++n;
+  return n;
+}
+// Box (p, uid) against a holder (h, hu): the same type, and the same UID. A known UID for a holder that had none (the presumed
+// Rytm, a box by its hello) is that holder while it is the one box of its type; two unknowns, the same. A box whose UID is not
+// known is not a holder whose UID is: that holder's own messages and USB come with its route and its UID, so this is another box
+// of its type, and it waits (decided 2026-11-26 point 4)
+static CORE_COLD bool same_box(const Profile* h, uint32_t hu, const Profile* p, uint32_t uid) {
+  if (!h || h != p) return false;
+  if (hu && uid) return hu == uid;
+  if (hu && !uid) return false;
+  return boxes_of(p) <= 1;
+}
+CORE_COLD int slot_of_box(const Profile* p, uint32_t uid) {
+  if (!p) p = &kRytm;
+  for (int k = 0; k < kLinks; ++k)
+    if (same_box(g_links[k].held, g_links[k].uid, p, uid)) return k;
+  return -1;
+}
+
+CORE_COLD void uid_text(uint32_t uid, char* b) {
+  static const char kHex[] = "0123456789abcdef";
+  for (int k = 0; k < 8; ++k) b[k] = kHex[uid >> (28 - 4 * k) & 15];
+  b[8] = 0;
+}
+CORE_COLD bool uid_parse(const char* s, uint32_t* uid) {
+  if (strlen(s) != (size_t)fmt::kUidChars || !fmt::uid_name(s, fmt::kUidChars)) return false;
+  uint32_t u = 0;
+  for (int k = 0; k < 8; ++k) {
+    const char c = s[k];
+    u = u << 4 | (uint32_t)(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+  }
+  *uid = u;
+  return true;
 }
 
 // g_base: slot 0 while it is held, else the first slot that is (device.h). The control core's; the web follows it. The
@@ -174,10 +242,254 @@ CORE_COLD const char* state_path_box(const char* state, const char* path, char* 
   return buf;
 }
 
-// Boot: nothing to choose. Slot 0 is presumed the Rytm's, in /.rytm, from the first file on; boxes take slots by attach order
-// (docs/device-profiles.md "Several devices"). An older card's /.rytm/device (the last box, read here before two slots) is
-// left as it is and never read.
-CORE_COLD void boot() {}
+
+// ---- UID folders (design decided 2026-11-26, PR #49; port step S6): every box's state in <type folder>/<uid>/, /.rytm/<uid>/
+// the Rytm's. The type folder keeps `last` (core/fmt "boxlast": the UID attached last; a box whose UID is not known, alone of
+// its type, uses that folder) and, on a card from before this build, the old layout's files (core/fmt "boxlayout" v1): the
+// first box of the type to attach with a known UID inherits them (move_old, the v1 -> v2 step done on the card). Paths here
+// are the card's own (RawPath): /.rytm is not any box's folder while they run.
+static const char* type_dir(const Profile* h) { return h && h != &kRytm && h->state_dir ? h->state_dir : "/.rytm"; }
+static CORE_COLD void uid_dir(const char* t, uint32_t uid, char* b, int cap) {
+  char u[9];
+  uid_text(uid, u);
+  sniprintf(b, cap, "%s/%s", t, u);
+}
+static CORE_COLD int read_small(const char* path, char* b, int cap) {   // a small file whole, "" none; its length
+  File f;
+  b[0] = 0;
+  if (!f.open(path, kRead)) return 0;
+  int n = (int)f.read(b, (size_t)(cap - 1));
+  f.close();
+  n = n < 0 ? 0 : n;
+  b[n] = 0;
+  return n;
+}
+// a one-line setting read through its registered format (core/fmt: boxlast, boxname): its line in b, "" none or not readable
+static CORE_COLD int read_line(const char* path, const char* format, char* b, int cap) {
+  char raw[64];
+  const int n = read_small(path, raw, (int)sizeof raw);
+  b[0] = 0;
+  if (n <= 0) return 0;
+  const fmt::Format* f = fmt::find(format);
+  fmt::Info info{};
+  const fmt::Bytes in = {(const uint8_t*)raw, (uint32_t)n};
+  if (!f || fmt::load(*f, in, nullptr, &info) > fmt::kForeignNewer) {
+    log(CORE_STR("device: %s: not a %s file this Sidecar reads (%s), left as it is"), path, format, f ? info.why : "no format");
+    return 0;
+  }
+  int k = 0;
+  for (int i = 0; i < n && raw[i] != '\n' && raw[i] != '\r' && k < cap - 1; ++i) b[k++] = raw[i];
+  while (k > 0 && b[k - 1] == ' ') --k;
+  b[k] = 0;
+  return k;
+}
+static CORE_COLD bool write_small(const char* path, const char* text) {
+  File f;
+  if (!f.open(path, kWrite)) return false;
+  const size_t n = strlen(text);
+  const bool ok = f.write(text, n) == n;
+  f.close();
+  return ok;
+}
+static CORE_COLD uint32_t read_last(const char* t) {
+  char p[32], b[16];
+  sniprintf(p, sizeof p, "%s/last", t);
+  uint32_t u = 0;
+  return read_line(p, "boxlast", b, sizeof b) == fmt::kUidChars && uid_parse(b, &u) ? u : 0;
+}
+// An entry of a type folder that is the old layout's (moved into a UID folder): core/fmt's old_layout_entry (not a UID
+// folder, not `last`), and none of the Pi-wide names sidecar_dir::migrate keeps in /.rytm when /.sidecar already has one
+// (they stay for the user to sort out)
+static CORE_COLD bool old_entry(const char* name, bool dir) {
+  return fmt::old_layout_entry(name, (int)strlen(name), dir) && !sidecar_dir::pi_wide(name);
+}
+static constexpr int kOldMax = 64;
+static CORE_COLD int old_entries(const char* t, char (*names)[64], int max) {   // collected first: FatFs skips entries renamed mid-walk
+  File d;
+  if (!d.open(t, kRead) || !d.isDir()) return 0;
+  int n = 0;
+  char name[256];
+  bool dir;
+#if CORE_MSAMP
+  uint64_t size;
+  uint16_t fd, ft;
+  while (n < max && d.nextEntry(name, sizeof name, &dir, &size, &fd, &ft))
+    if (strlen(name) < 64 && old_entry(name, dir)) strcpy(names[n++], name);
+#else
+  File e;
+  while (n < max && e.openNext(&d, kRead)) {
+    dir = e.isDir();
+    e.getName(name, sizeof name);
+    e.close();
+    if (strlen(name) < 64 && old_entry(name, dir)) strcpy(names[n++], name);
+  }
+#endif
+  d.close();
+  return n;
+}
+// Type folder t's old-layout entries renamed into its UID folder (FAT: a rename, nothing copied). Its marker .moving is written
+// before the first rename and removed after the last, so a power cut leaves it there and boot (finish_moves) completes the
+// move. An entry whose name the UID folder already has stays where it is (logged): nothing is overwritten, nothing deleted.
+static CORE_COLD int move_old(const char* t, uint32_t uid) {
+  RawPath raw;
+  Fs fs;
+  char dir[24], mark[40];
+  uid_dir(t, uid, dir, sizeof dir);
+  sniprintf(mark, sizeof mark, "%s/.moving", dir);
+  static char names[kOldMax][64];
+  const int n = old_entries(t, names, kOldMax);
+  if (!n) {
+    if (fs.exists(mark)) fs.remove(mark);
+    return 0;
+  }
+  fs.mkdir(dir);
+  if (!write_small(mark, "moving the old layout's files here\n")) {
+    log(CORE_STR("device: %s: marker not written, nothing moved"), dir);
+    return 0;
+  }
+  int moved = 0;
+  for (int i = 0; i < n; ++i) {
+    char from[96], to[96];
+    sniprintf(from, sizeof from, "%s/%s", t, names[i]);
+    sniprintf(to, sizeof to, "%s/%s", dir, names[i]);
+    if (fs.exists(to)) {
+      log(CORE_STR("device: %s kept where it is: %s is already there"), from, to);
+      continue;
+    }
+    if (fs.rename(from, to)) ++moved;
+    else log(CORE_STR("device: %s could not be moved to %s"), from, to);
+  }
+  fs.remove(mark);   // (what stayed was logged: kept, or a card error; the next attach with a UID tries again)
+  log(CORE_STR("device: %d of %d entries of %s moved into %s"), moved, n, t, dir);
+  return moved;
+}
+// Boot: a move cut short by a power cut (a UID folder with .moving in it) finished, in every known type's folder
+static CORE_COLD void finish_moves() {
+  RawPath raw;
+  Fs fs;
+  for (int k = 0; k < s_n; ++k) {
+    const char* t = type_dir(s_list[k]);
+    bool seen = false;   // (the Rytm's folder is every profile without a state_dir's: once)
+    for (int j = 0; j < k; ++j) seen = seen || !strcmp(type_dir(s_list[j]), t);
+    if (seen) continue;
+    File d;
+    if (!d.open(t, kRead) || !d.isDir()) continue;
+    static char found[4][9];
+    int nf = 0;
+    char name[256];
+    File e;
+    while (nf < 4 && e.openNext(&d, kRead)) {
+      const bool dir = e.isDir();
+      e.getName(name, sizeof name);
+      e.close();
+      uint32_t u;
+      if (!dir || !uid_parse(name, &u)) continue;
+      char mark[40];
+      sniprintf(mark, sizeof mark, "%s/%s/.moving", t, name);
+      if (fs.exists(mark)) strcpy(found[nf++], name);
+    }
+    d.close();
+    for (int i = 0; i < nf; ++i) {
+      uint32_t u;
+      uid_parse(found[i], &u);
+      log(CORE_STR("device: %s/%s: a move cut short, finished now"), t, found[i]);
+      move_old(t, u);
+    }
+  }
+}
+#if CORE_MSAMP
+// The move on the card core (a kFnReq: after the card requests queued before it, before the attach's reads of the folder)
+static struct Move { cardq::Req rq; const char* t; uint32_t uid; } s_move[kLinks];
+static void move_fn(cardq::Req* r) {
+  for (Move& m : s_move)
+    if (&m.rq == r) move_old(m.t, m.uid);
+}
+#endif
+// Slot l's folder for holder h with UID uid (select). A known UID: its UID folder (the type's old layout moved in first, the
+// type's `last` written); none: `last`'s folder, else the type folder itself (a card no UID was ever read for: as before).
+static CORE_COLD void resolve(Link& l, const Profile* h, uint32_t uid) {
+  const char* t = type_dir(h);
+  RawPath raw;
+  Fs fs;
+  if (uid) {
+    static char names[1][64];
+    if (old_entries(t, names, 1)) {
+#if CORE_MSAMP
+      Move& m = s_move[l.index];
+      if (cardq::worker() && cardq::idle(&m.rq)) {
+        memset(&m.rq, 0, sizeof m.rq);
+        m.t = t, m.uid = uid, m.rq.kind = cardq::kFnReq, m.rq.fn = move_fn, m.rq.link = (int8_t)l.index;
+        if (!cardq::post(&m.rq)) move_old(t, uid);
+      } else {
+        move_old(t, uid);
+      }
+#else
+      move_old(t, uid);
+#endif
+    }
+    char u[9];
+    uid_text(uid, u);
+    if (read_last(t) != uid) {
+      char p[32];
+      sniprintf(p, sizeof p, "%s/last", t);
+      fs.mkdir(t);
+      write_small(p, u);
+    }
+  } else {
+    uid = read_last(t);
+    char d[24];
+    if (uid) uid_dir(t, uid, d, sizeof d);
+    if (uid && !fs.exists(d)) uid = 0;
+  }
+  if (!uid) {
+    l.dir[0] = 0, l.label[0] = 0;
+    l.state = h == &kRytm ? nullptr : h->state_dir;
+    return;
+  }
+  uid_dir(t, uid, l.dir, sizeof l.dir);
+  fs.mkdir(t), fs.mkdir(l.dir);
+  char p[48];
+  sniprintf(p, sizeof p, "%s/name.txt", l.dir);
+  if (!read_line(p, "boxname", l.label, sizeof l.label)) {   // its default name: the type and the UID's last 4 hex digits ("Rytm 3fa2")
+    char u[9];
+    uid_text(uid, u);
+    sniprintf(l.label, sizeof l.label, "%s %s", short_name(*h), u + 4);
+    if (!fs.exists(p)) write_small(p, l.label);   // (one there this build cannot read: kept, the default used)
+  }
+  l.state = l.dir;
+}
+
+CORE_COLD bool set_label(int s, const char* text) {
+  if (s < 0 || s >= kLinks || !g_links[s].held || !g_links[s].dir[0]) return false;
+  Link& l = g_links[s];
+  char b[sizeof l.label];
+  int n = 0;
+  for (const char* c = text; *c && n < (int)sizeof b - 1; ++c)
+    if ((uint8_t)*c >= 0x20 && *c != 0x7f) b[n++] = *c;   // (one line: no control characters)
+  while (n > 0 && b[n - 1] == ' ') --n;
+  b[n] = 0;
+  if (!n) return false;
+  RawPath raw;
+  char p[48];
+  sniprintf(p, sizeof p, "%s/name.txt", l.dir);
+  if (!write_small(p, b)) return false;
+  memcpy(l.label, b, sizeof b);
+  log(CORE_STR("device: slot %d is named %s"), s, l.label);
+  return true;
+}
+
+// Boot: a move into a UID folder cut short finished; slot 0 presumed the Rytm's, in /.rytm/last's folder (the Rytm attached
+// last), else /.rytm; boxes take slots by attach order (docs/device-profiles.md "Several devices"). An older card's
+// /.rytm/device (the last box, read here before two slots) is left as it is and never read.
+CORE_COLD void boot() {
+  finish_moves();
+  Link& l = g_links[0];
+  if (l.held == &kRytm && l.presumed) {
+    resolve(l, &kRytm, 0);
+    l.was_uid = l.uid = 0;
+    if (l.dir[0]) log(CORE_STR("device: slot 0 presumed the Rytm's, %s%s%s"), l.dir, l.label[0] ? ", " : "", l.label);
+  }
+}
 
 CORE_COLD bool leaving() {   // a box left and its slot's services are not reset yet
   for (const Link& l : g_links)
@@ -187,12 +499,16 @@ CORE_COLD bool leaving() {   // a box left and its slot's services are not reset
 // Each holder's folder made once it is sure (a box's at its hello / USB, the Rytm's once she is no longer only presumed): a
 // stock Rytm writes nothing, and since /.sidecar holds the Pi's own files nothing else would make /.rytm (S4)
 static bool s_dir_made[kLinks];
+static void ask_step();
 CORE_COLD bool step(bool settled) {   // (each idle pass: the USB devices that came or went; a slot whose box left freed in time)
   usb_take();   // (core 0's)
+  ask_step();   // the MIDI RPC's DeviceUID asked where no USB gave it (S6)
   for (Link& l : g_links)
     if (l.held && !l.presumed && !s_dir_made[l.index]) {
-      Scope sc(l);   // (in its own Scope: "/.rytm" in the base's would be the base box's folder)
-      Fs().mkdir(l.state ? l.state : "/.rytm");
+      RawPath raw;   // (the card's own paths: its type folder, then its UID folder when it has one)
+      Fs fs;
+      fs.mkdir(type_dir(l.held));
+      if (l.state) fs.mkdir(l.state);
       s_dir_made[l.index] = true;
     }
   if (settled)
@@ -211,20 +527,27 @@ CORE_COLD bool step(bool settled) {   // (each idle pass: the USB devices that c
 // Slot l's holder now (h: a profile, rytm() the Rytm; null: free). Its box is h unless h is the Rytm. A holder takes its folder
 // (its type's; the Rytm's /.rytm). A slot freed keeps its folder until its next holder: a write queued for the box that left (a
 // card job carries its slot, not the folder) still lands in that box's own folder.
-static CORE_COLD void select(Link& l, const Profile* h) {
+static CORE_COLD void select(Link& l, const Profile* h, uint32_t uid) {
   const Profile* p = h == &kRytm ? nullptr : h;
-  if (h == l.held && p == l.box) return;
+  if (h == l.held && p == l.box && (!h || uid == l.uid)) return;
   if (!l.box) rewire();   // (link 0's sender taken while it is still the platform's)
   __atomic_store_n(&l.held, h, __ATOMIC_RELAXED);
   __atomic_store_n(&l.box, p, __ATOMIC_RELAXED);
   l.presumed = false;
   s_dir_made[l.index] = false;   // (step makes the new holder's folder)
-  const char* was = l.state;
-  if (h) l.state = p ? p->state_dir : nullptr, l.was = h, l.parting = l.holding = false;
-  if (l.state && l.state != was) Fs().mkdir(l.state);
+  if (h) {
+    const char* was = l.state;
+    l.uid = l.was_uid = uid;
+    resolve(l, h, uid);   // its folder: its UID's (design 2026-11-26), else its type's last, else the type folder
+    l.was = h, l.parting = l.holding = false;
+    if (l.state && !l.dir[0] && l.state != was) Fs().mkdir(l.state);
+  } else {
+    l.uid = 0;
+  }
   rewire();
   bool moved = rebase();
-  log(CORE_STR("device: slot %d: %s, state in %s"), l.index, h ? h->name : "free", l.state ? l.state : "/.rytm");
+  log(CORE_STR("device: slot %d: %s%s%s, state in %s"), l.index, h ? h->name : "free", l.label[0] && h ? " " : "",
+      l.label[0] && h ? l.label : "", l.state ? l.state : "/.rytm");
   // the box before it: its notes and transport unknown. The single-instance services reset only for the base slot, whose
   // box they serve: a box taking the other slot leaves the base box's clock and locks alone (the slot's own services were
   // reset when its last box left: release)
@@ -246,31 +569,69 @@ static CORE_COLD void route(int t, int slot) {
 
 // usb_attach's reservations (core 0 writes them, the control core takes them in step / claim) and usb_detach's
 static const Profile* volatile s_usb_want[kLinks];
+static volatile uint32_t s_usb_uid[kLinks];   // with s_usb_want: the box's UID (written before it)
 static volatile bool s_usb_gone[kLinks];
-static inline bool kept(const Link& l) { return l.parting || l.holding; }   // (its last holder's still: leaving, or held for it)
-static CORE_COLD bool open_for(const Link& l, const Profile* p) {   // a slot p may take now (no other's reservation)
+static volatile int8_t s_midi_slot[kLinks] = {-1, -1};   // set_midi_slot's
+static inline bool own_kept(const Link& l, const Profile* p, uint32_t uid) {   // kept for box (p, uid): its own slot
+  return kept(l) && l.was == p && (!uid || !l.was_uid || l.was_uid == uid);
+}
+static CORE_COLD bool open_for(const Link& l, const Profile* p, uint32_t uid) {   // a slot (p, uid) may take now (no other's reservation)
   const Profile* w = __atomic_load_n(&s_usb_want[l.index], __ATOMIC_ACQUIRE);
   const Profile* h = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
-  return (!w || w == p) && (!h || (l.presumed && p != &kRytm)) && (!kept(l) || l.was == p);
+  const bool mine = w == p && (!uid || !s_usb_uid[l.index] || s_usb_uid[l.index] == uid);
+  return (!w || mine) && (!h || (l.presumed && p != &kRytm)) && (!kept(l) || own_kept(l, p, uid));
+}
+void set_midi_slot(int t, int s) {
+  if (t >= 0 && t < kLinks) __atomic_store_n(&s_midi_slot[t], (int8_t)(s >= 0 && s < kLinks ? s : -1), __ATOMIC_RELAXED);
+}
+// A known UID for the box holding slot l (it had none: the presumed Rytm, a box by its hello or past its USB's timeout): its
+// folder stays when it is the same (the folder `last` named), else the slot reads its own UID's (select)
+static CORE_COLD void learn_uid(Link& l, uint32_t uid) {
+  if (!uid || l.uid == uid || !l.held) return;
+  char d[24];
+  uid_dir(type_dir(l.held), uid, d, sizeof d);
+  if (!strcmp(d, l.dir)) {
+    l.uid = l.was_uid = uid;
+    resolve(l, l.held, uid);   // (the same folder: its `last` kept, an old layout still there moved in)
+    log(CORE_STR("device: slot %d: its UID %s"), l.index, d);
+    return;
+  }
+  const Profile* h = l.held;
+  const bool presumed = l.presumed;
+  select(l, h, uid);
+  l.presumed = presumed;
 }
 
-CORE_COLD int usb_attach(const Profile* p) {
+CORE_COLD int usb_attach(const Profile* p, uint32_t uid) {
   if (!p) p = &kRytm;
+  // a slot already reserved: this box's when the reservation is (p, uid), another box's (skipped) when not
+  bool other[kLinks] = {};
   for (const Link& l : g_links) {
-    if (__atomic_load_n(&s_usb_want[l.index], __ATOMIC_ACQUIRE) == p) return l.index;
-    if (__atomic_load_n(&l.held, __ATOMIC_RELAXED) != p) continue;
+    const Profile* w = __atomic_load_n(&s_usb_want[l.index], __ATOMIC_ACQUIRE);
+    if (!w) continue;
+    if (w == p && (!uid || !s_usb_uid[l.index] || s_usb_uid[l.index] == uid)) return l.index;
+    other[l.index] = true;
+  }
+  for (const Link& l : g_links) {
+    if (other[l.index]) continue;
+    const Profile* h = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+    if (!(l.presumed && h == p) && !same_box(h, l.uid, p, uid)) continue;
     // its slot already (the Rytm's presumed at boot): reserved for it all the same, so usb_take confirms it (a stock Rytm
     // says no 35: her USB is her hello) and routes her MIDI
+    s_usb_uid[l.index] = uid;
     const Profile* none = nullptr;
     __atomic_compare_exchange_n(&s_usb_want[l.index], &none, p, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
     return l.index;
   }
+  // a box of a type already here, its UID not known: it waits (decided 2026-11-26 point 4); the driver claims no stream for it
+  if (!uid && slot_held_by(p) >= 0) return -1;
   // its own slot first while that is still kept for it (a box that dropped off the bus a moment and came back: it stays where
   // it was, the RA1 re-enumeration), then the lowest free one
   for (int own = 1; own >= 0; --own)
     for (const Link& l : g_links) {
-      if (own && !(kept(l) && l.was == p)) continue;
-      if (!open_for(l, p)) continue;
+      if (own && !own_kept(l, p, uid)) continue;
+      if (!open_for(l, p, uid)) continue;
+      s_usb_uid[l.index] = uid;
       const Profile* none = nullptr;
       if (__atomic_compare_exchange_n(&s_usb_want[l.index], &none, p, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return l.index;
     }
@@ -287,29 +648,52 @@ static CORE_COLD void usb_take() {   // (the control core: step, claim)
     }
     const Profile* w = __atomic_load_n(&s_usb_want[l.index], __ATOMIC_ACQUIRE);
     if (!w) continue;
+    const uint32_t uid = s_usb_uid[l.index];
     if (l.held != w) {
       if (l.held && l.presumed) release(l.index);   // (the presumed Rytm never spoke: the box's USB came first)
-      if (!l.held) select(l, w), log(CORE_STR("device: %s attached (USB): slot %d"), w->name, l.index);
+      if (!l.held) select(l, w, uid), log(CORE_STR("device: %s attached (USB): slot %d"), w->name, l.index);
+    } else {
+      learn_uid(l, uid);   // (the presumed Rytm, or a box that said hello first: its UID now)
     }
-    if (w == &kRytm && l.held == w && s_route[0] < 0) route(0, l.index);   // (her MIDI on the host link: a stock Rytm says no 35)
+    // its MIDI: the transport the Pi's USB says is part of it (set_midi_slot); none said, a Rytm's is the host link's as ever
+    // (a stock Rytm says no 35)
+    if (l.held == w) {
+      int t = -1;
+      for (int k = 0; k < kLinks; ++k)
+        if (s_midi_slot[k] == l.index && s_route[k] < 0) t = k;
+      if (t < 0 && w == &kRytm && s_route[0] < 0 && s_midi_slot[0] < 0) t = 0;
+      if (t >= 0) route(t, l.index);
+      // no UID from its USB: asked by MIDI on its transport (design attach step 2's fallback; the presumed Rytm's too)
+      for (int k = 0; k < kLinks && !l.uid; ++k)
+        if (s_route[k] == l.index) ask_uid(k, w);
+    }
     l.presumed = false;
     __atomic_store_n(&s_usb_want[l.index], (const Profile*)nullptr, __ATOMIC_RELEASE);
   }
 }
 
-CORE_COLD int claim(const Profile* p) {
+CORE_COLD int claim(const Profile* p, uint32_t uid, int hint) {
   if (!p) p = &kRytm;
   usb_take();
-  const int had = slot_held_by(p);
-  if (had >= 0) return g_links[had].presumed = false, had;
+  if (hint >= 0 && hint < kLinks && g_links[hint].held == p) {   // the slot its transport's USB device is (two of a type: theirs)
+    learn_uid(g_links[hint], uid);
+    return g_links[hint].presumed = false, hint;
+  }
+  const int had = slot_of_box(p, uid);
+  if (had >= 0) return learn_uid(g_links[had], uid), g_links[had].presumed = false, had;
+  // a box of a type already here, its UID not known: it waits (decided 2026-11-26 point 4)
+  if (!uid && slot_held_by(p) >= 0) {
+    log(CORE_STR("device: %s: another of its type is here and its UID is not known: it waits"), p->name);
+    return -1;
+  }
   // the presumed Rytm never spoke: the first box to say hello is the first attached, slot 0 is its
   for (Link& l : g_links)
     if (l.presumed && p != &kRytm) release(l.index);
   // the lowest free slot; one whose box left and is still kept only for that same box; none another box's USB has just reserved
   for (int own = 1; own >= 0; --own)   // (its own slot first while that is still kept: usb_attach's)
     for (Link& l : g_links)
-      if (!l.held && (!own || (kept(l) && l.was == p)) && open_for(l, p)) {
-        select(l, p);
+      if (!l.held && (!own || own_kept(l, p, uid)) && open_for(l, p, uid)) {
+        select(l, p, uid);
         log(CORE_STR("device: %s attached: slot %d"), p->name, l.index);
         return l.index;
       }
@@ -380,8 +764,9 @@ CORE_COLD int slot_of(int t, const uint8_t* d, int len) {
     if (!p) return -1;   // (core::gen::sysex_link answers kUnknown / kBadProto)
     if (r >= 0 && g_links[r].held == p) return r;   // (its hello again)
     if (r >= 0 && g_links[r].held && !g_links[r].presumed) release(r);   // another box on this transport now: the one before left
-    const int s = claim(p);
+    const int s = claim(p, 0, s_midi_slot[t]);
     if (s >= 0) route(t, s);
+    else if (slot_held_by(p) >= 0) ask_uid(t, p);   // (one of its type here: its UID says whether it is another, or it waits)
     return s;
   }
   if (d[4] != 0x35) return r;   // (a transport that goes nowhere: only a hello or a Rytm's 35 gives it a slot)
@@ -391,14 +776,90 @@ CORE_COLD int slot_of(int t, const uint8_t* d, int len) {
     return r;
   }
   if (r >= 0) release(r);   // a Rytm on this transport now: the box before it left
-  const int s = claim(&kRytm);
+  const int s = claim(&kRytm, 0, s_midi_slot[t]);
   if (s >= 0) route(t, s);
+  else if (slot_held_by(&kRytm) >= 0) ask_uid(t, &kRytm);
   return s;
 }
 
 CORE_COLD void transport_gone(int t) {   // (the host link's USB MIDI removed: its box left, the transport goes nowhere)
   if (t < 0 || t >= kLinks || s_route[t] < 0) return;
   release(s_route[t]);
+}
+
+// ---- the MIDI RPC DeviceUID (device.h): the fallback when a box's USB did not give its UID
+bool (*g_frozen)(int slot) = nullptr;
+static struct Ask { const Profile* p; uint32_t since, last; bool on; } s_ask[kLinks];
+static uint16_t s_seq = 0x0100;
+static const uint8_t kRpcHead[6] = {0xF0, 0x00, 0x20, 0x3C, 0x10, 0x00};
+CORE_COLD int uid_request(uint16_t seq, uint8_t* m) {
+  const uint8_t msg[5] = {(uint8_t)(seq >> 8), (uint8_t)seq, 0, 0, 0x03};
+  int n = 0;
+  for (uint8_t b : kRpcHead) m[n++] = b;
+  uint8_t top = 0;
+  for (int k = 0; k < 5; ++k) top |= (uint8_t)((msg[k] >> 7) << (6 - k));
+  m[n++] = top;
+  for (int k = 0; k < 5; ++k) m[n++] = msg[k] & 0x7f;
+  m[n++] = 0xF7;
+  return n;
+}
+CORE_COLD bool uid_answer(const uint8_t* d, int len, uint32_t* uid) {
+  if (len < 8 || d[0] != 0xF0 || d[1] != 0x00 || d[2] != 0x20 || d[3] != 0x3C || d[5] != 0x00 || d[len - 1] != 0xF7) return false;
+  if (d[4] == 0x7D || d[4] == 0x07) return false;   // (analoghealth's channel, the Rytm's own dumps)
+  uint8_t m[16];
+  int n = 0;
+  for (int i = 6; i < len - 1 && n < (int)sizeof m; i += 8)   // 8-to-7: a group's top bits first, then up to 7 bytes
+    for (int k = 0; k < 7 && i + 1 + k < len - 1 && n < (int)sizeof m; ++k)
+      m[n++] = (uint8_t)(d[i + 1 + k] | (d[i] & (0x40 >> k) ? 0x80 : 0));
+  if (n < 9 || m[4] != 0x83) return false;
+  *uid = (uint32_t)m[5] << 24 | (uint32_t)m[6] << 16 | (uint32_t)m[7] << 8 | m[8];
+  return *uid != 0;
+}
+CORE_COLD void ask_uid(int t, const Profile* p) {
+  if (t < 0 || t >= kLinks || s_ask[t].on) return;
+  s_ask[t] = Ask{p ? p : &kRytm, now_ms(), 0, true};
+  s_ask[t].last = s_ask[t].since - kAskMs;   // (the first ask at the next pass)
+  log(CORE_STR("device: transport %d: %s's UID asked by MIDI (its USB gave none)"), t, s_ask[t].p->name);
+}
+bool asking(int t) { return t >= 0 && t < kLinks && s_ask[t].on; }
+static CORE_COLD void ask_step() {
+  for (int t = 0; t < kLinks; ++t) {
+    Ask& a = s_ask[t];
+    if (!a.on) continue;
+    const uint32_t now = now_ms();
+    const int s = s_route[t] >= 0 ? s_route[t] : s_midi_slot[t];
+    if (now - a.since >= kAskForMs) {
+      a.on = false;
+      log(CORE_STR("device: transport %d: no UID answer in %u ms: %s"), t, (unsigned)kAskForMs,
+          s >= 0 && g_links[s].held ? "its type's last folder" : "it waits");
+      continue;
+    }
+    if (now - a.last < kAskMs) continue;
+    a.last = now;
+    if (g_frozen && g_frozen(s)) continue;   // never MIDI to a frozen box (nor while the Pi says hold off: usbmidi=os)
+    void (*out)(const uint8_t*, int) = tx(t);
+    if (!out) continue;
+    uint8_t m[16];
+    out(m, uid_request(s_seq++ & 0x3fff, m));
+  }
+}
+// An answer on transport t: the slot it goes to learns its UID, or (a box that waited) one is claimed for it now
+CORE_COLD bool take_answer(int t, const uint8_t* d, int len) {
+  if (t < 0 || t >= kLinks) t = 0;
+  uint32_t uid;
+  if (!uid_answer(d, len, &uid)) return false;
+  Ask& a = s_ask[t];
+  const Profile* p = a.on ? a.p : nullptr;
+  a.on = false;
+  const int r = s_route[t];
+  if (r >= 0 && g_links[r].held) {
+    log(CORE_STR("device: transport %d: its box's UID by MIDI"), t);
+    learn_uid(g_links[r], uid);
+  } else if (p) {
+    const int s = claim(p, uid, s_midi_slot[t]);
+    if (s >= 0) route(t, s);
+  }
+  return true;
 }
 
 CORE_COLD void reset() {
@@ -408,12 +869,14 @@ CORE_COLD void reset() {
   s_route[0] = 0, s_route[1] = -1;
   void (*left)(int) = g_slot_left;
   g_slot_left = nullptr;   // (a test's reset: nothing to tell the services)
-  for (Link& l : g_links) select(l, nullptr), l.state = nullptr, l.was = nullptr, l.parting = l.holding = false, l.out = nullptr;
+  for (Link& l : g_links)
+    select(l, nullptr), l.state = nullptr, l.was = nullptr, l.parting = l.holding = false, l.out = nullptr, l.uid = l.was_uid = 0,
+                        l.dir[0] = l.label[0] = 0;
   select(g_links[0], &kRytm), g_links[0].presumed = true;   // (as at boot)
   g_slot_left = left;
   for (Link& l : g_links) l.out = nullptr;
   s_tx[0] = s_tx[1] = nullptr;
-  for (int k = 0; k < kLinks; ++k) s_usb_want[k] = nullptr, s_usb_gone[k] = false;
+  for (int k = 0; k < kLinks; ++k) s_usb_want[k] = nullptr, s_usb_uid[k] = 0, s_usb_gone[k] = false, s_midi_slot[k] = -1, s_ask[k].on = false;
   hooks.to_rytm = plat;          // back to the platform's sender (taken again: a test may set another)
 }
 
