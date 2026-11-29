@@ -3,7 +3,6 @@
 
 #include <string.h>
 
-#include "../core.h"
 #include "../platform.h"
 
 namespace core {
