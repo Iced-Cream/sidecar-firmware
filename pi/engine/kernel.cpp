@@ -48,6 +48,7 @@ static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build wi
 #include "wifi.h"
 #include "fmt/fmt.h"		// write_atomic (SdWriteWhole)
 #include "stor_pi.h"
+#include "pi_display.h"	// the Pi-attached display (S8k): pidisplay=1
 #include "code_mmu.h"		// shipped code: the code arena's pages
 #include "version.h"
 #include <circle/new.h>
@@ -259,6 +260,8 @@ boolean CKernel::Initialize (void)
 	// the volumes besides the card (stor_pi.h, docs/STORAGE.md): USB drives as they come (core 0's loop); the Pi 5's
 	// NVMe SSD now if one answers (nvme=0 in cmdline.txt skips it)
 	stor_pi::Init (&m_USBHCI, &m_Interrupt, m_Options.GetAppOptionDecimal ("nvme", 1) != 0);
+	// the Pi-attached display (pi_display.h, docs/pi-display.md): a third screen target, off unless pidisplay=1
+	pi_display::Init ();
 	BootStep (7);
 	m_Console.SetCore0Handler (Core0Command, this);	// cpumhz= (and the Sidecar's commands)
 	// USB-C, the computer's side: gadget=sidecar (default: UAC2 + USB MIDI, sidecar_gadget.h), midi (P1's MIDI
@@ -394,6 +397,14 @@ void CKernel::WebHealth (CString *pOut, void *pParam)
 }
 
 // /status's members (core 0: a web task), the generic engine's. Plain reads of state other cores write: a stale value at worst.
+// A Rytm is in slot 0: its stream, or its USB MIDI as the host link (a lone A4's is not). /status's slots and the Pi
+// display's slot names (core 0)
+static boolean RytmPresent (CDevice *pHost)
+{
+	return CObUsb::Box (0) != 0 || (pHost != 0 && usb_box (pHost->GetProperty (CDevice::PropertyVendor),
+							       pHost->GetProperty (CDevice::PropertyProduct)) == UsbBoxHost);
+}
+
 void CKernel::WebStatus (CString *pOut, void *pParam)
 {
 	CKernel *k = (CKernel *) pParam;
@@ -479,9 +490,7 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		char Slots[512];
 		const char *Stream[2];
 		for (unsigned i = 0; i < 2; i++) Stream[i] = CObUsb::Box (i) != 0 && CObUsb::Box (i)->Audio () != 0 ? CObUsb::Box (i)->Audio ()->name : 0;
-		CDevice *pHost = k->m_pMIDI;		// the host link's USB MIDI: a Rytm's, or a lone A4's (UpdateMIDI)
-		const boolean bRytm = CObUsb::Box (0) != 0 || (pHost != 0 && usb_box (pHost->GetProperty (CDevice::PropertyVendor),
-								pHost->GetProperty (CDevice::PropertyProduct)) == UsbBoxHost);
+		const boolean bRytm = RytmPresent (k->m_pMIDI);	// the host link's USB MIDI: a Rytm's, or a lone A4's (UpdateMIDI)
 		if (bridge::slots_json (Slots, sizeof Slots, Stream, bRytm) > 0) { pOut->Append (","); pOut->Append (Slots); }
 		const link1::TStats &L1 = link1::Stats ();	// the second box's USB MIDI (link1.h)
 		s.Format (",\"link1\":{\"device\":%s,\"sysex\":%u,\"bad\":%u,\"sent\":%u,\"sendFail\":%u,\"inLost\":%u,\"outFull\":%u}",
@@ -883,6 +892,7 @@ void CKernel::LogStats (void)
 		if (IP[0]) { CString a; a.Format ("%u.%u.%u.%u", IP[0], IP[1], IP[2], IP[3]); strncpy (ps.ip, (const char *) a, sizeof ps.ip - 1); }
 		bridge::status_pi (ps);
 	}
+	bridge::rytm_present (RytmPresent (m_pMIDI));	// the Pi display's slot 0 name (core/pidisplay)
 	m_Logger.Write (From, LogNotice,
 		"engine: generic | cpu c3 %u.%u %% | pass max %u us | midi %u B (lost %u) sysex %u notes %u | to-host sent %u B %u msgs fail %u dropped %u | %u C",
 		c3 / 10, c3 % 10, s.nMaxPassUs, s.nMidiBytes, s_nMidiInLost, s.nSysEx, s.nNotes,
@@ -1226,6 +1236,7 @@ void CKernel::Run (void)
 		};
 		CardPass ();								// the streams' card requests first (core/msamp/cardq.h)
 		{ mbtrace::Scope Mb (19, 200); stor_pi::Poll (bPlugAndPlay); }		// USB drives in and out, the bench's step (stor_pi.h)
+		pi_display::Poll (bPlugAndPlay);		// the Pi display's touch bound and polled (pidisplay=1 only)
 #if RASPPI >= 5 && !defined (SIDECAR_NO_GADGET)
 		if (m_nTestSecs == 0 || m_bTestCard)
 #endif

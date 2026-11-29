@@ -21,6 +21,7 @@
 #include "locks/locks.h"
 #include "msamp/cardq.h"
 #include "pistatus/pistatus.h"
+#include "pidisplay/pidisplay.h"
 #include "platform.h"
 #include "proc/proc.h"
 #include "route/route.h"
@@ -52,6 +53,12 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   s_card = core::gen::begin();
   core::kv::link::attach_generic();   // 51 STORE records (the card core) and the Pi-side locks (core/kv, core/locks)
   core::kv::link::on_name(name_changed);
+  // a box's 19 / 1A with the Pi display flag (S8h ops, S8k): its registered client opened / closed there, as that box's
+  core::screen::set_pi_display([](const core::screen::Client* c, bool open) {
+    int slot = core::device::cur().index;
+    if (open) core::pidisplay::push(slot, c);
+    else core::pidisplay::close(slot, c);
+  });
   core::screen::attach();     // the screen stack's 51 ops 18..1B (S8h)
   core::pistatus::attach();   // the status reply, 51 1C (S8h)
   core::pistatus::set_provider(core::pistatus::kPi, pi_status_items);
@@ -122,6 +129,37 @@ static void pi_status_items(core::pistatus::Tlv& t) {
   }
   t.num(core::pistatus::kUptime, core::now_ms() / 1000);
 }
+// The Pi-attached display's panel (core 0 at boot -> the control core)
+namespace {
+struct PanelMsg { int w, h; PanelPut put; void* ctx; TouchTake take; };
+Spsc<PanelMsg, 2> g_panel_q;
+core::pidisplay::Panel g_panel;
+TouchTake g_touch_take = nullptr;
+volatile bool g_rytm_present = false;
+// each slot's box for the display: a box that said hello by its short name, slot 0 the Rytm while one is there
+void pidisplay_slots() {
+  for (int k = 0; k < core::device::kLinks && k < core::pidisplay::kSlots; ++k) {
+    const core::device::Profile* p = __atomic_load_n(&core::device::g_links[k].box, __ATOMIC_RELAXED);
+    const char* nm = p ? core::device::short_name(*p) : k == 0 && g_rytm_present ? "Rytm" : nullptr;
+    core::pidisplay::set_slot(k, nm);
+  }
+}
+void pidisplay_tick() {
+  pidisplay_slots();
+  PanelMsg pm;
+  if (g_panel_q.pop(&pm)) {
+    g_panel = core::pidisplay::Panel{pm.w, pm.h, pm.put, pm.ctx};
+    if (core::pidisplay::attach(&g_panel)) g_touch_take = pm.take;
+    else core::log("pi display: %dx%d is too small for the canvas and its keys: off", pm.w, pm.h);
+  }
+  int x, y;
+  bool down;
+  for (int i = 0; i < 4 && g_touch_take && g_touch_take(&x, &y, &down); ++i) core::pidisplay::touch(x, y, down);
+  core::pidisplay::tick(core::now_ms());
+}
+}  // namespace
+void rytm_present(bool on) { g_rytm_present = on; }
+void pidisplay_attach(int w, int h, PanelPut put, void* ctx, TouchTake take) { g_panel_q.push(PanelMsg{w, h, put, ctx, take}); }
 
 void tick() {
   PopupMsg m;
@@ -133,13 +171,21 @@ void tick() {
   AddrMsg a;
   bool have = false;
   while (g_addr_q.pop(&a)) have = true;   // the newest counts
-  if (have) core::screen::set_address(a.ip);
+  if (have) core::screen::set_address(a.ip), core::pidisplay::set_address(a.ip);
   core::gen::tick(core::now_ms());
+  pidisplay_tick();
 }
 
-// The pairing code on the Rytm's screen: 30 s, over an open page (a client's) as well
-bool pair_popup(const char* line) { return core::screen::popup("SIDECAR PAIR CODE", line, core::screen::kPopupMaxMs, true); }
-void pair_popup_end() { core::screen::popup_end(); }
+// The pairing code on the Rytm's screen: 30 s, over an open page (a client's) as well; on the Pi display too, over its
+// top entry (the return value stays the Rytm's: paircode_pi's retry is about the box)
+bool pair_popup(const char* line) {
+  core::pidisplay::popup("SIDECAR PAIR CODE", line, core::screen::kPopupMaxMs);
+  return core::screen::popup("SIDECAR PAIR CODE", line, core::screen::kPopupMaxMs, true);
+}
+void pair_popup_end() {
+  core::pidisplay::popup_end();
+  core::screen::popup_end();
+}
 uint32_t rytm_hellos() { return core::screen::hellos(); }
 bool rytm_greeted() { return core::screen::greeted(); }
 

@@ -49,6 +49,10 @@ constexpr int kMaxClients = 16, kNameLen = 8;
 constexpr uint8_t kNone = 0x7F;
 constexpr uint8_t kCapsStack = 1u << 4;
 constexpr uint8_t kOnPiDisplay = 1;   // 19 / 1A flags bit 0: the Pi display (S8k), not this box's screen
+// Where 19 / 1A with kOnPiDisplay go: the registered client to open (true) or close on the Pi display, for the box whose
+// message it is (the platform: core/pidisplay, slot device::cur()). Null: counted and dropped. Not kept by reset().
+using PiDisplayFn = void (*)(const Client* c, bool open);
+void set_pi_display(PiDisplayFn f);
 int register_client(const Client* c);   // its id, the same one again if already registered; -1: full or null
 void unregister_client(const Client* c);
 bool stack();                           // the box runs the stack (its last hello said bit 4)

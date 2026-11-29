@@ -63,11 +63,15 @@ GENERIC_CORE := $(addprefix $(CORE)/,generic/generic.cpp screen/screen.cpp pista
                 device/digitakt.cpp store/store.cpp msamp/cardq.cpp hooks.cpp ui/canvas.cpp lib/sha256.cpp \
                 host/platform_host.cpp browse/browse.cpp devmidi/devmidi.cpp) \
                 $(wildcard $(CORE)/fmt/*.cpp) $(wildcard $(CORE)/kv/*.cpp) $(wildcard $(CORE)/locks/*.cpp) $(CORE)/route/route.cpp $(CORE)/dsp/dsp.cpp \
-                $(CORE)/code/loader.cpp $(CORE)/code/code.cpp
+                $(CORE)/code/loader.cpp $(CORE)/code/code.cpp $(wildcard $(CORE)/pidisplay/*.cpp)
 build/test_generic_pi: test_generic_pi.cpp ../bridge.cpp ../audio_return.cpp ../audio_return.h ../bridge.h $(GENERIC_CORE) check.h
 	@mkdir -p build
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_UI_TOOLS=1 -I$(CORE)/host -I$(CORE) -I.. \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< ../bridge.cpp ../audio_return.cpp $(GENERIC_CORE)
+# the Pi display through bridge.cpp (S8k): the panel and touch source taken over, touches, the pairing popup, the address
+build/test_pidisplay_pi: test_pidisplay_pi.cpp ../bridge.cpp ../audio_return.cpp ../audio_return.h ../bridge.h $(GENERIC_CORE) check.h
+	@mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_UI_TOOLS=1 -I$(CORE)/host -I$(CORE) -I.. 	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ $< ../bridge.cpp ../audio_return.cpp $(GENERIC_CORE)
 # an A4's mod over link=tcp: the emulator's stream (emu_proto) through MidiIn into the generic core, the answers as 'M'
 build/test_a4_tcp: test_a4_tcp.cpp ../emu_proto.cpp ../emu_proto.h ../midi_in.cpp ../midi_in.h $(GENERIC_CORE) check.h
 	@mkdir -p build

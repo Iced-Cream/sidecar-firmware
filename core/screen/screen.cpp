@@ -389,6 +389,15 @@ bool want(const Client* c, bool on) {
   return false;
 }
 bool attach() { return kv::link::on_ops(0x18, 0x1B, store_op); }
+namespace {
+PiDisplayFn g_pi_display = nullptr;
+// 19 / 1A for the Pi display: the box's own stack left alone
+void on_pi_display(uint8_t id, bool open) {
+  s.sst.pi_display++;
+  if (g_pi_display && id < kMaxClients && s.reg[id]) g_pi_display(s.reg[id], open);
+}
+}  // namespace
+void set_pi_display(PiDisplayFn f) { g_pi_display = f; }
 bool is_stack_op(uint8_t op) { return op >= 0x18 && op <= 0x1B; }
 bool store_op(const uint8_t* m, int n) {
   if (n < 8 || m[4] != 0x51 || m[5] != 1 || m[n - 1] != 0xF7 || !is_stack_op(m[6])) return false;
@@ -401,12 +410,12 @@ bool store_op(const uint8_t* m, int n) {
       return true;
     case 0x19:   // SCRTOP <id | 7F> [<flags>]
       if (nb < 1 || nb > 2 || (b[0] >= kMaxClients && b[0] != kNone)) break;
-      if (nb == 2 && (b[1] & kOnPiDisplay)) { s.sst.pi_display++; return true; }   // S8k's: counted, ignored here
+      if (nb == 2 && (b[1] & kOnPiDisplay)) { if (b[0] != kNone) on_pi_display(b[0], true); else s.sst.pi_display++; return true; }
       set_top(b[0]);
       return true;
     case 0x1A:   // SCRCLOSED <id> [<flags>]
       if (nb < 1 || nb > 2 || b[0] >= kMaxClients) break;
-      if (nb == 2 && (b[1] & kOnPiDisplay)) { s.sst.pi_display++; return true; }
+      if (nb == 2 && (b[1] & kOnPiDisplay)) { on_pi_display(b[0], false); return true; }
       close_client(b[0]);
       s.sst.closed++;
       return true;
