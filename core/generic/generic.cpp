@@ -88,6 +88,7 @@ void slot_left(int s) {
   if (s < 0 || s >= device::kLinks) return;
   clock::slot(s < clock::kSlots ? s : 0).reset();
   noteroute::reset(s);
+  browse::slot_left(s);   // its card browse ask, unanswered (S8 gap 3)
   screen::slot_left();   // its screen's open clients closed, as at boot (S8h: one screen a slot)
   slot_gone(s);   // its route points, DSP slots and processors (S8d)
   for (SlotFn f : g_slot_fn) if (f) f(s);   // its locks and STORE (S8a)
