@@ -11,6 +11,7 @@
 #include "../bulk/bulk.h"
 #include "../bundle/service.h"
 #include "../route/route.h"
+#include "../device/device.h"
 #include "kv.h"
 #include "kv_card.h"
 #include <string.h>
@@ -102,8 +103,8 @@ bool from_host(const uint8_t* m, int n) {
   if (n < 8 || m[4] != kCmd) return false;
   ++s_st.in;
   if (locks::is_lock_op(m[6])) return locks::sysex(m, n);   // the control core's own: the ticks arrive here too
-  if (route::is_route_op(m[6])) return route::sysex(m, n);   // the control core's too: answers go out in host_step
-  if (dsp::is_dsp_op(m[6])) return dsp::sysex(m, n);         // the graphs' blocks (core/dsp): the control core's too
+  if (route::is_route_op(m[6])) return route::sysex(device::cur().index, m, n);   // the box in hand's route: answers in host_step
+  if (dsp::is_dsp_op(m[6])) return dsp::sysex(device::cur().index, m, n);         // its graphs' blocks (core/dsp)
   if (code::is_code_op(m[6])) {                              // shipped code (core/code): the card core's but the fast path
     int r = code::from_host(m, n);
     if (r != 1) return r == 0;
@@ -125,7 +126,7 @@ bool from_host(const uint8_t* m, int n) {
   if (m[6] == kOpName) return name(m, n);                    // the control core's too: nothing on the card
   // the companion's HELLO starts its session: the sets it declared before are gone with it (it declares them again
   // once answered). Here and not at the screen's 35, which may come after the HELLO and would wipe the new sets.
-  if (m[6] == kOpHello) locks::reset(), route::reset(), dsp::reset(), code::hello();   // route points, graphs, code owners too
+  if (m[6] == kOpHello) locks::reset(), route::reset(device::cur().index), dsp::reset(device::cur().index), code::hello();   // route points, graphs, code owners too
   if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
   return true;
 }
@@ -162,8 +163,11 @@ int host_step(int max_msgs) {
   uint8_t a[160];   // a bulk 6D CHUNK
   dsp::poll();   // FREEs move on: fade, release, destroy
   code::poll();  // blobs the card core read are loaded; drops, crash marks
-  for (int an; k < max_msgs && (an = route::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
-  for (int an; k < max_msgs && (an = dsp::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  for (int b = 0; b < route::kBoxes; ++b) {   // each box's route and DSP answers, to that box (device::Scope)
+    device::Scope sc(device::g_links[b]);
+    for (int an; k < max_msgs && (an = route::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+    for (int an; k < max_msgs && (an = dsp::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  }
   for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = bundle::service::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
@@ -178,7 +182,7 @@ int host_step(int max_msgs) {
   return k;
 }
 
-void hello() { locks::reset(); route::reset(); dsp::reset(); code::hello(); }
+void hello() { locks::reset(); route::reset(device::cur().index); dsp::reset(device::cur().index); code::hello(); }
 Stats stats() { return s_st; }
 StoreStats store_stats() {
   const Service::Counts c = s_svc.counts();
@@ -188,7 +192,18 @@ StoreStats store_stats() {
 
 static bool store_fn(const uint8_t* d, int len) { return d[4] == kCmd && (from_host(d, len), true); }
 // a link reset for another box: the sets go; the Rytm's 35 is not the store session's start (the HELLO is)
-static void link_fn(const char* why) { if (!why || strcmp(why, "hello")) hello(); }
+// A link reset of the link in hand (device::cur(): the box's link went, or another box took the slot): its lock sets go,
+// and its route points and DSP slots (per box, S8d). The Rytm's 35 is not the store session's start (the HELLO is). A move
+// of the base slot ("base": another box takes the base-slot-only services) resets the lock sets only: both boxes' points
+// and slots stay theirs.
+static void link_fn(const char* why) {
+  if (why && !strcmp(why, "hello")) return;
+  locks::reset();
+  code::hello();
+  if (why && !strcmp(why, "base")) return;
+  route::reset(device::cur().index);
+  dsp::reset(device::cur().index);
+}
 bool attach_generic() {
   gen::set_store(store_fn);
   bool ok = gen::on_link(link_fn);

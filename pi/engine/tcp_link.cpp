@@ -9,8 +9,17 @@
 #include <circle/util.h>
 
 #include "audio_return.h"	// the generic engine: what the processor slots add (silence otherwise)
+#include "device/device.h"
 #include "shared.h"
 #include "sidecar_gadget.h"
+
+// The emulated box's link slot (its route and processor slots, audio_return.h per box): the base slot, the one box a TCP link
+// serves (the Rytm's slot 0, or slot 1 when the emulated box is another box)
+static int LinkBox (void)
+{
+	const core::device::Link *pBase = core::device::g_base;
+	return pBase != 0 ? pBase->index : 0;
+}
 
 static const char From[] = "tcp";
 static const u8 HelloMidi = 1, HelloNoR = 2, HelloVoices = 4;		// oblink.rs's hello bits
@@ -99,7 +108,7 @@ void CTcpTransport::Adopt (CSocket *pSocket)
 	m_nWanted = 0;
 	m_nWaitSince = 0;
 	m_nConnects++;
-	aret::Reset ();
+	aret::Reset (LinkBox ());
 	g_nStreams = g_nStreams + 1, g_nFramesSinceReset = 0;
 	u8 h[3];
 	int nHello = emu_hello (h, HelloFlags);
@@ -283,7 +292,7 @@ void CTcpTransport::SendFrames (void)
 		static s32 F[MaxFramesPerMessage][aret::kChannels];
 		memset (F, 0, sizeof F[0] * k);
 		for (unsigned f = 0; f < k; f += aret::kMaxFrames)
-			aret::Fill (F + f, k - f < (unsigned) aret::kMaxFrames ? (int) (k - f) : aret::kMaxFrames);
+			aret::Fill (LinkBox (), F + f, k - f < (unsigned) aret::kMaxFrames ? (int) (k - f) : aret::kMaxFrames);
 		unsigned nLen = emu_frames_head (m_Tx, 'A', k);
 		for (unsigned f = 0; f < k; f++)
 			for (int c = 0; c < aret::kChannels; c++)

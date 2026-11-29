@@ -30,12 +30,12 @@ static void run() {   // one render block: the queued params land before process
   proc::Block b;
   for (int c = 0; c < proc::kChannels; ++c) { b.in[c] = buf[c]; b.out[c] = buf[c]; }
   b.frames = 32;
-  proc::process(b);
+  proc::process(0, b);
 }
 
 int main() {
   Probe pr;
-  CHECK(proc::register_slot(2, &pr));
+  CHECK(proc::register_slot(0, 2, &pr));
   CHECK(locks::attach());
   auto lk = [](std::vector<uint8_t> body) { auto m = msg(0x51, body); return locks::sysex(m.data(), (int)m.size()); };
   // a set on the FX track feeding slot 2's params 8..9; base 20 / 21; a lock on step 3, param 0 = 90
@@ -61,14 +61,14 @@ int main() {
   CHECK(pr.v[8] == 90);
   // target 4 (the route's gains): a tick's values are stamped with its block, nothing after the tick is
   auto r = msg(0x51, {route::kRoute, 1, 6, 3, 0, 0, 0});
-  CHECK(route::sysex(r.data(), (int)r.size()) && route::point(0).open);
+  CHECK(route::sysex(0, r.data(), (int)r.size()) && route::point(0, 0).open);
   CHECK(lk({locks::kSet, 1, 1, route::kTarget, 0, 1}));
   CHECK(lk({locks::kLock, 1, 0, 0, 8192 >> 7, 8192 & 0x7F}));
-  uint32_t timed = route::stats().timed;
+  uint32_t timed = route::stats(0).timed;
   t = msg(0x2C, {0, 0, 8, 0, 1, 1, 0, 16, 2, 1});
   CHECK(clock::sysex(t.data(), (int)t.size()));
-  CHECK(route::point(0).gain == 8192 && route::stats().timed == timed + 1);
-  CHECK(route::set_gain(0, 0) && route::stats().timed == timed + 1);
+  CHECK(route::point(0, 0).gain == 8192 && route::stats(0).timed == timed + 1);
+  CHECK(route::set_gain(0, 0, 0) && route::stats(0).timed == timed + 1);
   printf("test_locks_bind: PASS\n");
   return 0;
 }

@@ -86,13 +86,5 @@ SlotView slot(int box, int s);
 struct Stats { uint32_t placed, freed, refused, infos, ops_bad; int last_refused; int used; };
 Stats stats(int box);
 
-// ---- box 0's, for the callers not yet per box (core/kv/link, the Pi's bridge). Temporary: deleted with the
-// audio_return.h hookup after S2 (two links), so the compiler lists every caller left. ----
-inline bool sysex(const uint8_t* m, int n) { return sysex(0, m, n); }
-inline int take_answer(uint8_t* out, int cap) { return take_answer(0, out, cap); }
-inline void reset() { reset(0); }
-inline SlotView slot(int s) { return slot(0, s); }
-inline Stats stats() { return stats(0); }
-
 }  // namespace dsp
 }  // namespace core

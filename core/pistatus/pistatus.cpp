@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "clock/clock.h"
+#include "device/device.h"
 #include "hooks.h"
 #include "kv/link.h"
 #include "locks/locks.h"
@@ -27,10 +28,11 @@ void this_box(Tlv& t) {
   int sets = 0;
   for (int i = 0; i < locks::kSets; ++i) sets += locks::declared(i);
   t.num(kLockSets, (uint32_t)sets);
-  int open = route::stats().open;
+  const int box = device::cur().index;   // the asking box's route and processor slots (per box, S8d)
+  int open = route::stats(box).open;
   t.num(kRoutePoints, (uint32_t)(open > 0 ? open : 0));
   int slots = 0;
-  for (int i = 0; i < proc::kSlots; ++i) slots += proc::slot(i) != nullptr;
+  for (int i = 0; i < proc::kSlots; ++i) slots += proc::slot(box, i) != nullptr;
   t.num(kProcSlots, (uint32_t)slots);
   double bpm = clock::bpm();
   if (bpm > 0 || clock::pattern() >= 0) {

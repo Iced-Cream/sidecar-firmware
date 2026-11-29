@@ -127,27 +127,5 @@ Stats stats(int box);
 const char* in_name(int box, int c);
 const char* out_name(int box, int c);
 
-// ---- box 0's, for the callers not yet per box (core/kv/link, core/locks/locks_bind, core/dsp's FREE, the Pi's
-// audio_return / bridge / kernel). Temporary: deleted with the audio_return.h hookup after S2 (two links), so the
-// compiler lists every caller left. ----
-inline bool sysex(const uint8_t* m, int n) { return sysex(0, m, n); }
-inline int take_answer(uint8_t* out, int cap) { return take_answer(0, out, cap); }
-inline bool set_gain(int point, int value14) { return set_gain(0, point, value14); }
-inline void stamp(int64_t block) { stamp(0, block); }
-inline int64_t frames() { return frames(0); }
-inline void reset() { reset(0); }
-inline bool any() { return any(0); }
-inline void process_in(const float* const* in, float* const* out, float* const* sin, int n) { process_in(0, in, out, sin, n); }
-inline void order(uint8_t* slots) { order(0, slots); }
-inline void process_slot(int s, const float* const* sout, float* const* out, float* const* sin, int n) { process_slot(0, s, sout, out, sin, n); }
-inline void end_block(int n) { end_block(0, n); }
-inline void process(const float* const* in, float* const* out, int n) { process(0, in, out, n); }
-inline void close_slot(int s) { close_slot(0, s); }
-inline bool slot_quiet(int s) { return slot_quiet(0, s); }
-inline Point point(int p) { return point(0, p); }
-inline Stats stats() { return stats(0); }
-inline const char* in_name(int c) { return in_name(0, c); }
-inline const char* out_name(int c) { return out_name(0, c); }
-
 }  // namespace route
 }  // namespace core

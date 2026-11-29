@@ -65,11 +65,11 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   core::pistatus::attach();   // the status reply, 51 1C (S8h)
   core::pistatus::set_provider(core::pistatus::kPi, pi_status_items);
   // the DSP library's slots (core/dsp): one arena from the heap at boot, a fixed MB per slot, so PLACE never allocates
-  const size_t n = (size_t)core::dsp::kSlots * core::dsp::kSlotBytes;
+  const size_t n = core::dsp::kArenaSlots * core::dsp::kSlotBytes;   // every box's slots (S8d)
   uint8_t* a = new uint8_t[n + 64];
   bool dsp_ok = core::dsp::begin((void*)(((uintptr_t)a + 63) & ~(uintptr_t)63), n);
-  core::log("dsp: %d blocks in the library, %d slots x %u KB %s", core::dsp::library_size(), core::dsp::kSlots,
-            (unsigned)(core::dsp::kSlotBytes >> 10), dsp_ok ? "ready" : "NOT ready");
+  core::log("dsp: %d blocks in the library, %d boxes x %d slots x %u KB %s", core::dsp::library_size(), core::dsp::kBoxes,
+            core::dsp::kSlots, (unsigned)(core::dsp::kSlotBytes >> 10), dsp_ok ? "ready" : "NOT ready");
   // shipped code (core/code): the code arena (64 KB pages, the board makes them executable per blob) and the card
   // core's two blob buffers, from the heap at boot
   const size_t ca = core::code::kArenaBytes, u = core::code::kUnit;
@@ -201,6 +201,7 @@ bool rytm_greeted() { return core::screen::greeted(); }
 void rytm_resync() { core::screen::resync(); }
 void rytm_gone() {
   core::device::transport_gone(0);   // a lone A4 as the host link (kernel.cpp UpdateMIDI): slot 1 free, the transport slot 0's
+  core::device::Scope s0(core::device::g_links[0]);   // the reset is slot 0's (the Rytm's route and slots close; S8d)
   core::link_reset("the Rytm's USB MIDI removed");
 }
 
@@ -243,12 +244,63 @@ const char* machine_name(int) { return "-"; }
 uint32_t machine_gen(int) { return 0; }
 uint32_t to_host_dropped() { return core::to_rytm_dropped(); }
 
+// one box's route (core/route) for /status, opened by head and left open (the caller closes it): counts, then each open
+// point as [point, owner, src, dst, gain]. 0: no room.
+static int route_json(char* out, int cap, int box, const char* head) {
+  const core::route::Stats rs = core::route::stats(box);
+  int n = sniprintf(out, cap, "%s\"open\":%d,\"routed\":%lu,\"moved\":%lu,\"closed\":%lu,\"refused\":%lu,"
+                    "\"lastRefused\":%d,\"gains\":%lu,\"bad\":%lu,\"timed\":%lu,\"late\":%lu,\"resyncs\":%lu,"
+                    "\"lead\":%d,\"spread\":%d,\"points\":[", head, rs.open, (unsigned long)rs.routed,
+                    (unsigned long)rs.moved, (unsigned long)rs.closed, (unsigned long)rs.refused,
+                    rs.refused ? rs.last_refused : -1, (unsigned long)rs.gains, (unsigned long)rs.ops_bad,
+                    (unsigned long)rs.timed, (unsigned long)rs.late, (unsigned long)rs.resyncs, rs.lead, rs.spread);
+  if (n <= 0 || n >= cap) return 0;
+  // the first kListed open points (two boxes' 64 each would not fit /status's buffer); "more": the open points left out
+  constexpr int kListed = 16;
+  int listed = 0;
+  for (int i = 0; i < core::route::kPoints && listed < kListed; ++i) {
+    const core::route::Point p = core::route::point(box, i);
+    if (!p.open) continue;
+    int m = sniprintf(out + n, cap - n, "%s[%d,%u,%u,%u,%u]", listed ? "," : "", i, (unsigned)p.owner, (unsigned)p.src,
+                      (unsigned)p.dst, (unsigned)p.gain);
+    if (m <= 0 || m >= cap - n) return 0;
+    n += m;
+    ++listed;
+  }
+  int m = sniprintf(out + n, cap - n, "],\"more\":%d", rs.open > listed ? rs.open - listed : 0);
+  if (m <= 0 || m >= cap - n) return 0;
+  return n + m;
+}
+// one box's DSP slots (core/dsp) for /status, opened by head and left open: counts, then each used slot as
+// [slot, owner, "block", state]. 0: no room.
+static int dsp_json(char* out, int cap, int box, const char* head) {
+  const core::dsp::Stats ds = core::dsp::stats(box);
+  int n = sniprintf(out, cap, "%s\"used\":%d,\"placed\":%lu,\"freed\":%lu,\"refused\":%lu,"
+                    "\"lastRefused\":%d,\"infos\":%lu,\"bad\":%lu,\"slots\":[", head, ds.used, (unsigned long)ds.placed,
+                    (unsigned long)ds.freed, (unsigned long)ds.refused, ds.refused ? ds.last_refused : -1,
+                    (unsigned long)ds.infos, (unsigned long)ds.ops_bad);
+  if (n <= 0 || n >= cap) return 0;
+  bool first = true;
+  for (int i = 0; i < core::dsp::kSlots; ++i) {
+    const core::dsp::SlotView v = core::dsp::slot(box, i);
+    if (v.state == core::dsp::kEmpty) continue;
+    int m = sniprintf(out + n, cap - n, "%s[%d,%u,\"%s\",%d]", first ? "" : ",", i, (unsigned)v.owner, v.block, (int)v.state);
+    if (m <= 0 || m >= cap - n) return 0;
+    n += m;
+    first = false;
+  }
+  int m = sniprintf(out + n, cap - n, "]");
+  if (m <= 0 || m >= cap - n) return 0;
+  return n + m;
+}
+
+// /status's generic members: the router's counts, the Rytm's clock, the record store (kv) and the locks, the processor
 // /status's generic members: the router's counts, the base slot's clock and each slot's, the record store (kv) and the locks, the processor
 // slots, the remote screen
 int generic_json(char* out, int cap) {
   const core::gen::Stats g = core::gen::stats();
   const core::clock::Stats c = core::clock::stats();
-  const core::proc::Stats p = core::proc::stats();
+  const core::proc::Stats p = core::proc::stats(0);
   const core::screen::Stats s = core::screen::stats();
   const core::browse::Stats bs = core::browse::stats();
   const core::devmidi::Stats ds = core::devmidi::stats();
@@ -284,21 +336,26 @@ int generic_json(char* out, int cap) {
     if (w < 0 || w >= (int)sizeof clocks - ck) break;
     ck += w;
   }
-  char slots[256];
-  int k = 0;
-  slots[0] = 0;
-  for (int i = 0; i < core::proc::kSlots; ++i) {
-    const core::proc::Proc* q = core::proc::slot(i);
-    const char* nm = q ? q->name() : nullptr;
-    int w = sniprintf(slots + k, sizeof slots - k, "%s%s%s%s", i ? "," : "", nm ? "\"" : "", nm ? nm : "null", nm ? "\"" : "");
-    if (w < 0 || w >= (int)sizeof slots - k) break;
-    k += w;
+  // the processor slots, per box: "slots" slot 0's (as before), "slot1" the other box's
+  char slots[core::proc::kBoxes][192];
+  for (int b = 0; b < core::proc::kBoxes; ++b) {
+    int k = 0;
+    slots[b][0] = 0;
+    for (int i = 0; i < core::proc::kSlots; ++i) {
+      const core::proc::Proc* q = core::proc::slot(b, i);
+      const char* nm = q ? q->name() : nullptr;
+      int w = sniprintf(slots[b] + k, sizeof slots[b] - k, "%s%s%s%s", i ? "," : "", nm ? "\"" : "", nm ? nm : "null", nm ? "\"" : "");
+      if (w < 0 || w >= (int)sizeof slots[b] - k) break;
+      k += w;
+    }
   }
+  const core::proc::Stats p1 = core::proc::stats(1);
   int n = sniprintf(out, cap,
                     "\"generic\":{\"project\":\"%s\",\"projectId\":%lu,\"messages\":%lu,\"dropped\":%lu,\"lastDropped\":%u,\"hellos\":%lu,\"foreign\":%lu,\"otherSlot\":%lu},"
                     "\"clock\":{\"slot\":%d,\"transport\":%d,\"pattern\":%d,\"queued\":%d,\"bpm10\":%d,\"ticks\":%lu,\"states\":%lu,\"bad\":%lu},"
                     "\"clocks\":[%s],"
-                    "\"proc\":{\"slots\":[%s],\"params\":%lu,\"dropped\":%lu,\"blocks\":%lu},"
+                    "\"proc\":{\"slots\":[%s],\"params\":%lu,\"dropped\":%lu,\"blocks\":%lu,"
+                    "\"slot1\":{\"slots\":[%s],\"params\":%lu,\"dropped\":%lu,\"blocks\":%lu}},"
                     "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"caps\":%d,\"hellos\":%lu,\"opens\":%lu,\"frames\":%lu,"
                     "\"popups\":%lu,\"bad\":%lu},"
                     "\"devmidi\":{\"devices\":[%s],\"thru\":%s,\"messages\":%lu,\"forwarded\":%lu,\"toSlots\":%lu},"
@@ -306,8 +363,9 @@ int generic_json(char* out, int cap) {
                     pname, (unsigned long)pid, (unsigned long)g.messages, (unsigned long)g.dropped, (unsigned)g.last_dropped,
                     (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot, core::clock::base_slot(), (int)core::clock::transport(), (int)core::clock::pattern(),
                     (int)core::clock::queued(), (int)(core::clock::bpm() * 10.0 + 0.5), (unsigned long)c.ticks, (unsigned long)c.states,
-                    (unsigned long)c.bad, clocks, slots, (unsigned long)p.params, (unsigned long)p.dropped,
-                    (unsigned long)p.blocks, core::screen::open() ? "true" : "false",
+                    (unsigned long)c.bad, clocks, slots[0], (unsigned long)p.params, (unsigned long)p.dropped,
+                    (unsigned long)p.blocks, slots[1], (unsigned long)p1.params, (unsigned long)p1.dropped,
+                    (unsigned long)p1.blocks, core::screen::open() ? "true" : "false",
                     core::screen::client() ? "\"" : "", core::screen::client() ? core::screen::client()->name : "null",
                     core::screen::client() ? "\"" : "", core::screen::caps(), (unsigned long)core::screen::hellos(),
                     (unsigned long)s.opens, (unsigned long)s.frames, (unsigned long)core::screen::popups(),
@@ -327,49 +385,21 @@ int generic_json(char* out, int cap) {
                     (unsigned long)lk.values);
   if (m <= 0 || m >= cap - n) return 0;
   n += m;
-  // the route (core/route): counts, then each open point as [point, owner, src, dst, gain]
-  const core::route::Stats rs = core::route::stats();
-  m = sniprintf(out + n, cap - n, ",\"route\":{\"open\":%d,\"routed\":%lu,\"moved\":%lu,\"closed\":%lu,\"refused\":%lu,"
-                "\"lastRefused\":%d,\"gains\":%lu,\"bad\":%lu,\"timed\":%lu,\"late\":%lu,\"resyncs\":%lu,"
-                "\"lead\":%d,\"spread\":%d,\"points\":[", rs.open, (unsigned long)rs.routed,
-                (unsigned long)rs.moved, (unsigned long)rs.closed, (unsigned long)rs.refused,
-                rs.refused ? rs.last_refused : -1, (unsigned long)rs.gains, (unsigned long)rs.ops_bad,
-                (unsigned long)rs.timed, (unsigned long)rs.late, (unsigned long)rs.resyncs, rs.lead, rs.spread);
-  if (m <= 0 || m >= cap - n) return 0;
+  // the route and the DSP slots, per box: slot 0's members as before, the other box's in their "slot1"
+  m = route_json(out + n, cap - n, 0, ",\"route\":{");
+  if (m <= 0) return 0;
   n += m;
-  bool first = true;
-  for (int i = 0; i < core::route::kPoints; ++i) {
-    const core::route::Point p = core::route::point(i);
-    if (!p.open) continue;
-    m = sniprintf(out + n, cap - n, "%s[%d,%u,%u,%u,%u]", first ? "" : ",", i, (unsigned)p.owner, (unsigned)p.src,
-                  (unsigned)p.dst, (unsigned)p.gain);
-    if (m <= 0 || m >= cap - n) return 0;
-    n += m;
-    first = false;
-  }
-  m = sniprintf(out + n, cap - n, "]}");
-  if (m <= 0 || m >= cap - n) return 0;
+  m = route_json(out + n, cap - n, 1, ",\"slot1\":{");
+  if (m <= 0 || m + 3 >= cap - n) return 0;
   n += m;
-  // the DSP library's slots (core/dsp): counts, then each used slot as [slot, owner, "block", state]
-  const core::dsp::Stats ds2 = core::dsp::stats();
-  m = sniprintf(out + n, cap - n, ",\"dsp\":{\"used\":%d,\"placed\":%lu,\"freed\":%lu,\"refused\":%lu,"
-                "\"lastRefused\":%d,\"infos\":%lu,\"bad\":%lu,\"slots\":[", ds2.used, (unsigned long)ds2.placed,
-                (unsigned long)ds2.freed, (unsigned long)ds2.refused, ds2.refused ? ds2.last_refused : -1,
-                (unsigned long)ds2.infos, (unsigned long)ds2.ops_bad);
-  if (m <= 0 || m >= cap - n) return 0;
+  out[n++] = '}', out[n++] = '}', out[n] = 0;   // slot1's, then the member's
+  m = dsp_json(out + n, cap - n, 0, ",\"dsp\":{");
+  if (m <= 0) return 0;
   n += m;
-  first = true;
-  for (int i = 0; i < core::dsp::kSlots; ++i) {
-    const core::dsp::SlotView v = core::dsp::slot(i);
-    if (v.state == core::dsp::kEmpty) continue;
-    m = sniprintf(out + n, cap - n, "%s[%d,%u,\"%s\",%d]", first ? "" : ",", i, (unsigned)v.owner, v.block, (int)v.state);
-    if (m <= 0 || m >= cap - n) return 0;
-    n += m;
-    first = false;
-  }
-  m = sniprintf(out + n, cap - n, "]}");
-  if (m <= 0 || m >= cap - n) return 0;
+  m = dsp_json(out + n, cap - n, 1, ",\"slot1\":{");
+  if (m <= 0 || m + 3 >= cap - n) return 0;
   n += m;
+  out[n++] = '}', out[n++] = '}', out[n] = 0;   // slot1's, then the member's
   // shipped code (core/code): counts, the card cache, then each loaded blob as ["NAME", "sha prefix", owner, users, bytes]
   const core::code::Stats cs = core::code::stats();
   m = sniprintf(out + n, cap - n, ",\"code\":{\"offers\":%lu,\"fast\":%lu,\"loaded\":%lu,\"unloaded\":%lu,"
@@ -456,46 +486,64 @@ bool generic_command(const char* p, char* out, int cap) {
               (unsigned long)l.values);
     return true;
   }
+  // route / proc / dsp: slot 0's as before, then " | slot 1: ..." while the other box has anything there (S8d, per box)
   if (!strcmp(p, "route")) {   // the route's points: "3 SD>MAIN L 0 dB (owner 6)"
-    const core::route::Stats r = core::route::stats();
-    int n = sniprintf(out, cap, "route: %d open, routed %lu moved %lu closed %lu refused %lu (last %d) gains %lu bad %lu",
-                      r.open, (unsigned long)r.routed, (unsigned long)r.moved, (unsigned long)r.closed,
-                      (unsigned long)r.refused, r.refused ? r.last_refused : -1, (unsigned long)r.gains,
-                      (unsigned long)r.ops_bad);
-    for (int i = 0; i < core::route::kPoints && n > 0 && n < cap; ++i) {
-      const core::route::Point q = core::route::point(i);
-      if (!q.open) continue;
-      int w = sniprintf(out + n, cap - n, "; %d %s>%s gain %u (owner %u)", i, core::route::in_name(q.src),
-                        core::route::out_name(q.dst), (unsigned)q.gain, (unsigned)q.owner);
+    int n = 0;
+    for (int b = 0; b < core::route::kBoxes && n >= 0 && n < cap; ++b) {
+      const core::route::Stats r = core::route::stats(b);
+      if (b && !r.open && !r.routed) break;
+      int w = sniprintf(out + n, cap - n, "%sroute: %d open, routed %lu moved %lu closed %lu refused %lu (last %d) gains %lu bad %lu",
+                        b ? " | slot 1 " : "", r.open, (unsigned long)r.routed, (unsigned long)r.moved, (unsigned long)r.closed,
+                        (unsigned long)r.refused, r.refused ? r.last_refused : -1, (unsigned long)r.gains, (unsigned long)r.ops_bad);
       if (w < 0) break;
       n += w;
+      for (int i = 0; i < core::route::kPoints && n < cap; ++i) {
+        const core::route::Point q = core::route::point(b, i);
+        if (!q.open) continue;
+        w = sniprintf(out + n, cap - n, "; %d %s>%s gain %u (owner %u)", i, core::route::in_name(b, q.src),
+                      core::route::out_name(b, q.dst), (unsigned)q.gain, (unsigned)q.owner);
+        if (w < 0) break;
+        n += w;
+      }
     }
     return true;
   }
   if (!strcmp(p, "proc")) {
-    const core::proc::Stats s = core::proc::stats();
-    int n = sniprintf(out, cap, "proc: params %lu dropped %lu blocks %lu, slots", (unsigned long)s.params,
-                      (unsigned long)s.dropped, (unsigned long)s.blocks);
-    for (int i = 0; i < core::proc::kSlots && n > 0 && n < cap; ++i) {
-      const core::proc::Proc* q = core::proc::slot(i);
-      int w = sniprintf(out + n, cap - n, " %d:%s", i, q ? q->name() : "-");
+    int n = 0;
+    for (int b = 0; b < core::proc::kBoxes && n >= 0 && n < cap; ++b) {
+      const core::proc::Stats s = core::proc::stats(b);
+      if (b && !core::proc::any(b) && !s.blocks) break;
+      int w = sniprintf(out + n, cap - n, "%sproc: params %lu dropped %lu blocks %lu, slots", b ? " | slot 1 " : "",
+                        (unsigned long)s.params, (unsigned long)s.dropped, (unsigned long)s.blocks);
       if (w < 0) break;
       n += w;
+      for (int i = 0; i < core::proc::kSlots && n < cap; ++i) {
+        const core::proc::Proc* q = core::proc::slot(b, i);
+        w = sniprintf(out + n, cap - n, " %d:%s", i, q ? q->name() : "-");
+        if (w < 0) break;
+        n += w;
+      }
     }
     return true;
   }
   if (!strcmp(p, "dsp")) {   // the DSP library's slots: "0 DELAY (owner 6)", a fading one "3 FILTER (owner 6, fading)"
-    const core::dsp::Stats d = core::dsp::stats();
-    int n = sniprintf(out, cap, "dsp: %d used, placed %lu freed %lu refused %lu (last %d) infos %lu bad %lu",
-                      d.used, (unsigned long)d.placed, (unsigned long)d.freed, (unsigned long)d.refused,
-                      d.refused ? d.last_refused : -1, (unsigned long)d.infos, (unsigned long)d.ops_bad);
     static const char* const kState[] = {"", "", ", fading", ", releasing"};
-    for (int i = 0; i < core::dsp::kSlots && n > 0 && n < cap; ++i) {
-      const core::dsp::SlotView v = core::dsp::slot(i);
-      if (v.state == core::dsp::kEmpty) continue;
-      int w = sniprintf(out + n, cap - n, "; %d %s (owner %u%s)", i, v.block, (unsigned)v.owner, kState[v.state & 3]);
+    int n = 0;
+    for (int b = 0; b < core::dsp::kBoxes && n >= 0 && n < cap; ++b) {
+      const core::dsp::Stats d = core::dsp::stats(b);
+      if (b && !d.used && !d.placed) break;
+      int w = sniprintf(out + n, cap - n, "%sdsp: %d used, placed %lu freed %lu refused %lu (last %d) infos %lu bad %lu",
+                        b ? " | slot 1 " : "", d.used, (unsigned long)d.placed, (unsigned long)d.freed, (unsigned long)d.refused,
+                        d.refused ? d.last_refused : -1, (unsigned long)d.infos, (unsigned long)d.ops_bad);
       if (w < 0) break;
       n += w;
+      for (int i = 0; i < core::dsp::kSlots && n < cap; ++i) {
+        const core::dsp::SlotView v = core::dsp::slot(b, i);
+        if (v.state == core::dsp::kEmpty) continue;
+        w = sniprintf(out + n, cap - n, "; %d %s (owner %u%s)", i, v.block, (unsigned)v.owner, kState[v.state & 3]);
+        if (w < 0) break;
+        n += w;
+      }
     }
     return true;
   }

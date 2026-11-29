@@ -126,43 +126,43 @@ int main() {
   int32_t I[8][aret::kChannels], O[8][aret::kChannels];
   for (int f = 0; f < 8; ++f)
     for (int c = 0; c < aret::kChannels; ++c) I[f][c] = (c == 2 ? 1 << 30 : 0), O[f][c] = 1000 * c;
-  CHECK(!aret::Wanted());
-  aret::In(I, 8);
-  aret::Fill(O, 8);
+  CHECK(!aret::Wanted(0));
+  aret::In(0, I, 8);
+  aret::Fill(0, O, 8);
   for (int c = 0; c < aret::kChannels; ++c) CHECK(O[0][c] == 1000 * c);   // untouched
 
   // a slot filled: its output added; IN frames delivered in order
   static Add add;
-  CHECK(core::proc::register_slot(1, &add));
-  CHECK(aret::Wanted());
-  aret::Reset();
-  aret::In(I, 8);
-  aret::Fill(O, 8);
+  CHECK(core::proc::register_slot(0, 1, &add));
+  CHECK(aret::Wanted(0));
+  aret::Reset(0);
+  aret::In(0, I, 8);
+  aret::Fill(0, O, 8);
   CHECK(O[0][0] == (int32_t)(0.25f * 2147483648.0f));
   CHECK(O[0][3] == 3000 + (1 << 30));
   CHECK(O[0][1] == 1000);
-  CHECK(aret::InMissing() == 0);
+  CHECK(aret::InMissing(0) == 0);
   // saturation: a full-scale add onto a full-scale sample stays at full scale
   for (int f = 0; f < 8; ++f) O[f][0] = 2147483647;
-  core::proc::set_param(1, 0, 16383);
-  aret::In(I, 8);
-  aret::Fill(O, 8);
+  core::proc::set_param(0, 1, 0, 16383);
+  aret::In(0, I, 8);
+  aret::Fill(0, O, 8);
   CHECK(add.params == 1 && O[0][0] == 2147483647);
   // the OUT fill ahead of the IN frames: zeros used, counted
-  aret::Fill(O, 4);
-  CHECK(aret::InMissing() == 4);
+  aret::Fill(0, O, 4);
+  CHECK(aret::InMissing(0) == 4);
   // the link reset reaches the slot (the Rytm's USB MIDI gone; the hello's reset, queued before the slot was filled,
   // reached it at its first block)
   int resets = add.resets;
   bridge::rytm_gone();
-  aret::In(I, 8);
-  aret::Fill(O, 8);
+  aret::In(0, I, 8);
+  aret::Fill(0, O, 8);
   CHECK(add.resets == resets + 1);
   CHECK(bridge::generic_command("proc", out, sizeof out) && strstr(out, "1:ADD"));
   n = bridge::generic_json(js, sizeof js);
   CHECK(n > 0 && strstr(js, "\"slots\":[null,\"ADD\",null,null]"));
-  core::proc::clear_slot(1);
-  CHECK(!aret::Wanted());
+  core::proc::clear_slot(0, 1);
+  CHECK(!aret::Wanted(0));
 
   // the route (core/route): 51 ROUTE BD stem (IN 2) -> MAIN L (OUT 0) at unity; answered 60 with point 0; after the ramp
   // OUT 0 carries BD's IN (1 << 30) on top of what was there; UNROUTE fades it out and nothing is kept again
@@ -171,12 +171,12 @@ int main() {
   bridge::idle_save();   // the answer goes out with the store's, at the control core's idle
   CHECK(sent(0x51) == 1);
   for (auto& m : g_out) if (m.size() > 4 && m[4] == 0x51) CHECK(m[6] == 0x60 && m[7] == 0x05 && m[8] == 0x06 && m[9] == 0x00);
-  CHECK(aret::Wanted());
-  aret::Reset();
+  CHECK(aret::Wanted(0));
+  aret::Reset(0);
   for (int k = 0; k < 40; ++k) {
     for (int f = 0; f < 8; ++f) for (int c = 0; c < aret::kChannels; ++c) O[f][c] = 1000 * c;
-    aret::In(I, 8);
-    aret::Fill(O, 8);
+    aret::In(0, I, 8);
+    aret::Fill(0, O, 8);
   }
   CHECK(O[7][0] == (1 << 30));
   for (int c = 1; c < aret::kChannels; ++c) CHECK(O[7][c] == 1000 * c);
@@ -184,8 +184,8 @@ int main() {
   n = bridge::generic_json(js, sizeof js);
   CHECK(n > 0 && strstr(js, "\"route\":{\"open\":1,") && strstr(js, "\"points\":[[0,6,2,0,8192]]"));
   in({0x51, 0x01, 0x22, 0x06, 0x7F});
-  for (int k = 0; k < 40; ++k) aret::In(I, 8), aret::Fill(O, 8);
-  CHECK(!aret::Wanted());
+  for (int k = 0; k < 40; ++k) aret::In(0, I, 8), aret::Fill(0, O, 8);
+  CHECK(!aret::Wanted(0));
 
   printf("test_generic_pi: ok\n");
   return 0;
