@@ -62,6 +62,8 @@ public:
 	unsigned Slot (void) const		{ return m_nSlot; }
 	boolean Primary (void) const		{ return this == s_pThis; }
 	const core::out::Device *Audio (void) const	{ return m_pAudio; }
+	u32 Uid (void) const			{ return m_nUid; }	// its DeviceUID (ObReadUid at enumeration), 0 none
+	void SetUid (u32 nUid)			{ m_nUid = nUid; }
 	// usb=mirror with two boxes (mirror_assign.h): which box USB-C shows and which a Teensy relay shows is decided at run
 	// time, USB-C first (mirrorfirst=relay: the relay first); the box that came first takes the first
 	// route when both are there.
@@ -277,6 +279,7 @@ private:
 	static u8 *s_PipeBuf[Slots][MaxPipes], *s_pCtlBuf[Slots];	// per slot: the gadget's box and a relay's box at once
 
 private:
+	u32 m_nUid = 0;					// the box's DeviceUID (the two-box device's pair, S8c), 0 none
 	const core::out::Device *m_pAudio;		// the box's row: channels, what it is called
 	const unsigned m_nOutCh, m_nOutBlk;		// host -> device: channels a frame, bytes a block
 	const unsigned m_nInCh, m_nInBlk;		// device -> host

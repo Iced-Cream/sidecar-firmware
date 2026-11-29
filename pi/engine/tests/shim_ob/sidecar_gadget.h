@@ -12,6 +12,9 @@ class CSidecarGadget {   // no gadget in the test
   bool ForRytm(u32*) { return false; }
   bool ForRytmInSysEx() { return false; }
   void ComputerSendFailed() {}
+  boolean TwoBox() const { return FALSE; }
+  void FromSlotBlock(unsigned, const u8*) {}
+  void ToSlot(unsigned, s32 (*)[12], unsigned) {}
 };
 #else
 // usb=mirror (test_ob_mirror.cpp): a gadget that notes what the box's side hands it
@@ -29,6 +32,9 @@ class CSidecarGadget {
   bool ForRytmInSysEx() { return false; }
   void ComputerSendFailed() {}
   boolean Mirror() { return mirror; }
+  boolean TwoBox() const { return FALSE; }
+  void FromSlotBlock(unsigned, const u8*) {}
+  void ToSlot(unsigned, s32 (*)[12], unsigned) {}
   boolean MirrorShown() const { return shown; }   // the computer sees the box (else the Sidecar device)
   boolean MirrorSetDescriptors(const u8*, const u8*, unsigned) { return TRUE; }
   void MirrorSetString(u8, const u8*, unsigned) { ++strings; }

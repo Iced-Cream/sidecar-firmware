@@ -29,6 +29,10 @@ extern Spsc<TCmd, 16> g_Cmds;
 extern Spsc<uint32_t, 1024> g_KeysIn;
 extern Spsc<uint32_t, 512> g_KeysToRytm;
 extern char g_KeyNames[5][24];
+// The computer's channel messages on the USB-C MIDI ports, for the note routes (core/noteroute kUsbC, S8l): (slot << 24 |
+// status << 16 | d1 << 8 | d2), the slot of the port's box; status 0: that port went (its routes' held notes released).
+// Producer: the gadget IRQ (core 0; task level with IRQs masked); consumer: the control core.
+extern Spsc<uint32_t, 512> g_UsbCNotes;
 extern volatile bool g_bRytmGone;   // the Rytm's USB MIDI went (core 0 -> control core, once a removal)
 extern unsigned g_nToHostFull;      // engine bytes for the host lost: a full g_MidiOut (none expected) or a record > 4096 B
 extern volatile bool g_bRytmResync; // records for the Rytm were lost and sending is on again (core 0 -> control core, DropResync)

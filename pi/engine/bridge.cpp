@@ -22,6 +22,7 @@
 #include "kv/link.h"
 #include "locks/locks.h"
 #include "msamp/cardq.h"
+#include "noteroute/noteroute.h"
 #include "pistatus/pistatus.h"
 #include "pidisplay/pidisplay.h"
 #include "platform.h"
@@ -218,6 +219,21 @@ int card_service(int n) {
 }
 bool card_busy() { return core::cardq::busy(); }
 
+// the computer's channel messages on a USB-C port, with the slot of that port's box (S8c part 2 -> S8l): to the box's
+// note routes (source kUsbC); status 0: the port went, what its routes hold released
+namespace {
+struct UsbcStats { uint32_t fed[2], delivered[2], gone[2]; } s_usbc;
+}
+void usbc_note(int box, uint8_t st, uint8_t d1, uint8_t d2) {
+  if (box < 0 || box >= core::noteroute::kBoxes || box >= 2) return;
+  if (st == 0) {
+    core::noteroute::gone(core::noteroute::kUsbC, box);
+    ++s_usbc.gone[box];
+    return;
+  }
+  ++s_usbc.fed[box];
+  s_usbc.delivered[box] += (uint32_t)core::noteroute::feed(core::noteroute::kUsbC, box, st, d1, d2);
+}
 void devmidi_plugged(int src, bool on, const char* name) { core::devmidi::plugged(src, on, name); }
 void devmidi(int src, uint8_t st, uint8_t d1, uint8_t d2) { core::devmidi::midi(src, st, d1, d2); }
 void devmidi_set_forward(void (*f)(uint8_t, uint8_t, uint8_t)) { core::devmidi::set_forward(f); }
@@ -396,6 +412,23 @@ int generic_json(char* out, int cap) {
   if (m <= 0 || m + 3 >= cap - n) return 0;
   n += m;
   out[n++] = '}', out[n++] = '}', out[n] = 0;   // slot1's, then the member's
+  // the note routes per box (core/noteroute, S8l) and the USB-C ports' feed (S8c part 2)
+  m = sniprintf(out + n, cap - n, ",\"noteroute\":{\"usbc\":{\"fed\":[%lu,%lu],\"delivered\":[%lu,%lu],\"gone\":[%lu,%lu]},\"boxes\":[",
+                (unsigned long)s_usbc.fed[0], (unsigned long)s_usbc.fed[1], (unsigned long)s_usbc.delivered[0],
+                (unsigned long)s_usbc.delivered[1], (unsigned long)s_usbc.gone[0], (unsigned long)s_usbc.gone[1]);
+  if (m <= 0 || m >= cap - n) return 0;
+  n += m;
+  for (int b = 0; b < core::noteroute::kBoxes; ++b) {
+    const core::noteroute::Stats q = core::noteroute::stats(b);
+    m = sniprintf(out + n, cap - n, "%s{\"open\":%d,\"opened\":%lu,\"delivered\":%lu,\"released\":%lu,\"refused\":%lu}",
+                  b ? "," : "", q.open, (unsigned long)q.opened, (unsigned long)q.delivered, (unsigned long)q.released,
+                  (unsigned long)q.refused);
+    if (m <= 0 || m >= cap - n) return 0;
+    n += m;
+  }
+  m = sniprintf(out + n, cap - n, "]}");
+  if (m <= 0 || m >= cap - n) return 0;
+  n += m;
   m = dsp_json(out + n, cap - n, 0, ",\"dsp\":{");
   if (m <= 0) return 0;
   n += m;

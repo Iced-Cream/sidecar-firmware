@@ -11,6 +11,7 @@
 #include "bridge.h"
 #include "clock/clock.h"
 #include "generic/generic.h"
+#include "noteroute/noteroute.h"
 #include "proc/proc.h"
 #include "screen/screen.h"
 
@@ -49,6 +50,23 @@ struct Add : core::proc::Proc {
 int main() {
   core::host_fake_time(true, g_us);
   bridge::begin(out_fn);   // (no card on the host: the router runs without one)
+
+  // ---- the USB-C ports' notes (S8c part 2 -> S8l): box 0's route on its own USB-C port (src 10) reaches its slot 0; the
+  // other box's port reaches none of box 0's routes; the port going releases what the route holds
+  {
+    in({0x51, 1, 0x28, 1, 5, 0x10, 0x7F, 0});   // NOTES seq 1 owner 5: USB-C, any channel, slot 0
+    bridge::usbc_note(0, 0x90, 60, 100);
+    bridge::usbc_note(1, 0x90, 61, 100);
+    CHECK(core::noteroute::stats(0).delivered == 1 && core::noteroute::stats(1).delivered == 0);
+    char js[4096];
+    CHECK(bridge::generic_json(js, sizeof js) > 0);
+    CHECK(strstr(js, "\"usbc\":{\"fed\":[1,1],\"delivered\":[1,0]") != nullptr);
+    bridge::usbc_note(0, 0, 0, 0);   // the port went: note 60 released
+    CHECK(core::noteroute::stats(0).released == 1 && core::noteroute::route(0, 0).held == 0);
+    in({0x51, 1, 0x2A, 5, 0x7F});    // UNNOTE every route of owner 5
+    run(20);
+    g_out.clear();
+  }
 
   // ---- the router behind bridge::sysex: the project's name (51 STORE's 04 NAME), the clock's transport, a dropped
   // command

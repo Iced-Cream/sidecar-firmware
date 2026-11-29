@@ -42,6 +42,8 @@ static boolean SdWriteWhole (const char *pPath, const char *pData, unsigned n)
 #include "ob_follow.h"	// CObFollow::HaltResets (/status "usbhalt")
 static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build without usb=mirror (CSidecarGadget::MirrorBuilt)
 #include "device/a4.h"
+#include "device/digitakt.h"	// its stream's row (the two-box device's box types)
+#include <circle/usb/usbdevice.h>
 #include "device/usbpair.h"	// the Sidecar device's remembered pair (S8c)
 #include "card_pass.h"	// MIDI between the card requests
 #include "paircode_pi.h"	// the pairing code that gates the network (paircode.h)
@@ -79,6 +81,7 @@ extern bool g_bCardGuard;			// card_guard.cpp: testcard=1
 
 static const char From[] = "engine";
 static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn);	// /.sidecar/usbpair.txt (S8c)
+static void UsbCNote (int nBox, u8 uchStatus, u8 uchData1, u8 uchData2);	// the gadget IRQ -> g_UsbCNotes (S8l)
 static const char RebootMagic[] = "RYTM-REBOOT";
 static volatile boolean s_bRebootRequested = FALSE;
 static void RebootRequest (void) { s_bRebootRequested = TRUE; }   // UART IRQ: core 0's loop stops cleanly first
@@ -290,8 +293,11 @@ boolean CKernel::Initialize (void)
 		CSidecarGadget *pSidecar = new CSidecarGadget (&m_Interrupt);
 		m_nUsbModes = usb_mode::modes (CSidecarGadget::MirrorBuilt (), true);
 		ApplyUsbMode ();				// the USB-C mode (usb_mode.h): cmdline usb=, else CLASS COMPLIANT
-		// the two-box device for a remembered pair (S8c; CLASS COMPLIANT only, the gadget decides)
-		pSidecar->SetPair (LoadUsbPair (bCard, m_Options.GetAppOptionDecimal ("usbpair", 1) != 0));
+		// the two-box device for a remembered pair (S8c; CLASS COMPLIANT only, the gadget decides); the boxes then followed
+		// (UpdateUsbPair). usbpair=0: neither, the one-box device
+		m_bUsbPair = m_Options.GetAppOptionDecimal ("usbpair", 1) != 0;
+		pSidecar->SetPair (LoadUsbPair (bCard, m_bUsbPair));
+		pSidecar->SetUsbCNote (UsbCNote);		// the computer's notes per port for the note routes (S8l)
 		if (pSidecar->Start ()) m_pSidecar = pSidecar;
 		else m_nUsbModes = 0;
 		const boolean bNoMirror = m_UsbMode == usb_mode::kMirror && !CSidecarGadget::MirrorBuilt ();
@@ -430,6 +436,17 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		  thermal::clock_low_mhz ((int) k->m_nClockMHz, (int) k->AskedMHz (), (int) nTempWeb), CEngineCores::FifoTarget (),
 		  ST.gap_us, ST.gaps_over_2ms, ST.sec_us[0], ST.sec_us[2], ST.sec_us[3], ST.sec_us[5]);
 	pOut->Append (s);
+	if (k->m_pSidecar != 0)	// the two-box device (S8c): its shape, the pair kept, each function's slot (-1 away), replugs
+	{
+		char Kept[24] = "";
+		const core::usbpair::Pair &P = k->m_pSidecar->Remembered ();
+		if (P.set) core::usbpair::format (Kept, sizeof Kept, P), Kept[21] = 0;
+		s.Format (",\"usbpair\":{\"on\":%s,\"twoBox\":%s,\"serial\":\"%s\",\"kept\":%s%s%s,\"fn\":[%d,%d],\"replugs\":%u}",
+			  k->m_bUsbPair ? "true" : "false", k->m_pSidecar->TwoBox () ? "true" : "false", k->m_pSidecar->Serial (),
+			  P.set ? "\"" : "", P.set ? Kept : "null", P.set ? "\"" : "",
+			  k->m_pSidecar->SlotOfFunction (0), k->m_pSidecar->SlotOfFunction (1), k->m_pSidecar->Replugs ());
+		pOut->Append (s);
+	}
 	s.Format (",\"usbmidi\":{\"os\":\"%s\",\"osUpgrade\":%s,\"aborted\":%u}",
 		  k->m_pSidecar ? k->m_pSidecar->OsUpdateName () : "off", k->m_pSidecar && k->m_pSidecar->OsPass () ? "true" : "false",
 		  k->m_pSidecar ? k->m_pSidecar->OsAborts () : 0);	// upgrades the usbmidi=os gate aborted (usbmidi_os_path.h)
@@ -737,6 +754,9 @@ static void GadgetTap (const uint8_t *pEventPacket)
 static void HelloPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 {
 	link1::Tap (pPacket - 1);			// usb=mirror through a relay: the event packet to its computer too
+	CSidecarGadget *pSidecar = CSidecarGadget::Get ();	// the two-box device: this box's MIDI on its own cable (S8c)
+	if (pSidecar != 0 && pSidecar->TwoBox () && !pSidecar->Mirror () && (!pSidecar->OsUpdate () || CObUsb::Active ()))
+		pSidecar->FromBoxMIDI (1, pPacket - 1);
 	for (unsigned i = 0; i < nLength; i++)
 		if (s_HelloGate.feed (pPacket[i]) != 0) s_bHelloHeard = TRUE;
 	if (!CObUsb::Active ()) return;			// the TCP link is the host: a real box's MIDI is not the engine's
@@ -973,7 +993,8 @@ void CKernel::ReadPower (boolean bLog)
 // before there is one), cmdline.txt's wins; read before the boot bench. 1500 is the board's full clock (the Pi 4's 1500; a Pi 5 keeps its own maximum).
 // The Sidecar device's remembered pair (core/device/usbpair.h, port step S8c): /.sidecar/usbpair.txt through the format
 // registry (core/fmt "usbpair"; a newer or damaged file is refused and left alone). usbpair=0 in cmdline.txt ignores it
-// (the one-box device whatever the card says). Written once two boxes are attached: with the per-slot links (S2).
+// (the one-box device whatever the card says). Written when two boxes make a new pair, removed when another box alone
+// forgets it (UpdateUsbPair, usbpair::decide).
 static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn)
 {
 	core::usbpair::Pair Pair;
@@ -982,6 +1003,7 @@ static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn)
 	static char Text[64];
 	FIL f;
 	UINT n = 0;
+	core::fmt::recover (core::usbpair::kPath);		// a write cut by a power loss: the whole old or new file
 	if (f_open (&f, "SD:/.sidecar/usbpair.txt", FA_READ) != FR_OK) return Pair;	// none: no pair seen yet
 	f_read (&f, Text, sizeof Text, &n);
 	f_close (&f);
@@ -1000,6 +1022,66 @@ static core::usbpair::Pair LoadUsbPair (boolean bCard, boolean bOn)
 	unsigned nBody = core::fmt::text_header (In, "usbpair", &Sn) ? Sn.body : 0;
 	if (!core::usbpair::parse (Text + nBody, (int) (n - nBody), &Pair)) memset (&Pair, 0, sizeof Pair);
 	return Pair;
+}
+
+// the pair to keep, or none (pair.set false): the file written whole (core/fmt write_atomic, with its header), or removed
+static void SaveUsbPair (const core::usbpair::Pair &rPair)
+{
+	if (!rPair.set)
+	{
+		FRESULT r = f_unlink ("SD:/.sidecar/usbpair.txt");
+		CLogger::Get ()->Write (From, LogNotice, "usbpair: the pair forgotten (%s)", r == FR_OK ? "file removed" : "no file");
+		return;
+	}
+	char Text[64];
+	int n = core::fmt::put_text_header (Text, sizeof Text, "usbpair", 1, 1);
+	int m = n > 0 ? core::usbpair::format (Text + n, (int) sizeof Text - n, rPair) : 0;
+	boolean bOK = m > 0 && SdWriteWhole (core::usbpair::kPath, Text, (unsigned) (n + m));
+	CLogger::Get ()->Write (From, bOK ? LogNotice : LogWarning, "usbpair: %s %s %s", core::usbpair::kPath, bOK ? "written:" : "NOT written:",
+				m > 0 ? Text + n : "?");
+}
+
+static void UsbCNote (int nBox, u8 uchStatus, u8 uchData1, u8 uchData2)
+{
+	static unsigned s_nLost;
+	if (!g_UsbCNotes.push ((u32) nBox << 24 | (u32) uchStatus << 16 | (u32) uchData1 << 8 | uchData2)) s_nLost++;
+	asm volatile ("dsb sy; sev");
+}
+
+// a box's type from its stream's row (core/device/usbpair.h)
+static uint8_t UsbPairType (const core::out::Device *pAudio)
+{
+	if (pAudio == &core::out::kRytmMk2) return core::usbpair::kRytm;
+	if (pAudio != 0 && pAudio == core::device::kA4.audio) return core::usbpair::kA4;
+	if (pAudio != 0 && pAudio == core::device::kDigitakt.audio) return core::usbpair::kDigitakt;
+	return core::usbpair::kNone;
+}
+
+// core 0's loop: the box streaming in each slot (its type and UID) and the box behind each MIDI transport (0 the host link,
+// umidi of m_pMIDI; 1 the second box's, link1), matched by their USB device; the gadget decides the device (usbpair::decide)
+// and hands back a pair to write
+void CKernel::UpdateUsbPair (void)
+{
+	if (m_pSidecar == 0 || !m_bUsbPair) return;
+	core::usbpair::Box Slot[2];
+	CUSBDevice *pSlotDev[2];
+	for (unsigned s = 0; s < 2; s++)
+	{
+		CObUsb *pBox = CObUsb::Box (s);
+		Slot[s].type = pBox != 0 ? UsbPairType (pBox->Audio ()) : core::usbpair::kNone;
+		Slot[s].uid = pBox != 0 ? pBox->Uid () : 0;
+		pSlotDev[s] = pBox != 0 ? pBox->GetDevice () : 0;
+	}
+	CUSBMIDIDevice *pMIDI = m_pMIDI;
+	CUSBMIDIDevice *pHello = (CUSBMIDIDevice *) s_pHelloBox;
+	CUSBDevice *pTrDev[2] = {pMIDI != 0 ? pMIDI->GetDevice () : 0, pHello != 0 ? pHello->GetDevice () : 0};
+	int Tr[2] = {-1, -1};
+	for (unsigned t = 0; t < 2; t++)
+		for (unsigned s = 0; s < 2; s++)
+			if (pTrDev[t] != 0 && pTrDev[t] == pSlotDev[s]) Tr[t] = (int) s;
+	m_pSidecar->UpdateBoxes (Slot, Tr);
+	core::usbpair::Pair Save;
+	if (m_pSidecar->TakePairSave (&Save)) SaveUsbPair (Save);
 }
 
 void CKernel::LoadClock (boolean bCard)
@@ -1230,6 +1312,12 @@ void CKernel::Run (void)
 		// link1's box's USB MIDI to the computer of whichever port shows it, in whichever slot: USB-C (GadgetTap above) or the relay
 		link1::SetTap (CObUsb::UsbcShowsLink1 () ? GadgetTap
 			       : CObUsb::RelayShowsLink1 () && CTeensyTarget::Relaying () ? CTeensyTarget::MidiTap : 0);
+		UpdateUsbPair ();			// the two-box device follows the boxes (S8c, Q1 keep the last pair)
+		if (m_pSidecar != 0 && m_pSidecar->TwoBox () && !m_pSidecar->Mirror ())	// the computer's MIDI for link1's box (its cable)
+		{
+			u32 w;
+			while (link1::FromComputerRoom () != 0 && m_pSidecar->ForTransport (1, &w)) link1::FromComputer ((const u8 *) &w);
+		}
 		if (CObUsb::UsbcShowsLink1 ())		// link1's box on USB-C: the computer's MIDI to it, not to the host link's
 		{
 			u32 w;
