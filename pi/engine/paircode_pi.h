@@ -15,13 +15,13 @@
 namespace paircode_pi {
 
 // Once at boot, after the card is mounted and before the network starts: cmdline.txt's paircode=, the code itself and
-// the remembered devices from /.rytm/pair.txt. Logs the gate's state, never the code.
+// the remembered devices from /.sidecar/pair.txt. Logs the gate's state, never the code.
 // A random code (the gate on) also goes to the card's root (paircode::kRecoursePath), for when the Rytm cannot show it;
 // a fixed code deletes a file an earlier boot left.
 void Init (const char *pCmdline);
 paircode::Gate &Gate ();
 void Random (u8 *pOut, unsigned n);		// the hardware generator mixed with the timer (the code's, the bridge's token)
-void Save ();					// /.rytm/pair.txt, only when something changed
+void Save ();					// /.sidecar/pair.txt, only when something changed
 void Status (CString *pOut);			// /status's ",\"pair\":{...}" - the code is never in it
 void WarnTick ();				// once a minute: the loud line while the gate is off
 bool Command (const char *p);			// `pair`, `pair=show`, `pair=revoke` (false: not one of ours)

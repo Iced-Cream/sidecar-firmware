@@ -133,7 +133,7 @@ void recover(const char* path);
 // The boot sweep (2026-10-26): recover() for every <path>.tmp / <path>.prev under root (folders to a depth of 8).
 // Some writers' readers never call recover() - a CHOP slice map is found by a scan for ".chop.sfz", the sampler's .sfz,
 // the pool files - so a cut inside write_atomic's rename window left only the .prev and the file looked lost.
-// sweep_boot(): /.rytm, /CHOP and /Samples, the trees the atomic writers used. The card core's, at
+// sweep_boot(): /.rytm, /.sidecar, /CHOP and /Samples, the trees the atomic writers used. The card core's, at
 // boot before anything indexes the card. Returns the files it changed something for (0: a clean card). CORE_MSAMP
 // builds (the Pi, the Mac core): a folder walk needs File::nextEntry.
 int sweep(const char* root);

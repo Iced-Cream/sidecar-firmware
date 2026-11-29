@@ -198,28 +198,15 @@ the card's top level. The engine's own code keeps saying `/.rytm/...`. Every fil
 port (`full` in `pi/engine/platform_pi.cpp`, `host_path` in `core/host/platform_host.cpp`), and those call
 `device::state_path`, which swaps the folder. With the Rytm it returns the same pointer after one test.
 
-The Pi's own files stay in `/.rytm` whatever the box: the network, the pairing, the screen, the black box
-(`kMachine` in `core/device/device.cpp`). A folder of its own also means its own copy of what is derived from the card,
-such as the sample library's index: built once, and it does not touch the Rytm's.
+The Pi's own files are in `/.sidecar` whatever the box (decided 2026-11-21): the network, the pairing, the screen and CPU
+clock, the black box, the update and web app, and the indexes of the shared libraries (the card index, `library/`,
+`dx7.bin`: one index of `/Samples`, `/JUNO`, `/DX7` for every box). See `core/device/sidecar_dir.h`; a card from an older
+build has them in `/.rytm` and the first boot moves them. A box's folder holds only that box's state.
 
-**The folder is chosen once per boot, before the first file is read, and never changes while the engine runs.** The engine
-reads the card at boot, long before a box can speak, and a stock Rytm never says hello, so nothing can wait for one. Instead:
-
-1. `device::boot()`, first thing in `engine_begin`, reads `/.rytm/device`: the id of the last box. No file, or a Rytm's id:
-   the Rytm and `/.rytm`, exactly as before this layer existed.
-2. A hello from a box that needs another folder is answered with status 3. The Sidecar finishes its saves, writes its choice
-   to `/.rytm/device` and restarts. Your next hello is accepted.
-3. A Rytm with the Sidecar mods says 35 at its port-up. If the Sidecar is on a box's folder, that asks for `/.rytm` and one
-   restart in the same way.
-
-**What a box without a hello gets:** the state the last run chose. On a card that has never met another box that is the Rytm,
-`/.rytm`. A *stock* Rytm (no mods, so no 35) is known by its USB id: the Pi's Overbridge driver sees it, and on another box's folder
-that asks for `/.rytm` and one restart, unless a box said hello this boot. Another box's USB id changes nothing: its hello decides.
-A board with no restart hook (`hooks.device_restart`, Pi only) answers status 0 and stays.
-
-**A Rytm and a Digitakt both on USB:** whichever got there first keeps the Sidecar, with no restart loop. While a Rytm is on USB, a hello that would
-leave `/.rytm` is answered status 4, wait, and takes effect after the Rytm goes; so is one in the first 10 s of a boot the Rytm's id caused,
-when the Rytm may not have enumerated yet (`/.rytm/device` says `1 usb` then). One box streams: the second keeps its MIDI, with no audio (the exception is `a4=1`, under "Several devices").
+**Each slot has its own folder, from the moment a box holds it** (two slots, no restart; see "Several devices"). Each file
+call is in the folder of the slot in hand (`device::Scope`), or of the card request's (`device::CardScope`). A slot whose box
+left keeps that box's folder until the next box takes it, so writes still queued for the box that left land in its own folder.
+An older card's `/.rytm/device` (the last box, from before two slots) is left as it is and never read.
 
 A box without `state_dir` shares `/.rytm`. A box sends no project name unless it can, so it stays on the project its folder
 last had: `_default` on a new folder.
@@ -228,30 +215,28 @@ A bundle exported on one device can be imported on another: their contents have 
 
 ## Several devices
 
-One Sidecar serves one box today, and nothing here builds more. What a box chose already lives in one `device::Link`
-(`g_link`), not in loose globals, so a second link does not start with a rewrite. Three places still assume one link: the
-output hook (`hooks.to_rytm` has no link to pass), `state_path` (the file layer has no link to ask), and `host_sysex`, which
-does not say which port a message came from.
+Two boxes on one Pi at once, each in its own slot (`device::g_links[0..1]`), any two box types in either order, the same type
+twice from port step S6 (decided 2026-11-21 and 2026-11-28; the generic engine: port plan step S4).
 
-A second device at the same time would need:
-
-- **A clock master.** One box leads, the others follow: MIDI clock from the leader, or the Sidecar's. The sequencer, the LFOs
-  and the recorder each take one clock today, and two boxes' transports must not fight over it.
-- **Voice ownership.** Eight voices shared out: which link owns which voice, what happens when a box asks for one it does not
-  own, and how a box's `track` maps to a voice other than its own index. The translation is the place for it. `link_reset`
-  silences every voice today and would have to touch only the link's own.
-- **Separate project state.** Today there is one loaded project in RAM (pools, LFOs, inserts, the sequencer) and one folder,
-  chosen once a boot. Two folders at once mean per-link state in all of those, and every file call knowing its link. This is
-  the largest part. The boot-time choice and the restart would go. The restart is not acceptable while another box plays.
-- **Audio return.** The Pi's Overbridge host serves one device, with one stream and one clock. A second box needs a second
-  USB stream, and the two boxes' sample clocks differ, so one has to be resampled, or its audio goes out somewhere else. The
-  Pi's USB bandwidth and CPU budget need measuring first.
-
-A first step of this exists: `a4=1` (`docs/pi-engine.md`) streams an Analog Four MKII beside the Rytm, stock firmware, audio only: no link, no hello,
-no voices. The Rytm's stream stays the clock and the A4's is resampled to it (`pi/engine/drift_src.h`). Its USB MIDI is no host link (`pi/engine/usb_box.h`).
-
-Also: a way to tell the links apart (each USB MIDI device calls its own handler; the Rytm path's message has no port on it
-yet), and a remote UI that belongs to one link.
+- **Slots by attach order.** The first box to attach holds slot 0, the second slot 1; no file stores a slot number. A box
+  attaches by its hello (4F on either transport; a Rytm's 35) or, on the Pi, by its USB enumeration (`device::usb_attach` from
+  the Overbridge driver, taken by the control core at its next idle pass): the same box type is the same slot both ways.
+- **The presumed Rytm.** At boot slot 0 is presumed the Rytm's (a lone stock Rytm says nothing first): her first message, or
+  her USB, confirms it; a box's hello or USB before that takes slot 0 instead.
+- **Folders by box type.** A slot's box keeps its state in its type's folder (`/.rytm`, `/.a4`, `/.digitakt`).
+- **Leaving.** A box that leaves (its USB device gone, its transport's MIDI gone, another box's hello on its transport) frees
+  its slot: the slot's services are reset (`core/generic` `slot_left`: the slot's step clock, note routes, audio route points
+  and processor slots), the other box stays where it is. Until the next idle pass the slot is no other box's (`leaving`), and
+  for `slothold=` ms after (default 5000) it is kept for its box: a box knocked off the bus for a moment comes back to its own
+  slot and route. Another box meanwhile is answered 4 (wait) and its USB gets no slot.
+- **Transports.** Transport 0 is the host link (USB-C, or the emulator's TCP link), transport 1 the other box's USB MIDI
+  (`pi/engine/link1.h`: on a hub, or through the Teensy relay). A transport goes to no slot until its box's hello or 35; its
+  messages meanwhile are counted (`generic.unrouted`), and only a real hello is answered.
+- **The base.** `device::g_base`, the slot the single-instance services serve, is slot 0 while it is held, else the slot
+  that is.
+- **usb=mirror.** The box that came first takes the first route (USB-C, or the relay with `mirrorfirst=relay`) and keeps it;
+  `mirror=` is retired.
+- **/status** `slots`: each slot's box, folder, stream, base, `presumed`, `leaving`, `kept` and the transport carrying it.
 
 ## Remote UI on a box
 

@@ -146,11 +146,14 @@ Spsc<PanelMsg, 2> g_panel_q;
 core::pidisplay::Panel g_panel;
 TouchTake g_touch_take = nullptr;
 volatile bool g_rytm_present = false;
-// each slot's box for the display: a box that said hello by its short name, slot 0 the Rytm while one is there
+// each slot's box for the display: its holder by its short name (attach order: the Rytm in either slot), the slot 0 presumed
+// the Rytm's at boot only once a Rytm is seen
 void pidisplay_slots() {
   for (int k = 0; k < core::device::kLinks && k < core::pidisplay::kSlots; ++k) {
-    const core::device::Profile* p = __atomic_load_n(&core::device::g_links[k].box, __ATOMIC_RELAXED);
-    const char* nm = p ? core::device::short_name(*p) : k == 0 && g_rytm_present ? "Rytm" : nullptr;
+    const core::device::Link& l = core::device::g_links[k];
+    const core::device::Profile* p = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+    if (p && l.presumed && !g_rytm_present) p = nullptr;
+    const char* nm = p ? core::device::short_name(*p) : nullptr;
     core::pidisplay::set_slot(k, nm);
   }
 }
@@ -201,8 +204,7 @@ bool rytm_greeted() { return core::screen::greeted(); }
 
 void rytm_resync() { core::screen::resync(); }
 void rytm_gone() {
-  core::device::transport_gone(0);   // a lone A4 as the host link (kernel.cpp UpdateMIDI): slot 1 free, the transport slot 0's
-  core::slot_gone(0);   // the Rytm's route points and slots close (S8d; a lone A4's slot 1 goes through transport_gone)
+  core::device::transport_gone(0);   // the host link's box (a lone A4, kernel.cpp UpdateMIDI): its slot released (attach order)
   core::link_reset("the Rytm's USB MIDI removed");
 }
 
@@ -352,7 +354,7 @@ int generic_json(char* out, int cap) {
   }
   const core::proc::Stats p1 = core::proc::stats(1);
   int n = sniprintf(out, cap,
-                    "\"generic\":{\"project\":\"%s\",\"projectId\":%lu,\"messages\":%lu,\"dropped\":%lu,\"lastDropped\":%u,\"hellos\":%lu,\"foreign\":%lu,\"otherSlot\":%lu},"
+                    "\"generic\":{\"project\":\"%s\",\"projectId\":%lu,\"messages\":%lu,\"dropped\":%lu,\"lastDropped\":%u,\"hellos\":%lu,\"foreign\":%lu,\"otherSlot\":%lu,\"unrouted\":%lu},"
                     "\"clock\":{\"slot\":%d,\"transport\":%d,\"pattern\":%d,\"queued\":%d,\"bpm10\":%d,\"ticks\":%lu,\"states\":%lu,\"bad\":%lu},"
                     "\"clocks\":[%s],"
                     "\"proc\":{\"slots\":[%s],\"params\":%lu,\"dropped\":%lu,\"blocks\":%lu,"
@@ -362,7 +364,7 @@ int generic_json(char* out, int cap) {
                     "\"devmidi\":{\"devices\":[%s],\"thru\":%s,\"messages\":%lu,\"forwarded\":%lu,\"toSlots\":%lu},"
                     "\"browse\":{\"asks\":%lu,\"listings\":%lu,\"folders\":%d,\"leftOut\":%lu,\"errors\":%lu}",
                     pname, (unsigned long)pid, (unsigned long)g.messages, (unsigned long)g.dropped, (unsigned)g.last_dropped,
-                    (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot, core::clock::base_slot(), (int)core::clock::transport(), (int)core::clock::pattern(),
+                    (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot, (unsigned long)g.unrouted, core::clock::base_slot(), (int)core::clock::transport(), (int)core::clock::pattern(),
                     (int)core::clock::queued(), (int)(core::clock::bpm() * 10.0 + 0.5), (unsigned long)c.ticks, (unsigned long)c.states,
                     (unsigned long)c.bad, clocks, slots[0], (unsigned long)p.params, (unsigned long)p.dropped,
                     (unsigned long)p.blocks, slots[1], (unsigned long)p1.params, (unsigned long)p1.dropped,
@@ -423,28 +425,33 @@ int generic_json(char* out, int cap) {
   return m > 0 && m < cap - n ? n + m : 0;
 }
 
+// /status "slots" (attach order, core/device/device.h): each slot's holder (box, name: null when free), whether it said hello,
+// its folder (the holder's; null free), its stream, the base, and the attach state: presumed (the Rytm presumed at boot, not
+// heard yet), leaving (its box left, services not reset yet), kept (held for its box a while, slothold=), the transport
+// carrying it (0 the host link, 1 link1 / the relay; -1 none)
 int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
   int n = sniprintf(out, cap, "\"slots\":[");
   for (int k = 0; k < core::device::kLinks && n > 0 && n < cap; ++k) {
     const core::device::Link& l = core::device::g_links[k];
-    const core::device::Profile* p = __atomic_load_n(&l.box, __ATOMIC_RELAXED);
-    const char* st = __atomic_load_n(&l.state, __ATOMIC_RELAXED);
-    if (!p && k == 0 && rytm) p = &core::device::rytm();
-    static const uint16_t kKnown[] = {core::device::kIdRytm, core::device::kIdA4, core::device::kIdDigitakt};
-    for (uint16_t id : kKnown) {   // a stock box: by its stream
-      const core::device::Profile* s = core::device::by_id(id);
-      if (!p && stream[k] && s && s->audio && !strcmp(s->audio->name, stream[k])) p = s;
-    }
-    const char* name = p ? p->name : stream[k];
-    const char* word = p ? core::device::short_name(*p) : stream[k];
+    const core::device::Profile* p = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+    const bool presumed = p && l.presumed;
+    if (presumed && !rytm) p = nullptr;   // (slot 0 presumed the Rytm's at boot: shown once a Rytm is seen)
+    const char* st = p ? __atomic_load_n(&l.state, __ATOMIC_RELAXED) : nullptr;
+    const char* name = p ? p->name : nullptr;
+    const char* word = p ? core::device::short_name(*p) : nullptr;
+    int tr = -1;
+    for (int t = 0; t < core::device::kLinks; ++t)
+      if (core::device::route_of(t) == k) tr = t;
     char q[48], b[24];
     json_name(q, sizeof q, name);
     json_name(b, sizeof b, word);
-    int w = sniprintf(out + n, cap - n, "%s{\"slot\":%d,\"box\":%s%s%s,\"name\":%s%s%s,\"hello\":%s,\"folder\":\"%s\","
-                      "\"stream\":%s%s%s,\"base\":%s,\"dropped\":%lu}", k ? "," : "", k, word ? "\"" : "", word ? b : "null",
-                      word ? "\"" : "", name ? "\"" : "", name ? q : "null", name ? "\"" : "",
-                      __atomic_load_n(&l.box, __ATOMIC_RELAXED) ? "true" : "false", st ? st : "/.rytm", stream[k] ? "\"" : "", stream[k] ? stream[k] : "null",
-                      stream[k] ? "\"" : "", core::device::g_base == &l ? "true" : "false", (unsigned long)l.dropped);
+    int w = sniprintf(out + n, cap - n, "%s{\"slot\":%d,\"box\":%s%s%s,\"name\":%s%s%s,\"hello\":%s,\"folder\":%s%s%s,"
+                      "\"stream\":%s%s%s,\"base\":%s,\"presumed\":%s,\"leaving\":%s,\"kept\":%s,\"transport\":%d,\"dropped\":%lu}",
+                      k ? "," : "", k, word ? "\"" : "", word ? b : "null", word ? "\"" : "", name ? "\"" : "", name ? q : "null",
+                      name ? "\"" : "", __atomic_load_n(&l.box, __ATOMIC_RELAXED) ? "true" : "false", p ? "\"" : "",
+                      p ? (st ? st : "/.rytm") : "null", p ? "\"" : "", stream[k] ? "\"" : "", stream[k] ? stream[k] : "null",
+                      stream[k] ? "\"" : "", core::device::g_base == &l ? "true" : "false", presumed ? "true" : "false",
+                      l.parting ? "true" : "false", l.holding ? "true" : "false", tr, (unsigned long)l.dropped);
     if (w <= 0 || w >= cap - n) return 0;
     n += w;
   }

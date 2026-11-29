@@ -8,6 +8,7 @@
 #include "core_port.h"
 #include "device/audio.h"
 #include "device/device.h"
+#include "device/sidecar_dir.h"
 #include "devmidi/devmidi.h"
 #include "dsp/dsp.h"
 #include "fmt/fmt.h"
@@ -76,16 +77,28 @@ template <class F> bool add(F* tab, F f) {
 }
 }  // namespace
 
+// A box left its slot (core/device release, in that slot's Scope): what its slot's services held for it goes, so the next box
+// there starts clean. The base box's single-instance services are reset when the base moves (core/device rebase), not here:
+// the other slot's box leaving leaves the base box's state alone (S4, attach order; S2's rule).
+void slot_left(int s) {
+  if (s < 0 || s >= device::kLinks) return;
+  clock::slot(s < clock::kSlots ? s : 0).reset();
+  noteroute::reset(s);
+  slot_gone(s);   // its route points, DSP slots and processors (S8d)
+}
+
 // note routes (core/noteroute): routed messages to one processor slot of the box, devmidi's device names for 6A
 void route_note(int box, int slot, int src, uint8_t s, uint8_t a, uint8_t b) { proc::midi_to(box, slot, src, s, a, b); }
 
 bool begin() {
+  device::g_slot_left = slot_left;
   noteroute::set_sink(route_note);
   noteroute::set_names(devmidi::name);
   Fs fs;
   bool card = fs.begin();
   browse::begin(card);
   if (!card) return false;
+  sidecar_dir::migrate();   // first: the Pi's own files out of /.rytm into /.sidecar, once (core/device/sidecar_dir.h)
   device::boot();      // first: every read below is of this box's state folder (core/device/device.h)
   fmt::sweep_boot();   // every atomic write's .prev / .tmp left by a power cut
   return true;
@@ -95,10 +108,14 @@ bool begin() {
 // handled as that slot's, its answers to that slot's box (device::Scope)
 void sysex_link(int t, const uint8_t* d, int len) {
   int slot = device::slot_of(t, d, len);
-  if (slot < 0) {   // a box's hello while slot 1 is another box's: it waits
+  if (slot < 0) {   // a transport that goes nowhere (attach order: until its box's hello or 35), or a hello refused
     ++g_st.messages;
-    const uint8_t a[10] = {0xF0, 0x7D, 0x52, 0x54, device::kCmdHello, 1, d[6], d[7], device::kWait, 0xF7};
-    if (auto* out = device::tx(t)) out(a, (int)sizeof a);
+    if (len >= 10 && d[4] == device::kCmdHello && d[5] == 1) {   // answered on its own transport: kUnknown, kBadProto, kWait
+      const uint8_t a[10] = {0xF0, 0x7D, 0x52, 0x54, device::kCmdHello, 1, d[6], d[7], device::hello_status(d, len), 0xF7};
+      if (auto* out = device::tx(t)) out(a, (int)sizeof a);
+    } else {
+      ++g_st.unrouted;
+    }
     return;
   }
   device::Scope s(device::g_links[slot]);
@@ -110,6 +127,14 @@ void sysex(const uint8_t* d, int len) { sysex_link(0, d, len); }
 void sysex_slot(const uint8_t* d, int len) {
   ++g_st.messages;
   uint8_t box[device::kMaxMessage];
+  // a hello (4F): answered here, a box's too (attach order: slot_of has already made the slot the box's, so it would otherwise
+  // only reach translate's answer), and its slot's clock takes the box's track count
+  if (len >= 6 && d[0] == 0xF0 && d[1] == 0x7D && d[2] == 0x52 && d[3] == 0x54 && d[4] == device::kCmdHello) {
+    device::hello(device::cur(), d, len);
+    sync_boxes();   // (the route's device follows the box, S8d)
+    clock_slot();
+    return;
+  }
   if (device::foreign() && !device::translate(device::cur(), d, len, box)) return;
   if (len < 6 || d[0] != 0xF0 || d[1] != 0x7D || d[2] != 0x52 || d[3] != 0x54) {
     ++g_st.foreign;   // (T118 [hw]: 6239 of these, counted as dropped then, were the Rytm's answers to elkbench)
@@ -117,15 +142,6 @@ void sysex_slot(const uint8_t* d, int len) {
   }
   uint8_t cmd = d[4];
   int nbox = device::cur().index;   // the slot in hand: its box index for the per-box services
-  if (cmd == device::kCmdHello) {
-    const device::Profile* was = device::cur().box;
-    device::hello(device::cur(), d, len);
-    sync_boxes();
-    // another box in this slot: whatever routes it had are another mod's (a box's periodic hello keeps them)
-    if (device::cur().box != was) noteroute::reset(device::cur().index);
-    clock_slot();   // its slot's clock has the box's track count from its hello on
-    return;
-  }
   // The step clock is per box (S8a): each box's 2C / 2D go to its own slot's clock, base slot or not
   if (cmd == clock::kTickCmd || cmd == clock::kStateCmd) {
     clock_slot().sysex(d, len);

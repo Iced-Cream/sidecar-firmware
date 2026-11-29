@@ -132,15 +132,16 @@ int main() {
   CHECK(slurp(mac("/config.txt")).size() == 12);
 
   // ---- what this API can reach at all: content only, every operation (fsweb.h "WHAT IT CAN REACH"). /fs/get
-  // served /.rytm/wifi.txt before this, and a write could land on /.rytm/pair.txt, which is a way past the
+  // served /.sidecar/wifi.txt before this, and a write could land on /.sidecar/pair.txt, which is a way past the
   // pairing code itself.
   mkdir(mac("/.rytm").c_str(), 0755);
-  b_write("/.rytm/wifi.txt", 0, "ssid=Fake\npsk=not-a-real-pass\n", 30, true);
-  b_write("/.rytm/pair.txt", 0, "v=1\n", 4, true);
+  mkdir(mac("/.sidecar").c_str(), 0755);
+  b_write("/.sidecar/wifi.txt", 0, "ssid=Fake\npsk=not-a-real-pass\n", 30, true);
+  b_write("/.sidecar/pair.txt", 0, "v=1\n", 4, true);
   mkdir(mac("/Recordings").c_str(), 0755);
   mkdir(mac("/USB").c_str(), 0755);
   for (const char* p : {"/Recordings", "/Plugins", "/Plugins/a.rmp", "/MULTISAMPLE/Piano/Piano.sfz", "/USB", "/USB/Recordings",
-                        "/NVME/Samples/a.wav", "/.rytm", "/.rytm/wifi.txt", "/.rytm/pair.txt", "/.rytm/slots/X.txt", "/config.txt",
+                        "/NVME/Samples/a.wav", "/.rytm", "/.sidecar", "/.sidecar/wifi.txt", "/.sidecar/pair.txt", "/.rytm/slots/X.txt", "/config.txt",
                         "/cmdline.txt", "/engine.img", "/sdboot.img", "/overlays", "/overlays/x.dtbo", "/notes.txt",
                         "/System Volume Information", "/Sample", "/Samples2", "/samplesx"})
   {
@@ -162,9 +163,9 @@ int main() {
     CHECK(q.status == 404);
   }
   {								// untouched
-    auto w = slurp(mac("/.rytm/wifi.txt"));
+    auto w = slurp(mac("/.sidecar/wifi.txt"));
     std::string ws(w.begin(), w.end());
-    auto pr = slurp(mac("/.rytm/pair.txt"));
+    auto pr = slurp(mac("/.sidecar/pair.txt"));
     CHECK(ws.find("psk=") != std::string::npos && pr.size() == 4);
   }
   // the content folders themselves are reachable, and so is everything under them

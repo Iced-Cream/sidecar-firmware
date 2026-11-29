@@ -60,7 +60,7 @@ private:
 	static void ToHost (const u8 *pData, int nLength);	// the engine's SysEx for the host (control core)
 	void SelfCheck (void);
 	void LogStats (void);
-	void LoadClock (boolean bCard);				// cpumhz= (/.rytm/cpu.txt, cmdline): at boot
+	void LoadClock (boolean bCard);				// cpumhz= (/.sidecar/cpu.txt, cmdline): at boot
 	void SetClock (unsigned nSettingMHz);			// the CPU clock option (cpuclock.h): the clock and the log
 	void FollowClock (void);				// the stats tick: the ARM clock read back
 	void MeasureClock (void);				// every 10 s: the clock the firmware measures, against the one it reports
@@ -126,7 +126,7 @@ private:
 	boolean			m_bClockCapped = FALSE;
 	unsigned		m_nThrottleAt = 0;	// CTimer::GetClockTicks () of the last CCPUThrottle::Update (main loop)
 	boolean			m_bWeb;			// web=1 and the network is up
-	volatile boolean	m_bSaveClock;		// cpumhz= changed: /.rytm/cpu.txt written by core 0's loop (tmp + rename)
+	volatile boolean	m_bSaveClock;		// cpumhz= changed: /.sidecar/cpu.txt written by core 0's loop (tmp + rename)
 	void SaveClock (void);
 #if RASPPI >= 5 && !defined (SIDECAR_NO_GADGET)
 	unsigned		m_nTestSecs = 0;	// testsecs= (docs/pi5.md "Engine test mode"): 0 off

@@ -14,7 +14,7 @@
 #include "sidecar_gadget.h"
 
 // The emulated box's link slot (its route and processor slots, audio_return.h per box): the base slot, the one box a TCP link
-// serves (the Rytm's slot 0, or slot 1 when the emulated box is another box)
+// serves (slot 0 by attach order: the one box there, whichever type)
 static int LinkBox (void)
 {
 	const core::device::Link *pBase = core::device::g_base;

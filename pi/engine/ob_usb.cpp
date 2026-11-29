@@ -71,6 +71,7 @@
 #include "mirror_assign.h"
 #include "bridge.h"
 #include "device/device.h"
+#include "device/digitakt.h"	// BoxName: the Digitakt by its stream
 #include "shared.h"
 
 // the OUT block's samples, big-endian (24-bit audio in the top bytes of each 32-bit word)
@@ -124,7 +125,9 @@ static unsigned Clamp (unsigned v, unsigned lo, unsigned hi)
 }
 
 CObUsb *CObUsb::s_pThis = 0;
+volatile boolean g_bObPowerAsk = FALSE;
 CObUsb *CObUsb::s_pBox[CObUsb::Slots] = {};
+volatile int CObUsb::s_nMidiSlot[2] = {-1, -1};
 static IMirrorTarget *s_pRelay;				// the Teensy relay's target, besides the gadget (0: none)
 static CObUsb *s_pRelayBox;				// the box it was given (SetBox)
 
@@ -138,7 +141,7 @@ static const mirror_assign::Config &AssignCfg (void)
 	if (!s_bAssignCfg)
 	{
 		CKernelOptions *pOpt = CKernelOptions::Get ();
-		s_AssignCfg.prefer = mirror_assign::parse_prefer (pOpt->GetAppOptionString ("mirror", "rytm"));
+		s_AssignCfg.prefer = mirror_assign::kFirst;	// attach order (design decided 2026-11-21): the first box keeps USB-C; mirror= retired
 		s_AssignCfg.relay_first = mirror_assign::parse_relay_first (pOpt->GetAppOptionString ("mirrorfirst", "usbc"));
 		s_AssignCfg.settle_us = (u64) pOpt->GetAppOptionDecimal ("mirrorsettle", 15) * 1000000;
 		s_AssignCfg.hold_us = (u64) pOpt->GetAppOptionDecimal ("mirrorhold", 10) * 1000000;	// the gadget's and the relay's
@@ -155,6 +158,35 @@ void ObUsbTestRelayFirst (bool bOn) { AssignCfg (); s_AssignCfg.relay_first = bO
 void CObUsb::Rebind (void)
 {
 	s_pThis = s_pBox[0] != 0 ? s_pBox[0] : s_pBox[1];
+}
+
+// Circle's USB MIDI device has no link back to its USB device, but it carries that device's vendor, product and serial
+// strings (CDevice's properties, copied from its function), as each slot's stream does: the same three strings, the same box
+static boolean SameStrings (const CDevice *pA, const CDevice *pB)
+{
+	static const CDevice::TProperty P[] = {CDevice::PropertyVendor, CDevice::PropertyProduct, CDevice::PropertySerialNumber};
+	for (CDevice::TProperty x : P)
+	{
+		const char *a = pA->GetProperty (x), *b = pB->GetProperty (x);
+		if (strcmp (a != 0 ? a : "", b != 0 ? b : "") != 0) return FALSE;
+	}
+	return TRUE;
+}
+
+void CObUsb::SetMidiDevices (const CDevice *pHostLink, const CDevice *pLink1)
+{
+	const CDevice *const pMidi[2] = {pHostLink, pLink1};
+	for (unsigned t = 0; t < 2; t++)
+	{
+		int nSlot = -1;
+		for (unsigned k = 0; k < Slots && pMidi[t] != 0; k++)
+			if (s_pBox[k] != 0 && SameStrings (s_pBox[k], pMidi[t])) nSlot = (int) k;
+		if (nSlot == s_nMidiSlot[t]) continue;
+		s_nMidiSlot[t] = nSlot;
+		if (nSlot < 0) CLogger::Get ()->Write (From, LogNotice, "midi: %s is no slot's box", t == 0 ? "the host link" : "link1");
+		else CLogger::Get ()->Write (From, LogNotice, "midi: %s is the box of slot %d (%s)", t == 0 ? "the host link" : "link1",
+					     nSlot, SlotName (nSlot));
+	}
 }
 
 int CObUsb::UsbcSlot (void)	{ return mirror_assign::usbc_slot (AssignCfg (), s_Assign.first); }
@@ -203,8 +235,36 @@ static void GadgetBoxMoved (void);			// (below: the gadget's adapter)
 // core 0's loop (and a box's Configure): the boxes there now against the assignment; a change moves a box between the
 // gadget and the relay (either way: mirrorfirst=relay moves USB-C's box to the relay). A box with a forwarded request of
 // the computer's on its EP0 is not moved until it has its answer.
+// Attach order (core/device/device.h): a slot holds whichever box came first; the routes go by attach order too (the box
+// that came first keeps the first route, AssignCfg), and the logs name the box, not the slot.
+static boolean IsRytm (const CObUsb *p)	{ return p != 0 && p->Audio () == &core::out::kRytmMk2; }
+static const char *BoxName (int k)	// mirror_assign::slot_name's words, by the box in slot k
+{
+	CObUsb *p = k >= 0 && k < (int) CObUsb::Slots ? CObUsb::Box ((unsigned) k) : 0;
+	if (p == 0) return "none";
+	if (IsRytm (p)) return "rytm";
+	return p->Audio () == core::device::kDigitakt.audio ? "digitakt" : "a4";	// (the A4, or a box with no word of its own)
+}
+const char *CObUsb::SlotName (int nSlot)	{ return BoxName (nSlot); }
+
+// The route line, in mirror mode only (usb=sidecar, the class mode, has no routes to name). The first assignment comes
+// before the gadget is up (about 0.6 s on the unit, AO3), so a line not yet printed waits for the gadget's mirror mode.
+static boolean s_bRouteUnlogged = FALSE;
+static void LogRoutes (const char *pWhy)
+{
+	if (!s_bRouteUnlogged || CSidecarGadget::Get () == 0 || !CSidecarGadget::Get ()->Mirror ()) return;
+	s_bRouteUnlogged = FALSE;
+	CObUsb *pUsbc = UsbcBox ();
+	CLogger::Get ()->Write (From, LogNotice, "usb=mirror: USB-C shows %s, the relay %s (%s, mirrorfirst=%s)%s",
+				pUsbc != 0 ? BoxName (CObUsb::UsbcSlot ()) : "nothing",
+				RelayBox () != 0 ? BoxName (CObUsb::RelaySlot ()) : "nothing",
+				AssignCfg ().prefer == mirror_assign::kFirst ? "attach order" : mirror_assign::prefer_name (AssignCfg ().prefer),
+				AssignCfg ().relay_first ? "relay" : "usbc", pWhy);
+}
+
 void CObUsb::PollAssign (void)
 {
+	LogRoutes ("");
 	const mirror_assign::Config &c = AssignCfg ();
 	for (unsigned k = 0; k < Slots; k++) s_Assign.up[k] = s_pBox[k] != 0 && s_pBox[k]->m_bUp;
 	const int nOld = s_Assign.first, nNew = mirror_assign::decide (c, s_Assign, NowUs ());
@@ -216,11 +276,8 @@ void CObUsb::PollAssign (void)
 	CObUsb *pNewUsbc = UsbcBox ();
 	const boolean bToUsbc = pNewUsbc != 0 && pNewUsbc == s_pRelayBox;	// the relay's box moves to USB-C
 	const boolean bToRelay = pOldUsbc != 0 && pOldUsbc == RelayBox ();	// USB-C's box moves to the relay
-	CLogger::Get ()->Write (From, LogNotice, "usb=mirror: USB-C shows %s, the relay %s (mirror=%s, mirrorfirst=%s)%s",
-				pNewUsbc != 0 ? mirror_assign::slot_name (UsbcSlot ()) : "nothing",
-				RelayBox () != 0 ? mirror_assign::slot_name (RelaySlot ()) : "nothing",
-				mirror_assign::prefer_name (c.prefer), c.relay_first ? "relay" : "usbc",
-				bToUsbc ? ": moved from the relay" : bToRelay ? ": moved from USB-C" : "");
+	s_bRouteUnlogged = TRUE;
+	LogRoutes (bToUsbc ? ": moved from the relay" : bToRelay ? ": moved from USB-C" : "");
 	if (bToRelay && pOldUsbc->m_bMirror) GadgetBoxMoved ();
 	RelayFollow (bToUsbc);
 	if (bToRelay) pOldUsbc->KickPipes ();		// (RelayFollow had it read for the relay)
@@ -404,17 +461,18 @@ CUSBFunction *RytmObDeviceCreate (CUSBFunction *pParent)
 	CUSBFunction *pFollow = CObFollow::Create (pParent);		// a4=1: an A4's stream beside the Rytm's (ob_follow.h)
 	if (pFollow != 0) return pFollow;
 	const TUSBDeviceDescriptor *pDesc = pParent->GetDevice ()->GetDeviceDescriptor ();
-	// usb=mirror relays the box itself to the computer, so a stock box that has not said its mod's hello (an A4 without the
-	// Sidecar mod) is claimed too; without the mirror such a box waits for its hello (core/device/device.cpp)
+	// any known box is claimed by its USB ids, with the mirror or without, a stock one too (attach order: its USB is its
+	// hello; core/device/device.cpp by_usb no longer reads the flag, the tests' shim still does)
 	boolean bMirror = strcmp (CKernelOptions::Get ()->GetAppOptionString ("usb", "sidecar"), "mirror") == 0;
 	const core::device::Profile *p = core::device::by_usb (pDesc->idVendor, pDesc->idProduct, bMirror);
 	if (p == 0) return 0;
 	const core::out::Device *pAudio = p->audio;
-	boolean bRytm = pAudio == &core::out::kRytmMk2;
-	if (bRytm && CObUsb::s_bActive) core::device::rytm_on_usb (true);	// a stock Rytm's way back to /.rytm (core/device/device.h)
-	if (CObUsb::Box (bRytm ? 0 : 1) != 0)			// one box a slot: a third keeps its MIDI, Circle goes on to its interfaces
+	// attach order (core/device/device.h): its slot already, else the lowest free one, reserved for it now; the control core
+	// makes it the box's at its next pass (a stock box, a stock Rytm too: its USB is its hello)
+	const int nSlot = core::device::usb_attach (p);
+	if (nSlot < 0 || nSlot >= (int) CObUsb::Slots || CObUsb::Box ((unsigned) nSlot) != 0)	// one box a slot: a third keeps its MIDI, Circle goes on to its interfaces
 	{
-		CLogger::Get ()->Write (From, LogWarning, "%s: its slot's box streams already, no audio from this one", pAudio->name);
+		CLogger::Get ()->Write (From, LogWarning, "%s: no slot free (two boxes stream already), no audio from this one", pAudio->name);
 		return 0;
 	}
 	if ((pAudio->in_channels != ob::kChannels && pAudio->in_channels != 8) || pAudio->channels < 2 || pAudio->channels > ob::kChannels)
@@ -423,7 +481,7 @@ CUSBFunction *RytmObDeviceCreate (CUSBFunction *pParent)
 					(unsigned) pAudio->in_channels, (unsigned) pAudio->channels);
 		return 0;
 	}
-	return new CObUsb (pParent, pAudio);
+	return new CObUsb (pParent, pAudio, (unsigned) nSlot);
 }
 
 void CObUsb::PollReEnum (void)
@@ -501,6 +559,7 @@ boolean CObUsb::BoxWait (unsigned nNowUs)
 	if (w == 3)
 	{
 		s_nHaltHeld++;
+		g_bObPowerAsk = TRUE;			// the supply read and logged at the next second (kernel.cpp: a drop's cause, power or not)
 		if (m_Box.Log (nNowUs))
 			CLogger::Get ()->Write (From, LogWarning, "endpoints failed together (IN %u, OUT %u, MIDI OUT %u): a likely "
 						"unplug, their resets held up to %u ms for the hub (held %u; %u lines left out)",
@@ -512,7 +571,8 @@ boolean CObUsb::BoxWait (unsigned nNowUs)
 
 void CObUsb::MidiHalted (boolean bHalted, unsigned nNowUs)
 {
-	CObUsb *p = s_pBox[0];					// the host link's MIDI OUT is the Rytm's
+	const int k = MidiSlot (0);				// the host link's MIDI OUT is its box's (any slot)
+	CObUsb *p = k < 0 ? 0 : s_pBox[k];
 	if (p == 0) return;
 	if (bHalted && !p->m_bMidiErred) p->m_nMidiFailUs = nNowUs;
 	p->m_bMidiErred = bHalted;
@@ -520,7 +580,8 @@ void CObUsb::MidiHalted (boolean bHalted, unsigned nNowUs)
 
 boolean CObUsb::BoxWaits (unsigned nNowUs)
 {
-	CObUsb *p = s_pBox[0];
+	const int k = MidiSlot (0);				// the host link's box, whichever slot it holds
+	CObUsb *p = k < 0 ? 0 : s_pBox[k];
 	return p != 0 && p->m_bStreaming && p->BoxWait (nNowUs);
 }
 
@@ -603,7 +664,7 @@ void CObUsb::SetActive (boolean bActive)
 	core::out::set_device (bActive && s_pThis != 0 ? s_pThis->m_pAudio : 0);	// under link=tcp the Rytm's table (the emulator's link frames are 12 channels; a box takes their first ones)
 }
 
-CObUsb::CObUsb (CUSBFunction *pFunction, const core::out::Device *pAudio)
+CObUsb::CObUsb (CUSBFunction *pFunction, const core::out::Device *pAudio, unsigned nSlot)
 :	CUSBFunction (pFunction),
 	m_pAudio (pAudio), m_nOutCh (pAudio->channels), m_nOutBlk (ob::block_bytes (pAudio->channels)),
 	m_nInCh (pAudio->in_channels), m_nInBlk (ob::block_bytes (pAudio->in_channels)),
@@ -647,7 +708,7 @@ CObUsb::CObUsb (CUSBFunction *pFunction, const core::out::Device *pAudio)
 	m_bUp = FALSE;
 	m_bConfigured = FALSE;
 
-	m_nSlot = pAudio == &core::out::kRytmMk2 ? 0 : 1;
+	m_nSlot = nSlot < Slots ? nSlot : Slots - 1;	// its core slot (attach order): its buffers, its side stage, its FX
 	m_pInBuf = s_InBuf[m_nSlot];
 	m_pOutBuf = s_OutBuf[m_nSlot];
 	s_pBox[m_nSlot] = this;
@@ -700,7 +761,7 @@ CObUsb::~CObUsb (void)
 		m_pCtlSetup = 0;
 	}
 #endif
-	if (m_pAudio == &core::out::kRytmMk2) core::device::rytm_on_usb (false);
+	core::device::usb_detach ((int) m_nSlot);	// its slot freed (the control core's next pass): the other box stays
 	for (unsigned i = 0; i < MaxURBs; i++)
 	{
 		Free (m_pInURB[i], m_bInBusy[i]);
@@ -1079,14 +1140,14 @@ void CObUsb::MirrorAttach (void)
 		// An interrupt pipe of the box the Teensy relay shows is polled every 1 ms at most (bInterval 4 at high speed):
 		// the A4's async IN 0x82 asks for every 125 us, and polled that often beside the relay's link the Pi's host
 		// controller sent the link only ~1 block/ms (T330); every 1 ms the link carried the full rate and the Overbridge
-		// Engine's latency check passed (T335). The A4 (slot 1) does so on USB-C too: with the Rytm on the relay beside it
+		// Engine's latency check passed (T335). Every box but the Rytm (the A4) does so on USB-C too: with the Rytm on the relay beside it
 		// (the default route) both boxes' async pipes at 125 us made 6 every-microframe interrupt endpoints on the VL805,
 		// one more than it serves in full, and one box's OUT ran short (PD6/PD6b, T416/T417; diagnosis-periodic-starvation).
 		// The Rytm keeps its own interval wherever it is: with its pipe at 1 ms both boxes' IN collapsed in stalls (PV1;
 		// PA1, T353: its stream died). A box moved later (PollAssign) keeps the interval its pipes were opened with.
 		// mirrorpipeiv=N sets it for every box (0: the box's own)
 		static TUSBEndpointDescriptor s_Desc[2][MaxPipes];
-		unsigned nIv = CKernelOptions::Get ()->GetAppOptionDecimal ("mirrorpipeiv", m_nSlot != 0 ? 4 : 0);
+		unsigned nIv = CKernelOptions::Get ()->GetAppOptionDecimal ("mirrorpipeiv", m_pAudio != &core::out::kRytmMk2 ? 4 : 0);
 		if (nIv > 16) nIv = 16;
 		if (m_nSlot < 2 && (pDesc->bmAttributes & 3) == 3 && nIv > pDesc->bInterval)
 		{
@@ -1369,7 +1430,7 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		ob::write_header (pBlock, m_nOutCounter);
 		if (pTarget != 0) pTarget->MirrorOutExtra (pBlock, m_nOutCounter);	// usb=mirror
 		m_nOutCounter += ob::kFramesPerBlock;
-		if (!Primary ())				// a box beside the primary stream: no voices of its own yet
+		if (!Primary ())				// a box beside the primary stream: no voices of its own (generic)
 		{
 			s32 F[ob::kFramesPerBlock][ob::kChannels] = {};
 			if (pTarget != 0) pTarget->ToBox (F, ob::kFramesPerBlock);	// the computer's OUT, when it mirrors this box
@@ -1832,8 +1893,9 @@ struct TCircleIo : UsbMidiMerge::Io
 		return ok;
 	}
 	bool key (u32 *w) override				{ return g_KeysToRytm.pop (w); }
-	// the Rytm's computer: USB-C's gadget, or the Teensy relay's when the relay shows the Rytm (slot 0) and USB-C does not
-	static bool RelayHasRytm (void)				{ return CObUsb::GadgetSlot () != 0 && CTeensyTarget::ShowsRytm (); }
+	// the host link's computer: USB-C's gadget, or the Teensy relay's when the relay shows the host link's box (any slot;
+	// USB-C then shows the other box)
+	static bool RelayHasRytm (void)				{ return CTeensyTarget::ShowsRytm (); }
 	bool has_computer (void) override			{ return pSidecar != 0 || RelayHasRytm (); }
 	void computer_connected (bool bUp) override
 	{
@@ -1843,7 +1905,7 @@ struct TCircleIo : UsbMidiMerge::Io
 	bool computer (u32 *w) override
 	{
 		if (RelayHasRytm ()) return CTeensyTarget::ForRytm (w);
-		return pSidecar != 0 && !(pSidecar->Mirror () && CObUsb::GadgetSlot () == 1) && pSidecar->ForRytm (w);
+		return pSidecar != 0 && !(pSidecar->Mirror () && !CObUsb::UsbcShowsHostLink ()) && pSidecar->ForRytm (w);
 	}
 	bool computer_in_sysex (void) override
 	{

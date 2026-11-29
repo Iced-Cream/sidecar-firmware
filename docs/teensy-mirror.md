@@ -26,7 +26,7 @@ today's mirror (the USB-C mode OVERBRIDGE or `usb=mirror`): a relay alone never 
 | cmdline | default | what |
 |---|---|---|
 | `mirrorfirst=usbc\|relay` | `usbc` | the route filled first. `relay`: a lone box goes to the Teensy, the second one to USB-C (to test the relay with one box) |
-| `mirror=rytm\|a4\|first` | `rytm` | the box that takes the first route when both are there; `first`: whichever came first |
+| `mirror=` | retired | (decided 2026-11-21) the routes go by attach order: the box that came first takes the first route and keeps it; the other box the second |
 | `mirrorsettle=N` | 15 | seconds from boot the first route waits for the preferred box before it takes the other one alone |
 | `mirrorhold=N` | 10 | seconds the first route's box keeps its place after it left (a reboot after an OS update comes back as itself) |
 
@@ -99,6 +99,17 @@ to the box only with `usbmidi=os:on`) into `link1::FromComputer`, sent from link
 which wait while the computer's SysEx is part way out. Only while the relay shows the A4 (slot 1): when it shows the Rytm,
 whose MIDI is the host link, the Rytm's MIDI is not relayed (the reboot SysEx is still obeyed). kernel.cpp's loop sets
 link1's tap each pass to whichever route shows the A4.
+
+**Box to computer, no backpressure (decided 2026-11-22, T463/T464).** The box's MIDI is read as fast as it sends and is
+never held back for the computer. A Rytm made to wait overruns its own USB MIDI transmit buffer (stock 1.74: 4 KB, wrapped
+at 4032 bytes, which waits on a byte count, not on what the host has taken). That buffer overrun is how T464's Data RPC
+replies came back with one event packet replaced by the one 1008 packets (4032 bytes) later. So:
+- Circle's USB MIDI host keeps both receive buffers in flight on the xHCI and asks again at once after a zero-length
+  completion (`pi/circle/circle-midi-rxqueue.patch`; it used to pause 10 ms, about 1000 event packets of a Rytm's RPC reply).
+  The DWHCI (Pi 3) is unchanged. Test: `pi/engine/tests/test_midi_rxqueue.cpp`.
+- The queue toward the Teensy (`CTeensyTarget::m_MidiIn`) holds 16384 event packets, the largest RPC reply whole (37457
+  SysEx bytes). It was 512, and a computer that read late lost part of a reply (T463: 420 bytes); a drop is still counted
+  in the relay line's `to-pc N drop M`.
 
 ## Pi runs (KB analog-four-mkii hardware-tests T314-T326)
 
