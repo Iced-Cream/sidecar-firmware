@@ -182,6 +182,38 @@ int main() {
   CHECK(device::rytm_home() == 1 && device::rytm_route(1) == 1 && device::rytm_route(0) < 0);   // #36: the Rytm in slot 1
   CHECK(device::route_of(1) == 1 && held(1) == kRytmP());   // the relay's Rytm: her 35 finds her slot 1
 
+  // ---- a stock Rytm in slot 1 (it says no hello and no 35), as the Pi sees it: its USB reserved slot 1 and the control
+  // core took it before the Pi's MIDI scan made its USB MIDI link1 (set_midi_slot(1, 1) comes a pass or more later). Its
+  // MIDI still reaches slot 1, so a 51 ROUTE from it is answered on link1 (the S8d route gate, the A4 first). Its replug too.
+  fresh();
+  CHECK(device::usb_attach(&device::kA4) == 0);
+  device::set_midi_slot(0, 0);
+  idle(1);
+  CHECK(held(0) == &device::kA4 && device::route_of(0) == 0);
+  CHECK(hello(0, device::kIdA4) == device::kOk && device::route_of(0) == 0);
+  for (int replug = 0; replug < 2; ++replug) {
+    CHECK(device::usb_attach(kRytmP()) == 1);
+    idle(1);   // (its reservation taken: link1 not set yet)
+    CHECK(held(1) == kRytmP() && device::route_of(1) < 0);
+    device::set_midi_slot(1, 1);   // the Pi's next MIDI scan: link1 is part of slot 1's USB device
+    idle(1);
+    CHECK(device::route_of(1) == 1 && device::rytm_route(1) == 1 && device::route_of(0) == 0);
+    CHECK(device::slot_of(1, nullptr, 0) == 1);   // its 51 ROUTE on link1: slot 1's
+    printf("  stock Rytm in slot 1 (%s): its MIDI on link1 once the Pi says it is its own\n", replug ? "replugged" : "A4 first");
+    device::usb_detach(1);
+    device::set_midi_slot(1, -1);
+    idle();
+    CHECK(!held(1) && device::route_of(1) < 0 && held(0) == &device::kA4 && device::route_of(0) == 0);
+  }
+  // a transport already some other slot's route is not taken by a MIDI slot that disagrees (a box speaks on one transport)
+  CHECK(device::usb_attach(kRytmP()) == 1);
+  device::set_midi_slot(0, 1);   // (a disagreeing scan: transport 0 carries the A4's slot 0)
+  idle(1);
+  CHECK(device::route_of(0) == 0 && device::route_of(1) < 0);
+  device::set_midi_slot(0, 0), device::set_midi_slot(1, 1);
+  idle(1);
+  CHECK(device::route_of(0) == 0 && device::route_of(1) == 1);
+
   // ---- the Rytm's USB first at boot: her presumed slot 0 confirmed (reserved, then taken), an A4's USB after her slot 1
   fresh();
   CHECK(device::usb_attach(kRytmP()) == 0);

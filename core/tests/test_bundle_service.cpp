@@ -19,6 +19,7 @@
 #include "bundle/service.h"
 #include "bundle/zip.h"
 #include "check.h"
+#include "device/device.h"
 #include "hooks.h"
 #include "host/core_port.h"
 #include "kv/kv.h"
@@ -205,6 +206,7 @@ int main() {
     char err[160];
     CHECK(read_manifest(z.data() + moff, msz, &m, err, sizeof err));
     CHECK(m.ne == 3 && !strcmp(m.project_id, "00000082") && !strcmp(m.project_name, "LIVE SET") && !strcmp(m.box_type, "rytm"));
+    CHECK(!strcmp(m.box_uid, "00000000") && !strcmp(m.box_name, device::short_name(device::rytm())));   // no UID read yet
     CHECK(m.e[0].kind == kKindBox && m.e[0].size == 5000 && m.count(kKindStore) == 2);
     uint8_t h[32];
     lib::sha256(box.data(), box.size(), h);
@@ -213,7 +215,10 @@ int main() {
   if (system("python3 -c 1 >/dev/null 2>&1") == 0)
     CHECK(system(("python3 -I -c \"import zipfile,sys\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\n"
                   "assert len(z.namelist())==4\" '" + g_card + "/Bundles/LIVE SET.sidecar.zip'").c_str()) == 0);
-  // a second export of the same name: " 2"
+  // a second export of the same name: " 2"; the box's UID and name.txt label now known: both in its manifest
+  CHECK(device::held(0));
+  device::g_links[0].uid = 0x3FA2C001;
+  snprintf(device::g_links[0].label, sizeof device::g_links[0].label, "~T STUDIO");
   send(text_op(svc::kExport, 3, 3, "LIVE SET"));
   pump();
   take(svc::kProgress);
@@ -221,6 +226,19 @@ int main() {
   pump();
   d = take(svc::kDone);
   CHECK(d.size() == 1 && done_of(d[0]).code == 0 && done_of(d[0]).text == "LIVE SET 2.sidecar.zip");
+  {
+    using namespace core::bundle;
+    std::string z2 = slurp("/Bundles/LIVE SET 2.sidecar.zip");
+    uint64_t moff;
+    uint32_t msz;
+    CHECK(sniff_zip((const uint8_t*)z2.data(), (uint32_t)z2.size(), &moff, &msz));
+    Manifest m{};
+    m.alloc(64, 16, 4);
+    char err[160];
+    CHECK(read_manifest(z2.data() + moff, msz, &m, err, sizeof err));
+    CHECK(!strcmp(m.box_type, "rytm") && !strcmp(m.box_uid, "3fa2c001") && !strcmp(m.box_name, "~T STUDIO"));
+  }
+  device::g_links[0].uid = 0, device::g_links[0].label[0] = 0;   // (the rest as before: the folders are the type's)
 
   // ---- busy, CANCEL, HELLO
   send(text_op(svc::kExport, 4, 3, "X"));
