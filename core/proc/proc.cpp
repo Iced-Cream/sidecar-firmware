@@ -28,6 +28,7 @@ struct Inst {
   uint16_t given[kSlots][kParams];
   uint64_t moved[kSlots][kParams / 64];   // the params a mod point moved last block (bits)
   int mods_on;
+  uint32_t serial[kSlots];      // registrations (serial())
 
   bool push(const Msg& m) {
     uint32_t w = __atomic_load_n(&wr, __ATOMIC_RELAXED), r = __atomic_load_n(&rd, __ATOMIC_ACQUIRE);
@@ -53,12 +54,14 @@ static_assert(kParams % 64 == 0, "moved's words");
 constexpr int kWords = kParams / 64;
 Inst g_box[kBoxes];
 Inst* at(int b) { return b >= 0 && b < kBoxes ? &g_box[b] : nullptr; }
+volatile int g_cur_box = -1, g_cur_slot = -1;   // current(): the render side's block in hand
 }  // namespace
 
 bool register_slot(int box, int s, Proc* p) {
   Inst* x = at(box);
   if (!x || s < 0 || s >= kSlots || !p || x->get(s)) return false;
   p->bind(box, s);   // before the render side can see it
+  __atomic_fetch_add(&x->serial[s], 1u, __ATOMIC_RELEASE);
   __atomic_store_n(&x->slot[s], p, __ATOMIC_RELEASE);
   return true;
 }
@@ -246,7 +249,20 @@ void run(int box, int s, const Block& b0, float* const* slot_in, float* const* s
     b.sin[k] = slot_in ? slot_in[kSlotIO * s + k] : nullptr;
     b.sout[k] = slot_out ? slot_out[kSlotIO * s + k] : nullptr;
   }
+  g_cur_box = box, g_cur_slot = s;
   p->process(b);
+  g_cur_box = g_cur_slot = -1;
+}
+bool current(int* box, int* slot) {
+  int b = g_cur_box, s = g_cur_slot;
+  if (b < 0 || s < 0) return false;
+  if (box) *box = b;
+  if (slot) *slot = s;
+  return true;
+}
+uint32_t serial(int box, int s) {
+  Inst* x = at(box);
+  return x && s >= 0 && s < kSlots ? __atomic_load_n(&x->serial[s], __ATOMIC_ACQUIRE) : 0;
 }
 void end(int box) {
   Inst* x = at(box);

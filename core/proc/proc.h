@@ -119,6 +119,14 @@ void process(int box, const Block& b, float* const* slot_in = nullptr, float* co
 // control side, after clear_slot(box, s): the box's render side can no longer be inside s's Proc (it is between blocks,
 // or began one after the clear); false: ask again later. What a cleared Proc's memory may be reused after.
 bool released(int box, int slot);
+// Which block runs now (S8g, 2026-11-29): run() names the box and slot whose process() it is inside, so a call a block
+// makes without naming itself (shipped code's imports: core/recstream's scx_rec_*, scx_in_mask) knows its box and slot.
+// Render side. False outside a process() call. Both boxes' render sides run on core 0 (pi/engine/audio_return.cpp, the
+// OUT fill), one after the other and never nested; moving them onto two cores needs one of these a core.
+bool current(int* box, int* slot);
+// The slot's registrations so far (S8g): register_slot adds one. Another core that saw a slot hold a block tells "the
+// same block" from "freed and placed again" (core/dsp builds every block of a slot at the same address). Any core.
+uint32_t serial(int box, int slot);
 
 struct Stats { uint32_t params, dropped, blocks, midi, notes, mods; };
 Stats stats(int box);
