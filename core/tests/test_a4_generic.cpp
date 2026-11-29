@@ -4,7 +4,7 @@
 // (HELLO / WRITE / READ, the records in /.a4/store and none in /.rytm/store), the remote screen (its 36 hello is the
 // Rytm's 35: the link reset and the connect splash; a client's page opened by its 30, drawn, keys and encoders), 0D a
 // card folder answered 0E, the step clock's 2C / 2D; a message no service sends it is filtered; its audio row is the
-// A4's 8 in / 6 out stream. The step clock's per-box track count is not here (port plan S8a).
+// A4's 8 in / 6 out stream. The step clock is its slot's, with the A4's track count (port plan S8a).
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
@@ -85,6 +85,7 @@ int main() {
   in(hello_a4());
   CHECK(g_out.size() == 1 && g_out[0][4] == device::kCmdHello && g_out[0][8] == device::kOk);
   CHECK(device::foreign() && device::active().id == device::kIdA4 && device::cur().index == 1 && !strcmp(device::cur().state, "/.a4"));
+  CHECK(clock::slot(1).tracks() == device::kA4.tracks);   // its slot's clock has the A4's tracks from its hello on
   for (int k = 0; k < 200; ++k) gen::idle_save();
   CHECK(g_restarts == 0 && !exists(card + "/.rytm/device") && exists(card + "/.a4"));
   in(hello_a4());   // its periodic hello: the same
@@ -158,22 +159,32 @@ int main() {
   to_rytm(juno, 8);
   CHECK(g_out.empty() && device::dropped() == d0 + 1);
 
-  // a Rytm on USB as well (its stream's USB id): the base slot is the Rytm's, slot 0. The A4 keeps slot 1 and its folder, but
-  // until the services are per box (port plan S8) its messages reach none of them: counted, the clock untouched
+  // a Rytm on USB as well (its stream's USB id): the base slot is the Rytm's, slot 0. The A4 keeps slot 1 and its folder; until
+  // the other services are per box (port plan S8) its messages reach none of them (counted), but its step clock is its own
+  // slot's (S8a): slot 1's clock ticks, the base slot's (the Rytm's) does not
   device::rytm_on_usb(true);
   device::step();
   CHECK(device::g_base == &device::g_links[0] && device::g_links[1].box == &device::kA4);
   run(200);
-  uint32_t other = gen::stats().other_slot, ticks = clock::stats().ticks;
+  uint32_t other = gen::stats().other_slot, ticks0 = clock::slot(0).stats().ticks, ticks1 = clock::slot(1).stats().ticks;
   in({clock::kTickCmd, 1, 0, 0, 0, 7, 1, 5, 3, 16, 1});
-  CHECK(gen::stats().other_slot == other + 1 && clock::stats().ticks == ticks);
+  CHECK(gen::stats().other_slot == other && clock::stats().ticks == ticks0 && clock::slot(1).stats().ticks == ticks1 + 1);
+  CHECK(clock::slot(1).step_of(5, &st, &ln, &sp) && st == 3 && !clock::step_of(5, &st, &ln, &sp));
+  // its track count is the A4's: a tick past its tracks reaches no listener
+  CHECK(clock::slot(1).tracks() == device::kA4.tracks && clock::slot(0).tracks() == clock::kTracks);
+  uint32_t off = clock::slot(1).stats().off_track;
+  in({clock::kTickCmd, 1, 0, 0, 0, 8, 1, device::kA4.tracks, 1, 16, 1});
+  CHECK(clock::slot(1).stats().off_track == off + 1);
+  in({0x51, 1, 0});   // another service's message: still counted as the other slot's
+  CHECK(gen::stats().other_slot == other + 1);
   in(hello_a4());   // its hello is still its slot's own: answered
   CHECK(g_out.back()[4] == device::kCmdHello && g_out.back()[8] == device::kOk);
-  device::rytm_on_usb(false);   // the Rytm gone: the A4's slot is the base again, its clock reaches the engine
+  device::rytm_on_usb(false);   // the Rytm gone: the A4's slot is the base again; the base calls read its clock
   device::step();
-  CHECK(device::g_base == &device::g_links[1]);
-  in({clock::kTickCmd, 1, 0, 0, 0, 7, 1, 5, 3, 16, 1});
-  CHECK(gen::stats().other_slot == other + 1 && clock::stats().ticks == ticks + 1);
+  CHECK(device::g_base == &device::g_links[1] && clock::base_slot() == 1);
+  ticks1 = clock::stats().ticks;
+  in({clock::kTickCmd, 1, 0, 0, 0, 9, 1, 5, 4, 16, 1});
+  CHECK(gen::stats().other_slot == other + 1 && clock::stats().ticks == ticks1 + 1 && clock::step_of(5, &st, &ln, &sp) && st == 4);
 
   // a 35 on its transport: a box with a remote UI keeps slot 1 (its own screen hello is 36), the 35 dropped; nothing restarts
   d0 = device::dropped();

@@ -243,7 +243,7 @@ const char* machine_name(int) { return "-"; }
 uint32_t machine_gen(int) { return 0; }
 uint32_t to_host_dropped() { return core::to_rytm_dropped(); }
 
-// /status's generic members: the router's counts, the Rytm's clock, the record store (kv) and the locks, the processor
+// /status's generic members: the router's counts, the base slot's clock and each slot's, the record store (kv) and the locks, the processor
 // slots, the remote screen
 int generic_json(char* out, int cap) {
   const core::gen::Stats g = core::gen::stats();
@@ -269,6 +269,21 @@ int generic_json(char* out, int cap) {
     if (w < 0 || w >= (int)sizeof devs - dk) break;
     dk += w;
   }
+  // each box slot's own step clock (S8a): "clock" above is the base slot's, which the locks follow
+  char clocks[320];
+  int ck = 0;
+  clocks[0] = 0;
+  for (int i = 0; i < core::clock::kSlots; ++i) {
+    const core::clock::Clock& q = core::clock::slot(i);
+    const core::clock::Stats qs = q.stats();
+    int w = sniprintf(clocks + ck, sizeof clocks - ck,
+                      "%s{\"slot\":%d,\"tracks\":%d,\"transport\":%d,\"pattern\":%d,\"queued\":%d,\"bpm10\":%d,"
+                      "\"ticks\":%lu,\"states\":%lu,\"bad\":%lu,\"offTrack\":%lu}", i ? "," : "", i, q.tracks(),
+                      (int)q.transport(), q.pattern(), q.queued(), (int)(q.bpm() * 10.0 + 0.5), (unsigned long)qs.ticks,
+                      (unsigned long)qs.states, (unsigned long)qs.bad, (unsigned long)qs.off_track);
+    if (w < 0 || w >= (int)sizeof clocks - ck) break;
+    ck += w;
+  }
   char slots[256];
   int k = 0;
   slots[0] = 0;
@@ -281,16 +296,17 @@ int generic_json(char* out, int cap) {
   }
   int n = sniprintf(out, cap,
                     "\"generic\":{\"project\":\"%s\",\"projectId\":%lu,\"messages\":%lu,\"dropped\":%lu,\"lastDropped\":%u,\"hellos\":%lu,\"foreign\":%lu,\"otherSlot\":%lu},"
-                    "\"clock\":{\"transport\":%d,\"pattern\":%d,\"queued\":%d,\"bpm10\":%d,\"ticks\":%lu,\"states\":%lu,\"bad\":%lu},"
+                    "\"clock\":{\"slot\":%d,\"transport\":%d,\"pattern\":%d,\"queued\":%d,\"bpm10\":%d,\"ticks\":%lu,\"states\":%lu,\"bad\":%lu},"
+                    "\"clocks\":[%s],"
                     "\"proc\":{\"slots\":[%s],\"params\":%lu,\"dropped\":%lu,\"blocks\":%lu},"
                     "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"caps\":%d,\"hellos\":%lu,\"opens\":%lu,\"frames\":%lu,"
                     "\"popups\":%lu,\"bad\":%lu},"
                     "\"devmidi\":{\"devices\":[%s],\"thru\":%s,\"messages\":%lu,\"forwarded\":%lu,\"toSlots\":%lu},"
                     "\"browse\":{\"asks\":%lu,\"listings\":%lu,\"folders\":%d,\"leftOut\":%lu,\"errors\":%lu}",
                     pname, (unsigned long)pid, (unsigned long)g.messages, (unsigned long)g.dropped, (unsigned)g.last_dropped,
-                    (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot, (int)core::clock::transport(), (int)core::clock::pattern(),
+                    (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot, core::clock::base_slot(), (int)core::clock::transport(), (int)core::clock::pattern(),
                     (int)core::clock::queued(), (int)(core::clock::bpm() * 10.0 + 0.5), (unsigned long)c.ticks, (unsigned long)c.states,
-                    (unsigned long)c.bad, slots, (unsigned long)p.params, (unsigned long)p.dropped,
+                    (unsigned long)c.bad, clocks, slots, (unsigned long)p.params, (unsigned long)p.dropped,
                     (unsigned long)p.blocks, core::screen::open() ? "true" : "false",
                     core::screen::client() ? "\"" : "", core::screen::client() ? core::screen::client()->name : "null",
                     core::screen::client() ? "\"" : "", core::screen::caps(), (unsigned long)core::screen::hellos(),
@@ -405,7 +421,7 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
   return w > 0 && w < cap - n ? n + w : 0;
 }
 
-// The console's generic commands (core 3): gen (the router), clock (the Rytm's clock), route (the audio route), proc (the
+// The console's generic commands (core 3): gen (the router), clock (each slot's step clock), route (the audio route), proc (the
 // slots), dsp / dsp? (the DSP library's slots / the library), rui (the screen; rui=on|off asks the Rytm to open / close
 // the page)
 bool generic_command(const char* p, char* out, int cap) {
@@ -416,12 +432,18 @@ bool generic_command(const char* p, char* out, int cap) {
               (unsigned long)g.hellos, (unsigned long)g.foreign, (unsigned long)g.other_slot);
     return true;
   }
-  if (!strcmp(p, "clock")) {
-    const core::clock::Stats c = core::clock::stats();
-    sniprintf(out, cap, "clock: transport %d, pattern %d (queued %d), %d.%d BPM, ticks %lu states %lu bad %lu",
-              (int)core::clock::transport(), (int)core::clock::pattern(), (int)core::clock::queued(),
-              (int)core::clock::bpm(), (int)(core::clock::bpm() * 10.0) % 10, (unsigned long)c.ticks,
-              (unsigned long)c.states, (unsigned long)c.bad);
+  if (!strcmp(p, "clock")) {   // each slot's (S8a), the base slot's marked
+    int n = 0;
+    for (int i = 0; i < core::clock::kSlots && n < cap; ++i) {
+      const core::clock::Clock& q = core::clock::slot(i);
+      const core::clock::Stats c = q.stats();
+      int w = sniprintf(out + n, cap - n, "%sclock %d%s: %d tracks, transport %d, pattern %d (queued %d), %d.%d BPM, ticks %lu states %lu bad %lu off-track %lu",
+                        i ? "; " : "", i, i == core::clock::base_slot() ? " (base)" : "", q.tracks(), (int)q.transport(),
+                        q.pattern(), q.queued(), (int)q.bpm(), (int)(q.bpm() * 10.0) % 10, (unsigned long)c.ticks,
+                        (unsigned long)c.states, (unsigned long)c.bad, (unsigned long)c.off_track);
+      if (w < 0) break;
+      n += w;
+    }
     return true;
   }
   if (!strcmp(p, "kv")) {

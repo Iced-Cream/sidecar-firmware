@@ -25,6 +25,20 @@ StoreFn g_store;
 Stats g_st;
 uint32_t g_reset_ms;
 bool g_reset_any;
+static_assert(clock::kSlots == device::kLinks, "a step clock per box slot");
+const device::Profile* g_clock_box[clock::kSlots];   // the box each slot's clock last had (null: the Rytm, or none yet)
+// The slot in hand's clock, its track count following the box in it (a new box there: its clock starts unknown)
+clock::Clock& clock_slot() {
+  const device::Link& l = device::cur();
+  const int i = l.index < clock::kSlots ? l.index : 0;
+  clock::Clock& c = clock::slot(i);
+  if (l.box != g_clock_box[i]) {
+    g_clock_box[i] = l.box;
+    c.reset();
+    c.set_tracks(clock::tracks_for(l.box));
+  }
+  return c;
+}
 template <class F> bool add(F* tab, F f) {
   if (!f) return false;
   for (int i = 0; i < kListeners; ++i) if (tab[i] == f) return true;
@@ -79,6 +93,12 @@ void sysex_slot(const uint8_t* d, int len) {
     device::hello(device::cur(), d, len);
     // another box in this slot: whatever routes it had are another mod's (a box's periodic hello keeps them)
     if (device::cur().box != was) noteroute::reset(device::cur().index);
+    clock_slot();   // its slot's clock has the box's track count from its hello on
+    return;
+  }
+  // The step clock is per box (S8a): each box's 2C / 2D go to its own slot's clock, base slot or not
+  if (cmd == clock::kTickCmd || cmd == clock::kStateCmd) {
+    clock_slot().sysex(d, len);
     return;
   }
   // Note routes are per box already (S8l): each box's 51 note-route ops reach its own table and its answers go back on its
@@ -88,10 +108,11 @@ void sysex_slot(const uint8_t* d, int len) {
     if (d[6] == 0x00) noteroute::reset(nbox);
   }
   if (cmd == 0x35) noteroute::reset(nbox);
-  // Until the services are per box (port plan S8, S8a, S8d), only the base slot's box reaches them (device::g_base: the Rytm
-  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its records, clock and screen
-  // never land in the base box's state or folder
+  // Until the other services are per box (port plan S8, S8d), only the base slot's box reaches them (device::g_base: the Rytm
+  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its records and screen never land
+  // in the base box's state or folder. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
   if (&device::cur() != device::g_base) {
+    if (cmd == 0x35 || cmd == 0x36) clock::slot(device::cur().index).reset();
     ++g_st.other_slot;
     return;
   }
@@ -101,7 +122,6 @@ void sysex_slot(const uint8_t* d, int len) {
     link_reset("hello");
   }
   if (screen::sysex(d, len)) return;
-  if (clock::sysex(d, len)) return;
   if (cmd >= kStoreFirst && cmd <= kStoreLast && g_store && g_store(d, len)) return;
   ++g_st.dropped;
   g_st.last_dropped = cmd;
