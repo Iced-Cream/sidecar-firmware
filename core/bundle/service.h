@@ -1,0 +1,71 @@
+// core/bundle/service.h - the Pi's bundle service (port step S8n; ops decided 2026-11-29, design-s8n-bundle-pi-service):
+// one bundle per box project, packed and unpacked on the card core. The box's mod starts a job with a dedicated op; the
+// box project itself travels over the generic bulk transfer (core/bulk, kind 0).
+//
+// Host link (51, version 1; 32-bit values as 5 bytes; one job a Pi at a time; seq is the EXPORT / IMPORT's):
+//   box -> Pi  3E EXPORT <seq> <owner> <len> <project name, 1..16 printable ASCII>
+//                 79 PROGRESS phase 1: send the box project now (BULK up, kind 0, any name); on its COMMIT the Pi packs
+//                 the box stream, the open project's STORE folder and the hashes of the blobs loaded into
+//                 /Bundles/<name>.sidecar.zip (" 2", " 3" ... when taken), then 7A DONE 0
+//              3F IMPORT <seq> <owner> <len> <file name in /Bundles, 1..100>
+//                 79 PROGRESS phases 3 (checking: the whole bundle, nothing written on one wrong byte), 4 (restoring:
+//                 the STORE folder under the bundle's project ID, or a new ID when that folder holds records; samples
+//                 into their card paths unless one is already there), then 7A DONE 0 with the project ID the box must
+//                 use and the box stream's size; the box takes the stream with BULK down, kind 0, "PROJECT"
+//              25 CANCEL <seq> <owner>       the job ends, a half-done bundle or restore removed; 7A DONE 1
+//   Pi -> box  79 PROGRESS <seq> <owner> <phase> <done 5> <total 5>
+//              7A DONE <seq> <owner> <code> <project 5> <size 5> <len> <text>
+//                 0 ok (export: the bundle's file name and size; import: the project's name, ID and box stream size),
+//                 1 cancelled, 3 full, 5 bad, 6 no such bundle, 7 no project open, 8 busy, 10 damaged, 11 a format
+//                 this Sidecar does not read
+//
+// Limits of this step: a bundle is built and read whole in the job buffer (the Pi's: kJobBytes), so one past it is
+// refused 3 (streaming by zip ranges comes with the pool samples, S8f); the write is fmt::AtomicWriter's, a piece a
+// card_poll; the box UID is the describe hook's ("00000000" until the per-box folders, S6).
+//
+// Threads: from_host / take_answer on the control core; card_* on the card core (bulk's kind 0 callbacks too).
+#pragma once
+#include <stdint.h>
+
+#include "manifest.h"
+
+namespace core {
+namespace bundle {
+namespace service {
+
+enum Op : uint8_t { kExport = 0x3E, kImport = 0x3F, kCancel = 0x25, kProgress = 0x79, kDone = 0x7A };
+enum Code : uint8_t { kOk = 0, kCancelled = 1, kFull = 3, kBad = 5, kNotFound = 6, kNoProject = 7, kBusy = 8,
+                      kDamaged = 10, kFormat = 11 };
+enum Phase : uint8_t { kWaitBox = 1, kPacking = 2, kChecking = 3, kRestoring = 4 };
+constexpr uint32_t kJobBytes = 32u << 20;   // the Pi's job buffer
+constexpr uint32_t kBoxMax = 4u << 20;      // a box project's stream (the bulk buffer)
+constexpr const char* kDir = "/Bundles";
+
+// What the service needs to know about the box and the Sidecar for a manifest (box type / UID / name, the Sidecar's
+// version and board, created / clock). Called on the card core at an export. Null: the box from core/device's active
+// profile, UID 00000000.
+using Describe = void (*)(Manifest* m);
+// Boot: the job buffer. Registers bulk kind 0. False: no buffer.
+bool begin(uint8_t* job, uint32_t bytes, Describe d = nullptr);
+
+bool is_bundle_op(uint8_t op);
+int from_host(const uint8_t* m, int n);   // control core: 1 for the card core, 0 dropped here, -1 malformed
+int take_answer(uint8_t* out, int cap);   // control core
+
+void card_op(const uint8_t* m, int n);
+void card_poll();    // the bundle's write, a piece at a time
+void card_hello();   // the link's HELLO: a job under way ends (cancelled)
+
+struct Stats {
+  uint32_t exports, imports, done, failed, cancelled, ops_bad;
+  int last_code;
+  bool busy;
+  uint8_t phase;
+  char last[104];   // the last bundle written or read
+};
+Stats stats();
+void reset_for_tests();
+
+}  // namespace service
+}  // namespace bundle
+}  // namespace core

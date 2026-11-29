@@ -41,5 +41,27 @@ class BulkTest(unittest.TestCase):
                                 P.BULK_WANT, P.BULK_DATA, P.BULK_DONE, P.BULK_REFUSED})
 
 
+class BundleTest(unittest.TestCase):
+    def test_ops(self):
+        m = P.bundle_export(2, 3, "LIVE SET")
+        self.assertEqual(list(m[6:-1]), [P.BUNDLE_EXPORT, 2, 3, 8] + [ord(c) for c in "LIVE SET"])
+        m = P.bundle_import(4, 3, "LIVE SET.sidecar.zip")
+        self.assertEqual(m[6], P.BUNDLE_IMPORT)
+        self.assertEqual(list(P.bundle_cancel(5, 3)[6:-1]), [P.BUNDLE_CANCEL, 5, 3])
+        with self.assertRaises(AssertionError):
+            P.bundle_export(1, 1, "A" * 17)
+
+    def test_done(self):
+        body = [P.PROTO_VER, P.BUNDLE_DONE, 8, 3, 0, 0, 0, 0, 1, 2, 0, 0, 0, 39, 8, 8] + [ord(c) for c in "LIVE SET"]
+        d = P.decode_bundle_done(bytes(body))
+        self.assertEqual((d["seq"], d["code"], d["project"], d["size"], d["text"]), (8, 0, 0x82, 5000, "LIVE SET"))
+
+    def test_op_space(self):
+        mine = set(P.STORE_OPS["bundles"])
+        for name, ops in P.STORE_OPS.items():
+            if name != "bundles":
+                self.assertFalse(mine & set(ops), name)
+
+
 if __name__ == "__main__":
     unittest.main()

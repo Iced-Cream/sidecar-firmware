@@ -9,6 +9,7 @@
 #include "../dsp/dsp.h"
 #include "../code/code.h"
 #include "../bulk/bulk.h"
+#include "../bundle/service.h"
 #include "../route/route.h"
 #include "kv.h"
 #include "kv_card.h"
@@ -116,6 +117,11 @@ bool from_host(const uint8_t* m, int n) {
     if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
     return true;
   }
+  if (bundle::service::is_bundle_op(m[6])) {                 // bundles (core/bundle/service): the card core's
+    if (bundle::service::from_host(m, n) != 1) return false;
+    if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
+    return true;
+  }
   if (m[6] == kOpName) return name(m, n);                    // the control core's too: nothing on the card
   // the companion's HELLO starts its session: the sets it declared before are gone with it (it declares them again
   // once answered). Here and not at the screen's 35, which may come after the HELLO and would wipe the new sets.
@@ -134,8 +140,10 @@ int card_step(int max_ops) {
       code::card_op(m->d, m->n);
     } else if (bulk::is_bulk_op(m->d[6])) {
       bulk::card_op(m->d, m->n);
+    } else if (bundle::service::is_bundle_op(m->d[6])) {
+      bundle::service::card_op(m->d, m->n);
     } else {
-      if (m->d[6] == kOpHello) code::card_hello(), bulk::card_hello();   // a transfer under way goes with the session
+      if (m->d[6] == kOpHello) code::card_hello(), bulk::card_hello(), bundle::service::card_hello();   // a transfer under way goes with the session
       s_svc.sysex(m->d, m->n);
     }
     s_in.pop();
@@ -144,6 +152,7 @@ int card_step(int max_ops) {
   }
   code::card_poll();
   bulk::card_poll();
+  bundle::service::card_poll();
   return k;
 }
 
@@ -157,6 +166,7 @@ int host_step(int max_msgs) {
   for (int an; k < max_msgs && (an = dsp::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  for (int an; k < max_msgs && (an = bundle::service::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   while (k < max_msgs) {
     Msg* m = s_out.front();
     if (!m) break;

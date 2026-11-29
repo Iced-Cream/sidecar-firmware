@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include "browse/browse.h"
+#include "bulk/bulk.h"
+#include "bundle/service.h"
 #include "clock/clock.h"
 #include "code/code.h"
 #include "lib/sha256.h"
@@ -77,6 +79,13 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   bool code_ok = c && ba && bb &&
                  core::code::begin((void*)(((uintptr_t)c + u - 1) & ~(uintptr_t)(u - 1)), ca, ba, bb, s_code_board);
   core::log("code: %u KB arena %s", (unsigned)(ca >> 10), code_ok ? "ready" : "NOT ready (no shipped code)");
+  // bundles (core/bundle/service, core/bulk): the bulk buffer (a box project's stream) and the job buffer a bundle is
+  // packed and checked in, from the heap at boot
+  uint8_t* bk = new uint8_t[core::bundle::service::kBoxMax];
+  uint8_t* jb = new uint8_t[core::bundle::service::kJobBytes];
+  bool bundle_ok = bk && jb && core::bulk::begin(bk, core::bundle::service::kBoxMax) &&
+                   core::bundle::service::begin(jb, core::bundle::service::kJobBytes);
+  core::log("bundle: %u MB job buffer %s", (unsigned)(core::bundle::service::kJobBytes >> 20), bundle_ok ? "ready" : "NOT ready");
   return s_card;
 }
 void sysex(const uint8_t* d, int len) { core::gen::sysex(d, len); }
