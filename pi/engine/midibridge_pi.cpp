@@ -49,6 +49,7 @@ static void Random (u8 *pOut, unsigned n) { paircode_pi::Random (pOut, n); }
 static u32 Ms (void) { return CTimer::Get ()->GetUptime () * 1000u; }	// seconds since boot, as paircode_pi's
 
 static void Sync (void) { s_To.allow (s_Gate.os_allowed (), s_Gate.data_allowed ()); }
+static const char *SetPick (const char *pWord, const char *pWho);	// (below)
 
 static void Off (const char *pWhy)
 {
