@@ -192,7 +192,7 @@ engine, read for facts only; no code of it is here. [The community Digitakt port
 
 ## State folders
 
-A box with `state_dir` set (`/.digitakt` for the Digitakt) keeps its projects, settings and pools there, and the Rytm keeps
+A box with `state_dir` set (`/.dt` for the Digitakt) keeps its projects, settings and pools there, and the Rytm keeps
 its own in `/.rytm`, so they never mix. Shared content stays shared: `/Samples`, `/Plugins`, `/JUNO`, `/DX7` and the rest of
 the card's top level. The engine's own code keeps saying `/.rytm/...`. Every file call passes through one path function per
 port (`full` in `pi/engine/platform_pi.cpp`, `host_path` in `core/host/platform_host.cpp`), and those call
@@ -223,7 +223,8 @@ twice from port step S6 (decided 2026-11-21 and 2026-11-28; the generic engine: 
   the Overbridge driver, taken by the control core at its next idle pass): the same box type is the same slot both ways.
 - **The presumed Rytm.** At boot slot 0 is presumed the Rytm's (a lone stock Rytm says nothing first): her first message, or
   her USB, confirms it; a box's hello or USB before that takes slot 0 instead.
-- **Folders by box type.** A slot's box keeps its state in its type's folder (`/.rytm`, `/.a4`, `/.digitakt`).
+- **Folders by box type and UID.** A slot's box keeps its state in its type's folder (`/.rytm`, `/.a4`, `/.dt`), in its UID's
+  folder there once its DeviceUID is known ("Two boxes of one type" below).
 - **Leaving.** A box that leaves (its USB device gone, its transport's MIDI gone, another box's hello on its transport) frees
   its slot: the slot's services are reset (`core/generic` `slot_left`: the slot's step clock, note routes, audio route points
   and processor slots), the other box stays where it is. Until the next idle pass the slot is no other box's (`leaving`), and
@@ -236,7 +237,63 @@ twice from port step S6 (decided 2026-11-21 and 2026-11-28; the generic engine: 
   that is.
 - **usb=mirror.** The box that came first takes the first route (USB-C, or the relay with `mirrorfirst=relay`) and keeps it;
   `mirror=` is retired.
-- **/status** `slots`: each slot's box, folder, stream, base, `presumed`, `leaving`, `kept` and the transport carrying it.
+- **/status** `slots`: each slot's box, folder, stream, base, `presumed`, `leaving`, `kept`, the transport carrying it, and the
+  box's `uid` and `label`.
+- **MIDI clock per box** (#48, decided 2026-11-26; port step S6). Each transport's realtime messages (F8 FA FB FC F2: the host
+  link's and link1's) are taken as the box's that transport carries (`bridge::transport_slot`, `cores.cpp` RealtimeIn) and
+  counted in `/status` `realtime`. The Pi-wide waits hold while any box plays (the storage bench's refusal; a box that stops or
+  leaves clears its own, `bridge::on_slot_left`). The step clock (`core/clock`) is fed by each box's own reports, not by MIDI
+  clock, and a box's clock goes to the computer as it came, with its MIDI on its own route (S4). The recorder's and the
+  bundles' Pi waits come with their Pi wiring (S8g, S8n follow-ups); the voice line's sampler is not on this line, and its
+  USB-A clock-out rule is `core/usbaout`'s (S8b).
+- **The console's box selector** (design point 8, decided 2026-11-21). Console commands run for the base box as they always
+  did; `box=S:<command>` runs one inside another box's slot (`device::box_prefix`, `bridge::box_command`): S is a slot (`0`,
+  `1`) or a box type by its folder's name (`rytm`, `a4`, `dt`), which names the same box whatever its attach order. A selector
+  naming no box attached now is logged and does nothing. The web's `/cmd` judges such a line by the command it carries
+  (`web_cmd.h`).
+
+## Two boxes of one type
+
+Two Rytms (or two A4s, two Digitakts) on one Pi, design decided 2026-11-26, on the generic line from port step S6 (#49, #50).
+A box is its type **and its DeviceUID**: the stock firmware's 32-bit unit ID, the answer to the Elektron MIDI RPC `0x03`
+(answer `0x83`) and to the USB vendor request Overbridge sends (`0xC0`, bRequest 0, 8 bytes). Nothing is written to the box.
+The USB serial cannot tell two units apart: every Elektron box says `000000000001`.
+
+- **Identity.** `Link::uid` (0: not known) beside `held`. A slot is box (p, uid)'s when the holder is p and the UIDs match
+  (`device::slot_of_box`); a holder whose UID was not known (the presumed Rytm, a box by its hello) takes the first known UID
+  while it is the one box of its type. A box whose UID is not known, with a box of its type already here, waits (status 4).
+- **Where the UID comes from.** On the Pi, `ObReadUid` (`pi/engine/ob_usb.cpp`) sends the vendor request when the box's
+  stream enumerates, before `usb_attach`, and passes the UID to it. When that gives nothing, the core asks the MIDI RPC on the
+  box's own transport every 500 ms for 2 s (`device::ask_uid`; the answer is taken first in `core::gen::sysex_link`), never
+  while its stream is frozen and never while `usbmidi=os` is on (`device::g_frozen`, set by the kernel).
+- **Folders.** A box's state is in `<type folder>/<uid>/` (`/.rytm/3fa2c001/`, `/.a4/...`, `/.dt/...`; 8 lowercase hex
+  digits). `<type folder>/last` (format `boxlast`) names the UID attached last: a box whose UID is not known, alone of its
+  type, uses that folder, and the presumed Rytm reads it at boot. A card no UID was ever read for keeps using the type folder
+  itself, as before. The control core reaches the card's own paths there through `device::RawPath`.
+- **Migration** (format `boxlayout` v1 -> v2, done on the card). The first box of a type to attach with a known UID inherits
+  the type folder's old layout: every entry that is not a UID folder, `last` or a Pi-wide name (`fmt::old_layout_entry`,
+  `sidecar_dir::pi_wide`) is renamed into its UID folder (FAT: a rename, nothing copied). A marker `.moving` is written first
+  and removed last; a boot that finds it finishes the move. Nothing is overwritten or deleted. On the Pi the move runs on the
+  card core (`cardq::kFnReq`), after the card requests queued before it. **An older build on a migrated card** sees an empty
+  `/.rytm` (as with the `/.sidecar` move): say so in the release notes.
+- **Names.** Each UID folder has `name.txt` (format `boxname`), default the type and the UID's last 4 hex digits (`Rytm 3fa2`);
+  one this build cannot read is left as it is and the default used. `/status` `slots` rows carry `uid` and `label`; the console
+  (and the web's `/cmd`) renames a box with `box=<S>:name=<text>`.
+- **MIDI to its box.** Circle's USB MIDI device names its USB device (`pi/circle/circle-midi-usbdevice.patch`), so
+  `CObUsb::SetMidiDevices` matches each transport to the stream of the same USB device, not by strings, and tells the core
+  (`device::set_midi_slot`): a hello or a Rytm's 35 on that transport is that slot's box.
+- **The console's selector** also takes `rytm2` (the second of a type) and a box's UID (8 hex digits, or the last 4).
+
+Named gaps of this part:
+
+- **Byte order (step 0, 2026-11-26, #50):** the units answer the vendor request with `00 00 00 01` and then the UID MSB first,
+  and that UID is the MIDI RPC 0x03 answer. This was read from Overbridge's and Transfer's own records of the bench Rytm, A4
+  and Digitone, not by a run of ours. `ObReadUid` reads bytes 4..7 big-endian. The emulator's `usb-rytm` sends its `uid`
+  property as 8 big-endian bytes, so the folder is the property's low 32 bits; its leading word is 0, not 1 (nothing reads it).
+- **The page** has no box list on the generic line yet (the status page showing both boxes is port step S8): naming a box is
+  the console's and `/cmd`'s for now.
+- **Two A4s, two Digitakts:** covered by the same code, not run.
+- **Two Rytms on the computer:** the mirror and the relay forward the UID request to their own box; not run with two units.
 
 ## Remote UI on a box
 

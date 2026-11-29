@@ -76,4 +76,12 @@ int generic_json(char* out, int cap);
 // none. Plain reads of the control core's state (core 0, a web task): a stale value at worst.
 int slots_json(char* out, int cap, const char* const stream[2], bool rytm);
 bool generic_command(const char* p, char* out, int cap);
+// The console's box selector (core/device/device.h box_prefix): "box=S:<command>" runs <command> through run(ctx, command)
+// inside slot S's Scope (S 0..1, or rytm / a4 / dt). False: no selector (p is the base box's, as ever). A selector naming
+// no box attached is logged and taken. The control core (CEngineCores::Command).
+bool box_command(const char* p, void (*run)(void* ctx, const char* cmd), void* ctx);
+int transport_slot(int t);   // the slot transport t's box is (core::device::route_of), -1 none; any core (two loads)
+// A Pi hook for a box leaving its slot (core::device::g_slot_left), run after the generic services' own reset, in that slot's
+// Scope on the control core: its PLAY no longer holds the card's waits (S6, #48). Once, after begin()
+void on_slot_left(void (*f)(int slot));
 }  // namespace bridge

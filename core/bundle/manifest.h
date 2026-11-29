@@ -55,7 +55,7 @@ struct Manifest {
   int version, min_reader;
   bool read_only;                    // read_manifest: a newer bundle this build may read (fmt kForeignNewer)
   char created[24], clock[12], sc_version[32], board[8];
-  char box_type[12];                 // "rytm" "a4" "digitakt": core/device's state folder without the dot
+  char box_type[12];                 // "rytm" "a4" "dt": core/device type_word ("digitakt" read too)
   char box_uid[kHexId + 1];          // DeviceUID, 8 lowercase hex
   char box_name[24];                 // the box folder's name.txt (23 characters)
   char project_id[kHexId + 1];       // the STORE project ID (/store/<id>/), 8 lowercase hex

@@ -486,10 +486,49 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
                       stream[k] ? "\"" : "", core::device::g_base == &l ? "true" : "false", presumed ? "true" : "false",
                       l.parting ? "true" : "false", l.holding ? "true" : "false", tr, (unsigned long)l.dropped);
     if (w <= 0 || w >= cap - n) return 0;
+    n += w - 1;   // (its closing brace written again after the box's identity)
+    // its DeviceUID and name (two boxes of one type, S6): "uid" 8 hex digits or null (not known), "label" its UID folder's
+    // name.txt or null
+    char u[9], lb[32];
+    if (p && l.uid) core::device::uid_text(l.uid, u);
+    json_name(lb, sizeof lb, p && l.label[0] ? l.label : nullptr);
+    w = sniprintf(out + n, cap - n, ",\"uid\":%s%s%s,\"label\":%s%s%s}", p && l.uid ? "\"" : "", p && l.uid ? u : "null",
+                  p && l.uid ? "\"" : "", lb[0] ? "\"" : "", lb[0] ? lb : "null", lb[0] ? "\"" : "");
+    if (w <= 0 || w >= cap - n) return 0;
     n += w;
   }
   int w = sniprintf(out + n, cap - n, "]");
   return w > 0 && w < cap - n ? n + w : 0;
+}
+
+int transport_slot(int t) { return core::device::route_of(t); }
+namespace {
+void (*s_left_gen)(int) = nullptr;   // core/generic's slot_left (gen::begin set it)
+void (*s_left_pi)(int) = nullptr;
+void slot_left_both(int s) {
+  if (s_left_gen) s_left_gen(s);
+  if (s_left_pi) s_left_pi(s);
+}
+}  // namespace
+void on_slot_left(void (*f)(int)) {
+  if (core::device::g_slot_left != slot_left_both) s_left_gen = core::device::g_slot_left, core::device::g_slot_left = slot_left_both;
+  s_left_pi = f;
+}
+bool box_command(const char* p, void (*run)(void*, const char*), void* ctx) {
+  const char* rest;
+  const int s = core::device::box_prefix(p, &rest);
+  if (s == -1) return false;
+  if (s < 0) {
+    core::log("console: %s: %s", p, rest);
+    return true;
+  }
+  if (!strncmp(rest, "name=", 5)) {   // box=S:name=<text>: the box's name, in its UID folder's name.txt (design 2026-11-26)
+    if (!core::device::set_label(s, rest + 5)) core::log("console: %s: not named (no UID folder, or an empty name)", p);
+    return true;
+  }
+  core::device::Scope in(core::device::g_links[s]);
+  run(ctx, rest);
+  return true;
 }
 
 // The console's generic commands (core 3): gen (the router), clock (each slot's step clock), route (the audio route), proc (the

@@ -164,8 +164,10 @@ void CObUsb::Rebind (void)
 	s_pThis = s_pBox[0] != 0 ? s_pBox[0] : s_pBox[1];
 }
 
-// Circle's USB MIDI device has no link back to its USB device, but it carries that device's vendor, product and serial
-// strings (CDevice's properties, copied from its function), as each slot's stream does: the same three strings, the same box
+// A MIDI device is a slot's box when it is part of the same USB device as the slot's stream (circle-midi-usbdevice.patch:
+// CUSBMIDIDevice::GetUSBDevice, the USB MIDI host function's device). Two boxes of one type carry the same vendor, product
+// and serial strings (every Elektron box says serial 000000000001), so the strings below are only the fallback for a MIDI
+// device that names no USB device: the same three strings, the same box, as before two boxes of one type.
 static boolean SameStrings (const CDevice *pA, const CDevice *pB)
 {
 	static const CDevice::TProperty P[] = {CDevice::PropertyVendor, CDevice::PropertyProduct, CDevice::PropertySerialNumber};
@@ -177,14 +179,16 @@ static boolean SameStrings (const CDevice *pA, const CDevice *pB)
 	return TRUE;
 }
 
-void CObUsb::SetMidiDevices (const CDevice *pHostLink, const CDevice *pLink1)
+void CObUsb::SetMidiDevices (CUSBMIDIDevice *pHostLink, CUSBMIDIDevice *pLink1)
 {
-	const CDevice *const pMidi[2] = {pHostLink, pLink1};
+	CUSBMIDIDevice *const pMidi[2] = {pHostLink, pLink1};
 	for (unsigned t = 0; t < 2; t++)
 	{
 		int nSlot = -1;
+		const CUSBDevice *pUsb = pMidi[t] != 0 ? pMidi[t]->GetUSBDevice () : 0;
 		for (unsigned k = 0; k < Slots && pMidi[t] != 0; k++)
-			if (s_pBox[k] != 0 && SameStrings (s_pBox[k], pMidi[t])) nSlot = (int) k;
+			if (s_pBox[k] != 0 && (pUsb != 0 ? s_pBox[k]->GetDevice () == pUsb : SameStrings (s_pBox[k], pMidi[t]))) nSlot = (int) k;
+		core::device::set_midi_slot ((int) t, nSlot);
 		if (nSlot == s_nMidiSlot[t]) continue;
 		s_nMidiSlot[t] = nSlot;
 		if (nSlot < 0) CLogger::Get ()->Write (From, LogNotice, "midi: %s is no slot's box", t == 0 ? "the host link" : "link1");
@@ -492,8 +496,8 @@ static CUSBStandardHub *BuiltInHub (CUSBDevice *pDevice)
 // The box's DeviceUID by the vendor request Overbridge sends (IOCTL_OB_PROPERTIES_GET_UID: bmRequestType 0xC0, bRequest 0,
 // 8 bytes, a word 1 then the UID, both big-endian as the box stores them; the units answer 00 00 00 01 then the UID MSB
 // first, step 0 2026-11-26), on EP0 before anything else: the same 32-bit value as the MIDI RPC 0x03. 0: no answer.
-// Forward-ported early from pi-default-sidecar-dir 39f6f7cc (port plan S6) for the two-box device's pair (S8c part 2);
-// S6 adds the MIDI RPC fallback and the same-type slots on top.
+// From pi-default-sidecar-dir 39f6f7cc / d147e085 (#49, #50; brought forward in S8c part 2). Read before usb_attach, which
+// matches a slot by type and UID (two boxes of one type, S6); no answer: the core asks the MIDI RPC (device::ask_uid).
 u32 ObReadUid (CUSBFunction *pParent)
 {
 	static u8 *Buf = 0;			// (DMA: a heap block, not the kernel image - the xHCI asserts so; once, 64 B
@@ -517,7 +521,8 @@ CUSBFunction *RytmObDeviceCreate (CUSBFunction *pParent)
 	const core::out::Device *pAudio = p->audio;
 	// attach order (core/device/device.h): its slot already, else the lowest free one, reserved for it now; the control core
 	// makes it the box's at its next pass (a stock box, a stock Rytm too: its USB is its hello)
-	const int nSlot = core::device::usb_attach (p);
+	const u32 nUid = ObReadUid (pParent);		// which box this is: two of one type (S6) and the two-box device's pair (S8c)
+	const int nSlot = core::device::usb_attach (p, nUid);
 	if (nSlot < 0 || nSlot >= (int) CObUsb::Slots || CObUsb::Box ((unsigned) nSlot) != 0)	// one box a slot: a third keeps its MIDI, Circle goes on to its interfaces
 	{
 		CLogger::Get ()->Write (From, LogWarning, "%s: no slot free (two boxes stream already), no audio from this one", pAudio->name);
@@ -529,7 +534,6 @@ CUSBFunction *RytmObDeviceCreate (CUSBFunction *pParent)
 					(unsigned) pAudio->in_channels, (unsigned) pAudio->channels);
 		return 0;
 	}
-	const u32 nUid = ObReadUid (pParent);		// which box this is (the two-box device's pair, S8c)
 	CObUsb *pBox = new CObUsb (pParent, pAudio, (unsigned) nSlot);
 	pBox->SetUid (nUid);
 	return pBox;
@@ -1198,6 +1202,8 @@ boolean CObUsb::Configure (void)
 	const TUSBDeviceDescriptor *pDevDesc = GetDevice ()->GetDeviceDescriptor ();
 	CLogger::Get ()->Write (From, LogNotice, "%s (%04x:%04x) claimed", m_pAudio->name, (unsigned) pDevDesc->idVendor,
 				(unsigned) pDevDesc->idProduct);
+	if (m_nUid != 0) CLogger::Get ()->Write (From, LogNotice, "slot %u: UID %08x (vendor request 0)", m_nSlot, (unsigned) m_nUid);
+	else CLogger::Get ()->Write (From, LogNotice, "slot %u: no UID from the vendor request (the core asks by MIDI)", m_nSlot);
 
 	// Overbridge needs high speed. Below it the stream cannot start ("cannot submit the first URBs"), so refuse at
 	// once and have the root port enumerate the box again (ob_speed.h): a new port reset, a new chance at high speed

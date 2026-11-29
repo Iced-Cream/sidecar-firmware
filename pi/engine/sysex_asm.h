@@ -42,3 +42,32 @@ class SysExAsm {
   unsigned n_ = 0, bad_ = 0;
   bool in_ = false, over_ = false;
 };
+
+// A MIDI stream's clock (F8 FA FB FC, and F2 Song Position with its two data bytes, in 16ths): feed() each byte, true when
+// one is whole (status() / spp()). From the voice line (3(c) step 10), port step S6 (#48): transport 1's box's realtime.
+class RealtimeAsm {
+ public:
+  bool feed(uint8_t b) {
+    if (b >= 0xF8) {
+      if (b == 0xF8 || b == 0xFA || b == 0xFB || b == 0xFC) return st_ = b, spp_ = 0, true;
+      return false;                                 // (active sensing, reset, undefined: not a clock's)
+    }
+    if (b & 0x80) {
+      have_ = b == 0xF2 ? 0 : -1;                   // another status: an F2 begins, or none waits
+      return false;
+    }
+    if (have_ < 0) return false;
+    d_[have_++] = b;
+    if (have_ < 2) return false;
+    have_ = -1, st_ = 0xF2, spp_ = (uint16_t)(d_[0] | d_[1] << 7);
+    return true;
+  }
+  uint8_t status() const { return st_; }
+  uint16_t spp() const { return spp_; }
+
+ private:
+  uint8_t d_[2] = {};
+  int have_ = -1;
+  uint8_t st_ = 0;
+  uint16_t spp_ = 0;
+};

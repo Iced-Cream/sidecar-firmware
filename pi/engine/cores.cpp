@@ -72,8 +72,41 @@ static void OnChannel (u8 s, u8 a, u8 b)
 {
 	if ((s & 0xF0) == 0x90 && b) s_nNotes++;
 }
-// The Rytm's realtime bytes: playing or not, for the storage bench's refusal (stor_pi.h)
-static void OnRealtime (uint8_t s, uint16_t) { stor_pi::Transport (s); }
+// A box's realtime bytes, transport t's (0 the host link's g_MidiIn, 1 the second box's, link1.h), each on the clock of the box it
+// belongs to (S6, #48, decided 2026-11-26): the slot transport t carries now (bridge::transport_slot), then the storage bench's
+// wait, which holds while any box plays (a box that stops or leaves clears its own: bridge::on_slot_left). Counted per
+// transport for /status "realtime" (CK1: whether a box's clock reaches the Pi at all). Nothing else in the generic engine runs
+// on MIDI clock: the step clock (core/clock) is fed by each box's own reports (S8a), and a box's clock to the computer goes
+// out with its MIDI (kernel.cpp, the routes of S4 #40)
+static volatile CEngineCores::TRealtime s_Rt[2] = {{0, 0, 0, 0, 0, -1}, {0, 0, 0, 0, 0, -1}};
+CEngineCores::TRealtime CEngineCores::Realtime (unsigned nTransport)
+{
+	TRealtime r = {0, 0, 0, 0, 0, -1};
+	if (nTransport < 2)
+	{
+		const volatile TRealtime &v = s_Rt[nTransport];
+		r.nClock = v.nClock, r.nStart = v.nStart, r.nStop = v.nStop, r.nSongPos = v.nSongPos, r.nNoSlot = v.nNoSlot;
+		r.nSlot = v.nSlot;
+	}
+	return r;
+}
+static void RealtimeIn (int nTransport, uint8_t s, uint16_t)
+{
+	const int nSlot = bridge::transport_slot (nTransport);
+	if (nTransport >= 0 && nTransport < 2)
+	{
+		volatile CEngineCores::TRealtime &r = s_Rt[nTransport];
+		if (nSlot < 0) r.nNoSlot++;
+		else if (s == 0xF8) r.nClock++;
+		else if (s == 0xFA || s == 0xFB) r.nStart++;
+		else if (s == 0xFC) r.nStop++;
+		else if (s == 0xF2) r.nSongPos++;
+		r.nSlot = nSlot;
+	}
+	if (nSlot < 0) return;
+	stor_pi::Transport (nSlot, s);
+}
+static void OnRealtime (uint8_t s, uint16_t spp) { RealtimeIn (0, s, spp); }
 static MidiIn s_Midi (FromRytm, OnChannel, OnRealtime);
 // The USB-A MIDI devices (core/devmidi.h): their messages from g_KeysIn (source, status, data; F4 a plug or unplug, its
 // name in g_KeyNames), what goes on to the Rytm one USB MIDI event packet each into g_KeysToRytm (core 0's transport
@@ -189,7 +222,7 @@ void CEngineCores::Control (void)
 			s_nMidiBytes++;
 			bWorked = TRUE;
 		}
-		link1::Poll ();		// the second box's messages, as the engine's slot 1 (link1.h)
+		link1::Poll (RealtimeIn);	// the second box's messages, as its slot's (link1.h); its clock as its own box's
 		Mark (0);
 		u32 nKey;
 		while (g_KeysIn.pop (&nKey))
@@ -248,6 +281,8 @@ void CEngineCores::Control (void)
 void CEngineCores::Command (const char *p)
 {
 	CLogger *L = CLogger::Get ();
+	if (bridge::box_command (p, [] (void *c, const char *q) { static_cast<CEngineCores *> (c)->Command (q); }, this))	// box=S:<command>: in that box's slot
+		return;
 	char Out[480];			// the longest: route's points, dsp? (the library)
 	if (bridge::generic_command (p, Out, sizeof Out)) L->Write (From, LogNotice, "%s", Out);
 	else if (strncmp (p, "fifo=", 5) == 0)
