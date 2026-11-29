@@ -312,7 +312,7 @@ int main() {
             "\",\"format\":{\"name\":\"store\",\"version\":7}}]}",
         h + box + "\"entries\":[{\"name\":\"box/a\",\"kind\":\"rytm\",\"size\":1,\"sha256\":\"" + z64 + "\"}]}",
         h + box + "\"entries\":[{\"name\":\"store/a\",\"kind\":\"box\",\"size\":1,\"sha256\":\"" + z64 + "\"}]}",
-        h + "\"box\":{\"type\":\"dt\",\"uid\":\"3fa2c001\"},\"project\":{\"id\":\"0000beef\"},\"entries\":[]}",
+        h + "\"box\":{\"type\":\"digitone\",\"uid\":\"3fa2c001\"},\"project\":{\"id\":\"0000beef\"},\"entries\":[]}",
         h + box + "\"needs\":[{\"kind\":\"code\",\"name\":\"t\",\"sha256\":\"" + z64 + "\"},{\"kind\":\"code\",\"name\":\"u\",\"sha256\":\"" + z64 + "\"}],\"entries\":[]}",
         h + box + "\"entries\":[]} x",
         h + "\"project\":{\"id\":\"0000beef\"},\"entries\":[]}",

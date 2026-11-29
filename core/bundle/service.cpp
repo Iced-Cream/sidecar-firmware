@@ -220,7 +220,7 @@ bool list_exists(int box, uint32_t project) {
 
 void describe_default(Manifest* m) {
   const device::Profile& p = device::active();
-  const char* t = p.state_dir ? p.state_dir + 2 : "rytm";   // "/.a4" -> "a4"
+  const char* t = device::type_word(&p);   // "/.a4" -> "a4", "/.dt" -> "dt"
   sniprintf(m->box_type, sizeof m->box_type, "%s", t);
   sniprintf(m->box_uid, sizeof m->box_uid, "00000000");
   sniprintf(m->box_name, sizeof m->box_name, "%s", device::short_name(p));

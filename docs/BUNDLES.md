@@ -24,7 +24,7 @@ import's checks (`core/bundle`); the generic bulk transfer (`core/bulk`); the Pi
   - `pool/samples.lst`: the project's pool list as the card keeps it (`<box folder>/samples/<project>.lst`, format
     `samplepool`): one row an index, `<index> <card path>`.
 - **Manifest** (`core/bundle/manifest.h`): `format` `sidecar-bundle`, `version`, `min_reader`, `created`, `clock`,
-  `sidecar` {version, board}, `box` {type (`rytm` `a4` `digitakt`, the device state folder without its dot), uid (DeviceUID, 8 lowercase hex), name}, `project` {id
+  `sidecar` {version, board}, `box` {type (`rytm` `a4` `dt`, the device type folder without its dot; `digitakt`, the name before /.dt, still read), uid (DeviceUID, 8 lowercase hex), name}, `project` {id
   (the STORE project ID, 8 lowercase hex), name}, `needs` [{kind `code` or `www`, name, sha256}] (never packed: the
   import asks for any the Pi lacks), `entries` [{name, kind `box` `store` `sample` `pool`, size, sha256, paths (samples),
   format {name, version}}], `missing` (samples named but not on the card), `totals`.
