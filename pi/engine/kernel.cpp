@@ -43,7 +43,6 @@ static boolean SdWriteWhole (const char *pPath, const char *pData, unsigned n)
 static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build without usb=mirror (CSidecarGadget::MirrorBuilt)
 #include "device/a4.h"
 #include "device/digitakt.h"	// its stream's row (the two-box device's box types)
-#include <circle/usb/usbdevice.h>
 #include "device/usbpair.h"	// the Sidecar device's remembered pair (S8c)
 #include "card_pass.h"	// MIDI between the card requests
 #include "paircode_pi.h"	// the pairing code that gates the network (paircode.h)
@@ -1058,27 +1057,28 @@ static uint8_t UsbPairType (const core::out::Device *pAudio)
 }
 
 // core 0's loop: the box streaming in each slot (its type and UID) and the box behind each MIDI transport (0 the host link,
-// umidi of m_pMIDI; 1 the second box's, link1), matched by their USB device; the gadget decides the device (usbpair::decide)
-// and hands back a pair to write
+// m_pMIDI; 1 the second box's, link1), matched by box type (Circle's umidiN carries the USB strings, not the USB device;
+// S2's slots hold one box a type: two of one type wait for S6); the gadget decides the device (usbpair::decide) and hands
+// back a pair to write
 void CKernel::UpdateUsbPair (void)
 {
 	if (m_pSidecar == 0 || !m_bUsbPair) return;
 	core::usbpair::Box Slot[2];
-	CUSBDevice *pSlotDev[2];
 	for (unsigned s = 0; s < 2; s++)
 	{
 		CObUsb *pBox = CObUsb::Box (s);
 		Slot[s].type = pBox != 0 ? UsbPairType (pBox->Audio ()) : core::usbpair::kNone;
 		Slot[s].uid = pBox != 0 ? pBox->Uid () : 0;
-		pSlotDev[s] = pBox != 0 ? pBox->GetDevice () : 0;
 	}
-	CUSBMIDIDevice *pMIDI = m_pMIDI;
-	CUSBMIDIDevice *pHello = (CUSBMIDIDevice *) s_pHelloBox;
-	CUSBDevice *pTrDev[2] = {pMIDI != 0 ? pMIDI->GetDevice () : 0, pHello != 0 ? pHello->GetDevice () : 0};
+	CDevice *pTr[2] = {m_pMIDI, s_pHelloBox};
 	int Tr[2] = {-1, -1};
 	for (unsigned t = 0; t < 2; t++)
-		for (unsigned s = 0; s < 2; s++)
-			if (pTrDev[t] != 0 && pTrDev[t] == pSlotDev[s]) Tr[t] = (int) s;
+	{
+		if (pTr[t] == 0) continue;
+		const int nType = usb_box_type (pTr[t]->GetProperty (CDevice::PropertyVendor), pTr[t]->GetProperty (CDevice::PropertyProduct));
+		for (unsigned s = 0; s < 2 && Tr[t] < 0; s++)
+			if (nType != 0 && Slot[s].type == nType) Tr[t] = (int) s;
+	}
 	m_pSidecar->UpdateBoxes (Slot, Tr);
 	core::usbpair::Pair Save;
 	if (m_pSidecar->TakePairSave (&Save)) SaveUsbPair (Save);
