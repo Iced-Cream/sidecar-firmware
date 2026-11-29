@@ -124,7 +124,7 @@ bool from_host(const uint8_t* m, int n) {
   }
   if (bundle::service::is_bundle_op(m[6])) {                 // bundles (core/bundle/service): the card core's
     if (bundle::service::from_host(m, n) != 1) return false;
-    if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
+    if (!s_in.push(m, n, device::cur().index)) { ++s_st.dropped_in; return false; }   // the asking box's pool
     return true;
   }
   if (samples::is_samples_op(m[6])) {                        // the box's sample pool (core/samples): the card core's
@@ -150,7 +150,7 @@ int card_step(int max_ops) {
     } else if (bulk::is_bulk_op(m->d[6])) {
       bulk::card_op(m->d, m->n);
     } else if (bundle::service::is_bundle_op(m->d[6])) {
-      bundle::service::card_op(m->d, m->n);
+      bundle::service::card_op(m->box, m->d, m->n);
     } else if (samples::is_samples_op(m->d[6])) {
       samples::card_op(m->box, m->d, m->n);
     } else {

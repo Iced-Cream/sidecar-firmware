@@ -6,7 +6,8 @@
 // Layout: entry 0 is manifest.json, then the manifest's entries in its order. Entry names by kind:
 //   box/<name>          what the box's mod streamed over (the box project: kits, patterns, sounds)
 //   store/<file>        a STORE record file of the project's folder (<scope>-<handle, 4 hex>.bin)
-//   samples/<path>      a pool sample, <path> its card path under /Samples
+//   samples/<path>      a pool sample, <path> its card path under /Samples (else samples/_/<sha 16 hex>-<file name>)
+//   pool/samples.lst    the project's pool list as the card keeps it (core/samples, format samplepool)
 // check() refuses a zip whose entries are not exactly the manifest's (an extra, a missing or a reordered entry, a
 // size that differs, a name outside its kind's folder).
 #pragma once

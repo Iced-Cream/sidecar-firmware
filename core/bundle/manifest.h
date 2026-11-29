@@ -28,10 +28,10 @@ constexpr int kCardPath = 201;       // a card path (fsweb's 200 + NUL)
 constexpr int kNeedsMax = 64;        // blobs + web bundles a project names
 constexpr int kHexId = 8;            // a box UID / a project ID: 8 lowercase hex digits
 
-enum Kind : uint8_t { kKindBox = 0, kKindStore, kKindSample, kKinds };
-const char* kind_name(int k);        // "box" "store" "sample"
+enum Kind : uint8_t { kKindBox = 0, kKindStore, kKindSample, kKindPool, kKinds };
+const char* kind_name(int k);        // "box" "store" "sample" "pool"
 int kind_of(const char* s);          // -1 unknown
-// An entry's folder in the zip by kind (core/bundle/pack.h): "box/" "store/" "samples/"; a name must be inside its own
+// An entry's folder in the zip by kind (core/bundle/pack.h): "box/" "store/" "samples/" "pool/"; a name must be inside its own
 const char* kind_dir(int k);
 bool in_kind_dir(const char* name, int kind);
 

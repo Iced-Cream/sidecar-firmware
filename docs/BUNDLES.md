@@ -6,9 +6,9 @@ export and streams the box project (kits, patterns, sounds, through sidecar-core
 project's STORE folder, the pool samples it uses and the hashes of the blobs and web bundles it needs, and packs the
 zip. An import runs the other way.
 
-Built so far (the portable part, `core/bundle`, host tests only): the zip container, the manifest, the pack layout and
-the import's checks. Still to come: the generic bulk upload (code shipping's chunked transport, generalised), the
-Pi's pack / unpack service, and the listing of a project's STORE records and pool samples.
+Built (host tests; no box-side mod sends the ops yet): the zip container, the manifest, the pack layout and the
+import's checks (`core/bundle`); the generic bulk transfer (`core/bulk`); the Pi's pack / unpack service with its ops
+(`core/bundle/service.h`); the project's STORE records and its pool samples in the bundle (below).
 
 ## Format
 
@@ -19,11 +19,14 @@ Pi's pack / unpack service, and the listing of a project's STORE records and poo
 - **Entries** (`core/bundle/pack.h`): `manifest.json` first, then the manifest's entries in its order:
   - `box/<name>`: what the box's mod streamed over, opaque to the Pi;
   - `store/<scope>-<handle, 4 hex>.bin`: the project's STORE record files;
-  - `samples/<path>`: a pool sample, `<path>` its card path under `/Samples`.
+  - `samples/<path>`: a pool sample, `<path>` its card path under `/Samples` (one outside it, or a name already taken:
+    `samples/_/<sha256, 16 hex>-<file name>`); files with the same content share one entry, all their paths listed;
+  - `pool/samples.lst`: the project's pool list as the card keeps it (`<box folder>/samples/<project>.lst`, format
+    `samplepool`): one row an index, `<index> <card path>`.
 - **Manifest** (`core/bundle/manifest.h`): `format` `sidecar-bundle`, `version`, `min_reader`, `created`, `clock`,
   `sidecar` {version, board}, `box` {type (`rytm` `a4` `digitakt`, the device state folder without its dot), uid (DeviceUID, 8 lowercase hex), name}, `project` {id
   (the STORE project ID, 8 lowercase hex), name}, `needs` [{kind `code` or `www`, name, sha256}] (never packed: the
-  import asks for any the Pi lacks), `entries` [{name, kind `box` `store` `sample`, size, sha256, paths (samples),
+  import asks for any the Pi lacks), `entries` [{name, kind `box` `store` `sample` `pool`, size, sha256, paths (samples),
   format {name, version}}], `missing` (samples named but not on the card), `totals`.
 
 ## Versions
@@ -43,5 +46,30 @@ entry, a size that differs, a name outside its kind's folder), and `EntryHash` m
 SHA-256 as its bytes arrive: one wrong byte refuses the bundle before anything is written. manifest.json's own CRC (the
 zip's first entry) is the unpack service's to compare with the bytes it read (the test does it).
 
-Tests: `core/tests/test_bundle_zip.cpp` (`make -C core test`). Python's `zipfile` and `unzip -t` checks are skipped,
+## Pool samples (S8n part 3)
+
+Rules taken from the old line's bundles (3a8bf7d `docs/BUNDLES.md`, "Import" and "Pool lists"), with paths in place of
+the old library's hashes:
+- **Export:** the asking box's pool list for the project is read from the card (it is saved on every add and drop, on
+  the same core) and carried as it is; every file it names is hashed, a piece a card_poll; a file not on the card is
+  listed in `missing` (its row stays in the list, so its index stays taken).
+- **Import, where a sample goes:** for each of its paths, the first of: its own path (under `/Samples`, no `.` folder),
+  `/Samples/Projects/<project>/<path below /Samples>`, `/Samples/Projects/<project>/<file name>`, then `<name> 2` ..
+  `<name> 9` there, that is free (the sample is written there) or already holds the same content (reused, compared by
+  SHA-256). Nothing is ever written over an existing file.
+- **Import, the list:** written last, under the project's ID (the bundle's, or a new one when the box has records or a
+  pool list under it), each row's path changed to where its sample went. The box's sounds find their samples by the
+  same index once it takes that ID.
+- **Streaming:** samples never sit in the 32 MB job buffer. The export renders the zip a 64 KB piece at a time into
+  `<bundle>.part` (each sample read again from the card, its hashes checked as it goes: a file changed since it was
+  hashed fails the export) and renames it when whole; the import reads the bundle by ranges, hashes every entry before
+  writing anything, copies each sample to `<dest>.part` and renames it. The buffer holds the box stream (4 MB at most),
+  the records, the list, the manifest and one piece.
+- **Cancel / HELLO:** the files the job wrote go (the `.part`, restored samples); records and the list are written in
+  the last step, so a cancelled import leaves none.
+- **Not covered:** a power cut in the middle of a restore (the old line's staging folder and commit log are not
+  here); content already elsewhere on the card is written again (no library to look it up); an instrument (`.sfz`)
+  placed away from its own path finds members named relatively only where they moved with it.
+
+Tests: `core/tests/test_bundle_zip.cpp`, `test_bundle_service.cpp`, `test_bundle_pool.cpp` (a pool past the job buffer) (`make -C core test`). Python's `zipfile` and `unzip -t` checks are skipped,
 with a line saying so, where those tools are missing.

@@ -127,6 +127,15 @@ State state(int box, int i);
 // bundle of that project carries (S8n lists it here).
 const char* path(int box, int i);
 
+// S8n bundles: a project's pool list as the card keeps it (the bundle carries the file, the import writes it under the
+// project's new ID). list_file: its "/.rytm/..." path for box (open it under device::CardScope(box)); false: no such
+// box or project 0. parse_list: its rows in file order, read_list's rules (bad lines and a second row of an index
+// skipped). format_list: rows as the file's text; -1 no room.
+bool list_file(int box, uint32_t project, char* out, int cap);
+struct Row { uint8_t index; char path[kPathMax + 1]; };
+int parse_list(const char* text, uint32_t n, Row* rows, int max);
+int format_list(const Row* rows, int n, char* out, int cap);
+
 void reset_for_tests();   // both pools
 
 }  // namespace samples
