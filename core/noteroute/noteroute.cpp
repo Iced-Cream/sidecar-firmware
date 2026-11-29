@@ -117,13 +117,14 @@ bool takes(const R& r, int k) {
   if (k == kKeyUsbC) return r.src == kUsbC;
   return r.src == kUsbAAny || r.src == k;
 }
-void feed_box(int box, int k, uint8_t s, uint8_t a, uint8_t b) {
+int feed_box(int box, int k, uint8_t s, uint8_t a, uint8_t b) {
   Box& x = s_box[box];
   uint8_t type = s & 0xF0, ch = s & 0x0F;
   bool on = type == 0x90 && b, off = type == 0x80 || (type == 0x90 && !b);
   uint32_t bit = 1u << (a & 31);
   int w = a >> 5;
   uint32_t got = 0;   // slots this message reached
+  int n = 0;
   for (R& r : x.r) {
     if (!takes(r, k) || (r.chan != kAnyChan && r.chan != ch)) continue;
     uint32_t sb = 1u << r.slot;
@@ -142,7 +143,9 @@ void feed_box(int box, int k, uint8_t s, uint8_t a, uint8_t b) {
     got |= sb;
     send(box, r.slot, k, s, a, b);
     ++x.st.delivered;
+    ++n;
   }
+  return n;
 }
 }  // namespace
 
@@ -226,15 +229,14 @@ int take_answer(int box, uint8_t* out, int cap) {
   return a.n;
 }
 
-void feed(int src, int box, uint8_t s, uint8_t a, uint8_t b) {
-  if (s < 0x80 || s >= 0xF0) return;   // channel voice messages only
+int feed(int src, int box, uint8_t s, uint8_t a, uint8_t b) {
+  if (s < 0x80 || s >= 0xF0) return 0;   // channel voice messages only
   a &= 0x7F, b &= 0x7F;
-  if (src == kUsbC) {
-    if (box_ok(box)) feed_box(box, kKeyUsbC, s, a, b);
-    return;
-  }
-  if (src < 0 || src >= kUsbADevices) return;
-  for (int bx = 0; bx < kBoxes; ++bx) feed_box(bx, src, s, a, b);
+  if (src == kUsbC) return box_ok(box) ? feed_box(box, kKeyUsbC, s, a, b) : 0;
+  if (src < 0 || src >= kUsbADevices) return 0;
+  int n = 0;
+  for (int bx = 0; bx < kBoxes; ++bx) n += feed_box(bx, src, s, a, b);
+  return n;
 }
 
 void gone(int src, int box) {

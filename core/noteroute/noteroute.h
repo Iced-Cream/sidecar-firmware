@@ -24,9 +24,8 @@
 //     loses its held notes without note-offs (no processor to tell); its routes stay open for a new processor.
 //   - Both boxes keep their own table of kRoutes routes; route numbers are per box.
 //   - A link reset also drops the box's queued answers.
-// Open (the owner's, asked 2026-11-29): whether a processor slot gets keyboard notes only through a note route. Until
-// then devmidi still gives every USB-A message to every filled slot of box 0 as well, so a routed slot of box 0 hears it
-// twice.
+// A processor slot gets keyboard notes only through a note route (decided 2026-11-29): devmidi's every-slot delivery
+// to box 0 is gone.
 //
 // Host link (51 STORE, version 1, box <-> Pi; sim/protocol.py "note routes"):
 //   box -> Pi  28 NOTES   <seq> <owner> <src> <chan> <slot>            a new route; answer 68 or 69
@@ -85,7 +84,7 @@ bool sysex(int box, const uint8_t* m, int n);
 int take_answer(int box, uint8_t* out, int cap);
 
 // one message from a source: src 0..3 a USB-A device (box ignored), kUsbC the USB-C port of `box`
-void feed(int src, int box, uint8_t status, uint8_t d1, uint8_t d2);
+int feed(int src, int box, uint8_t status, uint8_t d1, uint8_t d2);   // returns the deliveries it made
 void gone(int src, int box);        // the source left: its held notes released on every route
 void plugged();                     // a USB-A device came or went: 6A (unasked) queued for every box
 void reset(int box);                // the box's link reset / store HELLO: its routes released and closed

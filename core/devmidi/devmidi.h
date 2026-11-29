@@ -3,7 +3,8 @@
 // of its own (the full engine's core/keys picked the Rytm's selected track, played the poly voices and recorded into the
 // Pi's sequencer: cut). Each device's messages go
 //   1. to the Rytm, unchanged (thru, on by default): the Sidecar as a USB MIDI hub for the Rytm;
-//   2. to the processor slots (core/proc: Proc::midi), when a slot is filled;
+//   2. to the processor slots (core/proc: Proc::midi) only through a box's note routes (core/noteroute; decided
+//      2026-11-29: a slot gets keyboard notes only through a route, never every USB-A message);
 //   3. to the listeners (on_midi), on the control side: what a later service wants of them.
 // Channel messages and the one-byte realtime ones (clock, start, continue, stop); no SysEx, no song position. A device
 // pulled out (or thru turned off) with notes still held: their note-offs go everywhere the note-ons went.
@@ -31,7 +32,7 @@ void midi(int src, uint8_t status, uint8_t d1, uint8_t d2);    // one message fr
 
 bool present(int src);
 const char* name(int src);       // "" when none
-struct Stats { uint32_t messages, forwarded, to_slots, released, ignored; };
+struct Stats { uint32_t messages, forwarded, to_slots, released, ignored; };   // to_slots: messages a note route delivered
 Stats stats();
 }  // namespace devmidi
 }  // namespace core

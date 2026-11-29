@@ -75,8 +75,9 @@ int main() {
   CHECK(device::g_links[1].box == &device::kA4 && !device::g_links[0].box);
   g_out0.clear(), g_out1.clear();
 
-  static TestProc p0, p1, p1b;   // box 0 slot 2; box 1 slots 1 and 3
-  CHECK(proc::register_slot(0, 2, &p0) && proc::register_slot(1, 1, &p1) && proc::register_slot(1, 3, &p1b));
+  static TestProc p0, p0b, p1, p1b;   // box 0 slots 2 and 0; box 1 slots 1 and 3
+  CHECK(proc::register_slot(0, 2, &p0) && proc::register_slot(0, 0, &p0b) && proc::register_slot(1, 1, &p1) &&
+        proc::register_slot(1, 3, &p1b));
 
   // ---- each box's ops reach its own table, the answers its own link; slot 1 is not the base slot, still served ----
   send(0, store({nr::kNotes, 1, 7, 0, nr::kAnyChan, 2}));
@@ -102,12 +103,11 @@ int main() {
   devmidi::midi(0, 0x91, 62, 100);   // channel 2: box 0's only
   proc::begin(0), proc::begin(1);
   CHECK(thru.size() == 2);           // thru as ever
-  // box 0's slot 2 got both (from the routes; the every-slot step gives it the same while it is still there)
-  bool p0_60 = false, p0_62 = false;
-  for (const Rec& r : p0.got) p0_60 |= r.s == 0x90 && r.a == 60, p0_62 |= r.s == 0x91 && r.a == 62;
-  CHECK(p0_60 && p0_62);
+  // box 0's slot 2 got both, once each: only through its route (no every-slot delivery, decided 2026-11-29)
+  CHECK(p0.got.size() == 2 && p0.got[0].s == 0x90 && p0.got[0].a == 60 && p0.got[1].s == 0x91 && p0.got[1].a == 62);
+  CHECK(devmidi::stats().to_slots == 2);   // messages a route took (the first to both boxes)
   CHECK(p1.got.size() == 1 && p1.got[0].s == 0x90 && p1.got[0].a == 60 && p1.got[0].src == 0);   // box 1: channel 1 only
-  CHECK(p1b.got.empty());            // box 1's other slot: no route, nothing
+  CHECK(p1b.got.empty() && p0b.got.empty());   // a filled slot with no route: nothing (box 0's included)
   p0.got.clear(), p1.got.clear();
 
   // ---- RENOTE on box 1 moves its held note's end to the old slot ----

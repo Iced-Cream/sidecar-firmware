@@ -6,7 +6,6 @@
 #include "core_port.h"
 #include "platform.h"
 #include "noteroute/noteroute.h"
-#include "proc/proc.h"
 
 namespace core {
 namespace devmidi {
@@ -25,8 +24,8 @@ Stats g_st;
 
 void deliver(int src, uint8_t s, uint8_t a, uint8_t b, bool to_rytm) {
   if (to_rytm && g_thru && g_fwd) g_fwd(s, a, b), ++g_st.forwarded;
-  if (proc::any() && proc::midi(src, s, a, b)) ++g_st.to_slots;
-  if (s < 0xF0) noteroute::feed(src, -1, s, a, b);   // the boxes' note routes (core/noteroute), into their own slots
+  // the processor slots only through the boxes' note routes (core/noteroute; decided 2026-11-29: no every-slot delivery)
+  if (s < 0xF0 && noteroute::feed(src, -1, s, a, b)) ++g_st.to_slots;
   for (ListenFn f : g_ln) if (f) f(src, s, a, b);
 }
 // every held note's note-off: to the Rytm (rytm), to the slots and listeners (all)
