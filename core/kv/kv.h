@@ -75,6 +75,11 @@ class Store {
 enum Op : uint8_t { kOpHello = 0x00, kOpRead = 0x01, kOpWrite = 0x02, kOpKeep = 0x03, kOpName = 0x04,
                     kOpHelloAck = 0x40, kOpData = 0x41, kOpWritten = 0x42, kOpKept = 0x43, kOpStatus = 0x7F };
 constexpr uint8_t kCmd = 0x51, kVer = 1;
+// The owners of shipped code, BULK transfers and bundle jobs per box (S8): a box's owner byte (0..127, its own mods' ids)
+// keyed by its link slot, so two boxes' owner 1 are two owners and each answer goes to the box that asked. The services
+// keep the key; an answer carries key & 0x7F on the wire and goes to box key >> 7 (kv::link's host_step).
+constexpr int owner_key(int box, int owner) { return (box & 1) << 7 | (owner & 0x7F); }
+constexpr int owner_box(int key) { return key >> 7 & 1; }
 constexpr int kChunk = 112;   // raw bytes a DATA / WRITE message carries (128 on the wire)
 
 int pack7(const uint8_t* in, int n, uint8_t* out);     // returns bytes written: n + ceil(n / 7)

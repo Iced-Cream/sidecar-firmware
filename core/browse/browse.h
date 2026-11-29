@@ -36,7 +36,8 @@ void begin(bool card);                     // at boot: false answers every ask w
 void set_root(const char* path);           // before the first ask (default "/Samples")
 bool sysex(const uint8_t* d, int len);     // 0D taken (true); anything else false
 int card_step();                           // card core: entries read this call
-int host_step(int max_msgs);               // control: messages sent
+int host_step(int max_msgs);               // control: messages sent, to the box that asked (S8: either box; a newer ask
+                                           // from the other box supersedes the first box's, as one box's newer ask does)
 // card core: the full card path of a listing's file (folder number, file id as the listing gave them), its name read
 // again from the card whole (a listing cuts names to kName); false: an unknown folder, no such file, or a path longer
 // than cap - 1. The ids are the listing's: the folder is read and sorted as a listing is, so a folder that has not

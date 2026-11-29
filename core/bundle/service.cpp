@@ -51,7 +51,7 @@ struct Ring {   // single producer (card core), single consumer (control core)
   void clear() { __atomic_store_n(&rd, __atomic_load_n(&wr, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE); }
   uint32_t used() { return __atomic_load_n(&wr, __ATOMIC_RELAXED) - __atomic_load_n(&rd, __ATOMIC_ACQUIRE); }
 };
-struct Answer { uint8_t n; uint8_t d[kAnsMax]; };
+struct Answer { uint8_t n, box; uint8_t d[kAnsMax]; };
 Ring<Answer, 16> s_ans;
 
 enum JobKind : uint8_t { kNone = 0, kJobExport, kJobImport };
@@ -125,6 +125,8 @@ void answer(const uint8_t* body, int n) {
   memcpy(a.d + 6, body, (size_t)n);
   a.d[6 + n] = 0xF7;
   a.n = (uint8_t)(7 + n);
+  a.box = (uint8_t)kv::owner_box(a.d[8]);   // every answer: <op> <seq> <owner key>; the wire gets the box's own byte (S8)
+  a.d[8] &= 0x7F;
   s_ans.push(a);
 }
 uint32_t clamp32(uint64_t v) { return v > 0x7FFFFFFFull ? 0x7FFFFFFFu : (uint32_t)v; }
@@ -796,11 +798,12 @@ int from_host(const uint8_t* m, int n) {
   return 1;
 }
 
-int take_answer(uint8_t* out, int cap) {
+int take_answer(uint8_t* out, int cap, int* box) {
   const Answer* a = s_ans.front();
   if (!a || a->n > cap) return 0;
   const int n = a->n;
   memcpy(out, a->d, (size_t)n);
+  if (box) *box = a->box;
   s_ans.pop();
   return n;
 }
@@ -808,7 +811,7 @@ int take_answer(uint8_t* out, int cap) {
 void card_op(int box, const uint8_t* m, int n) {
   (void)n;
   const uint8_t* b = m + 7;
-  const int seq = b[0], owner = b[1];
+  const int seq = b[0], owner = kv::owner_key(box, b[1]);   // the asking box's owner (S8)
   if (m[6] == kCancel) {
     if (s_job.kind == kNone || owner != s_job.owner) return;
     s_job.seq = (uint8_t)seq;
@@ -845,8 +848,8 @@ void card_poll() {
   else if (s_job.kind == kJobImport && s_job.step != kIdle) import_poll();
 }
 
-void card_hello() {
-  if (s_job.kind == kNone) return;
+void card_hello(int box) {
+  if (s_job.kind == kNone || kv::owner_box(s_job.owner) != (box & 1)) return;
   finish(kCancelled);
   s_stream = nullptr, s_stream_n = 0, s_stream_owner = -1;
 }

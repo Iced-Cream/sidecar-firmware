@@ -698,11 +698,11 @@ THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, cons
 		}
 		if (pPath[11] == '/')			// set: on=, os=, data= 0|1, the body only (never the URL)
 		{
-			char On[4], Os[4], Da[4];
+			char On[4], Os[4], Da[4], Bx[16];
 			boolean bOn = FormValue (pFormData, "on", On, sizeof On), bOs = FormValue (pFormData, "os", Os, sizeof Os);
-			boolean bDa = FormValue (pFormData, "data", Da, sizeof Da);
-			const char *pErr = !bOn && !bOs && !bDa ? "on=, os= or data="
-					 : midibridge_pi::WebSet (bOn ? On : 0, bOs ? Os : 0, bDa ? Da : 0);
+			boolean bDa = FormValue (pFormData, "data", Da, sizeof Da), bBx = FormValue (pFormData, "box", Bx, sizeof Bx);
+			const char *pErr = !bOn && !bOs && !bDa && !bBx ? "on=, os=, data= or box="
+					 : midibridge_pi::WebSet (bOn ? On : 0, bOs ? Os : 0, bDa ? Da : 0, bBx ? Bx : 0);
 			if (pErr != 0) { WifiReply (pErr, 400, pBuffer, pLength, ppContentType); return HTTPOK; }
 		}
 		int n = midibridge_pi::WebJson ((char *) pBuffer, *pLength);

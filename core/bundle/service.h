@@ -68,11 +68,11 @@ bool begin(uint8_t* job, uint32_t bytes, Describe d = nullptr);
 
 bool is_bundle_op(uint8_t op);
 int from_host(const uint8_t* m, int n);   // control core: 1 for the card core, 0 dropped here, -1 malformed
-int take_answer(uint8_t* out, int cap);   // control core
+int take_answer(uint8_t* out, int cap, int* box = nullptr);   // control core; *box: the asking box (S8)
 
 void card_op(int box, const uint8_t* m, int n);   // box: the link slot the op came in on (its sample pool)
 void card_poll();    // the job's next piece (a hash, a write, a copy)
-void card_hello();   // the link's HELLO: a job under way ends (cancelled)
+void card_hello(int box);   // box's HELLO: its job under way ends (cancelled); another box's goes on (S8)
 
 struct Stats {
   uint32_t exports, imports, done, failed, cancelled, ops_bad;

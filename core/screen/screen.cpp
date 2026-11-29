@@ -673,5 +673,17 @@ void reset() {
 }
 Stats stats() { return me().st; }
 StackStats stack_stats() { return me().sst; }
+View view(int slot) {
+  View v = {};
+  if (slot < 0 || slot >= device::kLinks) return v;
+  const S& s = g_screen[slot];
+  const Client* c = s.stack ? (s.top < kMaxClients ? s.reg[s.top] : nullptr) : s.client;
+  v.open = s.open, v.greeted = s.greeted, v.stack = s.stack;
+  v.caps = s.caps, v.top = s.top, v.keys_table = s.keys_table;
+  for (const Client* r : s.reg) v.registered += r != nullptr;
+  v.client = c ? c->name : nullptr;
+  v.hellos = s.st.hellos, v.opens = s.st.opens, v.frames = s.st.frames, v.popups = s.popups, v.bad = s.st.bad;
+  return v;
+}
 }  // namespace screen
 }  // namespace core

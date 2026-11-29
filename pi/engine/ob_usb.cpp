@@ -2539,7 +2539,7 @@ void CObUsbTransport::Poll (void)
 	Io.pMIDI = m_pMIDI;
 	Io.pSidecar = CSidecarGadget::Get ();
 	unsigned nNow = CTimer::GetClockTicks ();
-	m_Merge.poll (Io, m_pMIDI != 0, m_bSend, midibridge_pi::Queue (), midibridge_pi::Pace (), nNow);
+	m_Merge.poll (Io, m_pMIDI != 0, m_bSend, midibridge_pi::QueueFor (0), midibridge_pi::Pace (), nNow);	// (0: the bridge serves the other box, S8)
 	unsigned nFail = m_Merge.failures () + m_Merge.mac_failed () + m_Merge.bridge_failed ();
 	if (m_Merge.msgs () != m_nMsgsSeen) m_nMsgsSeen = m_Merge.msgs (), m_nMidiInRow = 0;	// a good send: the run ends
 	// a send failed (its message dropped, counted): a halted endpoint is reset, one reset a main-loop pass in all

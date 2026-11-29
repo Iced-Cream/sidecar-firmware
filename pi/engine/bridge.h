@@ -88,6 +88,10 @@ int generic_json(char* out, int cap);
 // is there, rytm; a stock box that streams without a hello: the profile of its stream), null none; stream[k]: the name of slot k's Overbridge stream (CObUsb), null
 // none. Plain reads of the control core's state (core 0, a web task): a stale value at worst.
 int slots_json(char* out, int cap, const char* const stream[2], bool rytm);
+// /status "boxes" (S8): per slot its box (as "slots"), its clock, screen (core::screen::view), store, lock sets, route,
+// DSP and processor slots, and whether the MIDI bridge serves it (bridge_slot, -1 none), each slot in the same shape.
+// Plain reads (core 0, a web task). 0: no room
+int boxes_json(char* out, int cap, const char* const stream[2], bool rytm, int bridge_slot);
 bool generic_command(const char* p, char* out, int cap);
 // The console's box selector (core/device/device.h box_prefix): "box=S:<command>" runs <command> through run(ctx, command)
 // inside slot S's Scope (S 0..1, or rytm / a4 / dt). False: no selector (p is the base box's, as ever). A selector naming

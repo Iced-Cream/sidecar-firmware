@@ -391,7 +391,9 @@ int generic_json(char* out, int cap) {
   const core::gen::Stats g = core::gen::stats();
   const core::clock::Stats c = core::clock::stats();
   const core::proc::Stats p = core::proc::stats(0);
-  const core::screen::Stats s = core::screen::stats();
+  // the base slot's screen by its index (a web task on core 0: device::cur() is the control core's, whichever slot it has
+  // in hand); every slot's in "boxes"
+  const core::screen::View sv = core::screen::view(core::clock::base_slot());
   const core::browse::Stats bs = core::browse::stats();
   const core::devmidi::Stats ds = core::devmidi::stats();
   const core::kv::link::Stats ls = core::kv::link::stats();
@@ -457,11 +459,11 @@ int generic_json(char* out, int cap) {
                     (int)core::clock::queued(), (int)(core::clock::bpm() * 10.0 + 0.5), (unsigned long)c.ticks, (unsigned long)c.states,
                     (unsigned long)c.bad, clocks, slots[0], (unsigned long)p.params, (unsigned long)p.dropped,
                     (unsigned long)p.blocks, slots[1], (unsigned long)p1.params, (unsigned long)p1.dropped,
-                    (unsigned long)p1.blocks, core::screen::open() ? "true" : "false",
-                    core::screen::client() ? "\"" : "", core::screen::client() ? core::screen::client()->name : "null",
-                    core::screen::client() ? "\"" : "", core::screen::caps(), (unsigned long)core::screen::hellos(),
-                    (unsigned long)s.opens, (unsigned long)s.frames, (unsigned long)core::screen::popups(),
-                    (unsigned long)s.bad, devs, core::devmidi::thru() ? "true" : "false", (unsigned long)ds.messages,
+                    (unsigned long)p1.blocks, sv.open ? "true" : "false",
+                    sv.client ? "\"" : "", sv.client ? sv.client : "null",
+                    sv.client ? "\"" : "", sv.caps, (unsigned long)sv.hellos,
+                    (unsigned long)sv.opens, (unsigned long)sv.frames, (unsigned long)sv.popups,
+                    (unsigned long)sv.bad, devs, core::devmidi::thru() ? "true" : "false", (unsigned long)ds.messages,
                     (unsigned long)ds.forwarded, (unsigned long)ds.to_slots, (unsigned long)bs.asks,
                     (unsigned long)bs.listings, bs.folders, (unsigned long)bs.left_out, (unsigned long)bs.errors);
   if (n <= 0 || n >= cap) return 0;
@@ -582,6 +584,64 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
 }
 
 int transport_slot(int t) { return core::device::route_of(t); }
+
+// /status "boxes" (S8): one entry a slot, every service's state for that box in the same shape whichever slot it is (the
+// older members keep slot 0's or the base box's at the top and the other's under "slot1"). Plain reads (core 0, a web task).
+int boxes_json(char* out, int cap, const char* const stream[2], bool rytm, int bridge_slot) {
+  int n = sniprintf(out, cap, "\"boxes\":[");
+  if (n <= 0 || n >= cap) return 0;
+  for (int k = 0; k < core::device::kLinks; ++k) {
+    const core::device::Link& l = core::device::g_links[k];
+    const core::device::Profile* p = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+    const bool presumed = p && l.presumed;
+    if (presumed && !rytm) p = nullptr;   // (slot 0 presumed the Rytm's at boot: shown once a Rytm is seen)
+    const char* st = p ? __atomic_load_n(&l.state, __ATOMIC_RELAXED) : nullptr;
+    const char* word = p ? core::device::short_name(*p) : nullptr;
+    int tr = -1;
+    for (int t = 0; t < core::device::kLinks; ++t)
+      if (core::device::route_of(t) == k) tr = t;
+    char b[24], q[48], u[9], lb[32], pn[core::kv::link::kNameMax + 1], cl[core::screen::kNameLen * 2 + 2];
+    json_name(b, sizeof b, word);
+    json_name(q, sizeof q, p ? p->name : nullptr);
+    if (p && l.uid) core::device::uid_text(l.uid, u);
+    json_name(lb, sizeof lb, p && l.label[0] ? l.label : nullptr);
+    uint32_t pid = 0;
+    json_name(pn, sizeof pn, core::kv::link::project_name(k, &pid));
+    const core::clock::Clock& c = core::clock::slot(k);
+    const core::screen::View sv = core::screen::view(k);
+    json_name(cl, sizeof cl, sv.client);
+    const core::kv::link::StoreStats ks = core::kv::link::store_stats(k);
+    const core::locks::Stats lk = core::locks::stats(k);
+    const core::route::Stats rs = core::route::stats(k);
+    const core::dsp::Stats ds = core::dsp::stats(k);
+    int procs = 0;
+    for (int i = 0; i < core::proc::kSlots; ++i) procs += core::proc::slot(k, i) != nullptr;
+    const auto qs = [](const char* v) { return v && v[0] ? "\"" : ""; };
+    const auto vs = [](const char* v) { return v && v[0] ? v : "null"; };
+    int w = sniprintf(out + n, cap - n,
+                      "%s{\"slot\":%d,\"box\":%s%s%s,\"name\":%s%s%s,\"uid\":%s%s%s,\"label\":%s%s%s,\"folder\":%s%s%s,"
+                      "\"stream\":%s%s%s,\"base\":%s,\"presumed\":%s,\"transport\":%d,\"midibridge\":%s,"
+                      "\"clock\":{\"tracks\":%d,\"transport\":%d,\"pattern\":%d,\"bpm10\":%d,\"ticks\":%lu},"
+                      "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"stack\":%s,\"top\":%d,\"registered\":%d,\"caps\":%d,"
+                      "\"keys\":%u,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu},"
+                      "\"kv\":{\"project\":%lu,\"name\":%s%s%s,\"records\":%d,\"hellos\":%lu},\"locks\":{\"sets\":%d},"
+                      "\"route\":{\"open\":%d},\"dsp\":{\"used\":%d},\"proc\":{\"used\":%d}}",
+                      k ? "," : "", k, qs(word), vs(word ? b : nullptr), qs(word), qs(p ? q : nullptr), vs(p ? q : nullptr),
+                      qs(p ? q : nullptr), qs(p && l.uid ? u : nullptr), vs(p && l.uid ? u : nullptr), qs(p && l.uid ? u : nullptr),
+                      qs(lb), vs(lb), qs(lb), p ? "\"" : "", p ? (st ? st : "/.rytm") : "null", p ? "\"" : "",
+                      qs(stream[k]), vs(stream[k]), qs(stream[k]), core::device::g_base == &l ? "true" : "false",
+                      presumed ? "true" : "false", tr, bridge_slot == k ? "true" : "false", c.tracks(), (int)c.transport(),
+                      c.pattern(), (int)(c.bpm() * 10.0 + 0.5), (unsigned long)c.stats().ticks, sv.open ? "true" : "false",
+                      qs(cl), vs(cl), qs(cl), sv.stack ? "true" : "false", sv.top == core::screen::kNone ? -1 : (int)sv.top,
+                      sv.registered, sv.caps, (unsigned)sv.keys_table, (unsigned long)sv.hellos, (unsigned long)sv.frames,
+                      (unsigned long)sv.popups, (unsigned long)ks.project, qs(pn), vs(pn), qs(pn), ks.records,
+                      (unsigned long)ks.hellos, lk.sets, rs.open, ds.used, procs);
+    if (w <= 0 || w >= cap - n) return 0;
+    n += w;
+  }
+  int w = sniprintf(out + n, cap - n, "]");
+  return w > 0 && w < cap - n ? n + w : 0;
+}
 // /status "rec" (core/recstream, S8g): per box its counts, its transport and each stream not free as
 // ["path", state, slot, channels, bits, frames, lost]; a stream still opening has no path yet ("")
 int rec_json(char* out, int cap) {

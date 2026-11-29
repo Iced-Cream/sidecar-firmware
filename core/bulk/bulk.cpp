@@ -35,7 +35,7 @@ struct Ring {   // single producer (card core), single consumer (control core)
   }
   void clear() { __atomic_store_n(&rd, __atomic_load_n(&wr, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE); }
 };
-struct Answer { uint8_t n; uint8_t d[kAnsMax]; };
+struct Answer { uint8_t n, box; uint8_t d[kAnsMax]; };
 Ring<Answer, 16> s_ans;
 
 struct Transfer {
@@ -69,6 +69,8 @@ void answer(const uint8_t* body, int n) {
   memcpy(a.d + 6, body, (size_t)n);
   a.d[6 + n] = 0xF7;
   a.n = (uint8_t)(7 + n);
+  a.box = (uint8_t)kv::owner_box(a.d[8]);   // every answer: <op> <seq> <owner key>; the wire gets the box's own byte
+  a.d[8] &= 0x7F;
   s_ans.push(a);
 }
 void refuse(int seq, int owner, int code) {
@@ -101,8 +103,8 @@ bool name_from(const uint8_t* b, char* out) {
 }
 void end() { s_tx = Transfer{}; }
 
-void open(const uint8_t* b, int bn) {
-  const int seq = b[0], owner = b[1], dir = b[2], kind = b[3];
+void open(int box, const uint8_t* b, int bn) {
+  const int seq = b[0], owner = kv::owner_key(box, b[1]), dir = b[2], kind = b[3];
   const uint32_t size = get32(b + 4);
   char name[kNameMax + 1];
   ++s_st.opens;
@@ -140,8 +142,8 @@ void open(const uint8_t* b, int bn) {
   want(0);
 }
 
-void chunk(const uint8_t* b, int bn) {
-  const int seq = b[0], owner = b[1];
+void chunk(int box, const uint8_t* b, int bn) {
+  const int seq = b[0], owner = kv::owner_key(box, b[1]);
   if (!s_tx.on || owner != s_tx.owner) { ++s_st.ops_bad; return; }
   const uint32_t off = get32(b + 2);
   ++s_st.chunks;
@@ -170,8 +172,8 @@ void chunk(const uint8_t* b, int bn) {
   s_tx.asks = 0;
 }
 
-void commit(const uint8_t* b) {
-  const int seq = b[0], owner = b[1];
+void commit(int box, const uint8_t* b) {
+  const int seq = b[0], owner = kv::owner_key(box, b[1]);
   ++s_st.commits;
   if (!s_tx.on || owner != s_tx.owner || s_tx.dir != kUp) return refuse(seq, owner, kBad);
   s_tx.seq = (uint8_t)seq;
@@ -218,25 +220,26 @@ int from_host(const uint8_t* m, int n) {
   return 1;
 }
 
-int take_answer(uint8_t* out, int cap) {
+int take_answer(uint8_t* out, int cap, int* box) {
   Answer a;
   const uint32_t r = __atomic_load_n(&s_ans.rd, __ATOMIC_RELAXED), w = __atomic_load_n(&s_ans.wr, __ATOMIC_ACQUIRE);
   if (r == w || s_ans.buf[r % 16].n > cap) return 0;
   s_ans.pop(&a);
   memcpy(out, a.d, a.n);
+  if (box) *box = a.box;
   return a.n;
 }
 
-void card_op(const uint8_t* m, int n) {
+void card_op(int box, const uint8_t* m, int n) {
   const uint8_t* b = m + 7;
   const int bn = n - 8;
   switch (m[6]) {
-    case kOpen: return open(b, bn);
-    case kChunk: return chunk(b, bn);
-    case kCommit: return commit(b);
+    case kOpen: return open(box, b, bn);
+    case kChunk: return chunk(box, b, bn);
+    case kCommit: return commit(box, b);
     case kClose:
       ++s_st.closes;
-      if (s_tx.on && b[1] == s_tx.owner) end();
+      if (s_tx.on && kv::owner_key(box, b[1]) == s_tx.owner) end();
       return;
   }
 }
@@ -250,7 +253,9 @@ void card_poll() {
     want(s_tx.got);
   }
 }
-void card_hello() { end(); }
+void card_hello(int box) {
+  if (s_tx.on && kv::owner_box(s_tx.owner) == (box & 1)) end();
+}
 
 Stats stats() {
   Stats s = s_st;

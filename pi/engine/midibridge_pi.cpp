@@ -12,6 +12,9 @@
 #include <circle/timer.h>
 #include <circle/util.h>
 
+#include "device/device.h"
+#include "ob_usb.h"
+
 static const char From[] = "midibridge";
 
 namespace midibridge_pi {
@@ -23,6 +26,14 @@ static midibridge::FromRytm<1u << 18> s_From;		// 256 KB: about 1 s of the Rytm'
 static unsigned s_nRytmFail = 0, s_nConnects = 0, s_nReplaced = 0;
 static volatile boolean s_bClose = FALSE;		// the relay closes its client (off, a pairing reset)
 static boolean s_bStarted = FALSE;
+// the destination box (S8): the choice, the transport served now (-1 none: read by the USB MIDI interrupt), its slot,
+// whether a switch waits for a half-sent SysEx, the copy's last source (the interrupt's own)
+static midibridge::BoxPick s_Pick;
+static volatile int s_nActive = -1;
+static int s_nSlot = -1;
+static boolean s_bNamed = FALSE, s_bSwitching = FALSE;
+static int s_nSrc = -1;
+static unsigned s_nSwitches = 0, s_nLink1Fail = 0;
 
 // the hand-over from the listener to the relay: an authenticated socket, its address, the bytes after its hello
 // (written only for the accepted socket, after the relay took the last one)
@@ -138,13 +149,27 @@ void CBridgeListen::Run (void)
 			Reply (pConn, Greet);
 			midibridge::HelloLine Line;
 			boolean bLine = Hello (pConn, &Line);
+			// "box=<word>" after the answer (S8): this client's box, taken once it is authenticated
+			char Opts[midibridge::kLineMax + 1];
+			strncpy (Opts, bLine ? midibridge::hello_options (Line.line) : "", sizeof Opts - 1);
+			Opts[sizeof Opts - 1] = 0;
 			midibridge::Gate::Hello h = bLine ? s_Gate.hello (Line.line, Nonce, nIP, Ms ())
 							  : midibridge::Gate::kNotBridge;
 			Line.wipe ();
-			if (h == midibridge::Gate::kOk && s_Gate.on ())
+			midibridge::BoxPick Pick;
+			bool bPick = false, bOpts = midibridge::hello_box (Opts, &Pick, &bPick);
+			if (h == midibridge::Gate::kOk && s_Gate.on () && !bOpts)
 			{
+				Reply (pConn, "ERR box=: rytm, a4, dt (rytm2: the second of a type), a box's UID, or auto\n");
+				S->MsSleep (20);
+				delete pConn;
+				L->Write (From, LogWarning, "client %s: an unknown option on its hello line, closed", Addr);
+			}
+			else if (h == midibridge::Gate::kOk && s_Gate.on ())
+			{
+				if (bPick) SetPick (Pick.word[0] ? Pick.word : "auto", "the client's hello line");
 				Reply (pConn, "OK sidecar-midibridge\n");
-				L->Write (From, LogNotice, "client %s connected (port %u): the Rytm's USB MIDI is relayed to it%s%s", Addr,
+				L->Write (From, LogNotice, "client %s connected (port %u): the served box's USB MIDI is relayed to it%s%s", Addr,
 					  midibridge::kPort, s_Gate.os_allowed () ? " - OS UPGRADES ALLOWED" : "",
 					  s_Gate.data_allowed () ? " - +DRIVE WRITES ALLOWED" : "");
 				while (s_pNew != 0) S->MsSleep (1);	// the relay has not taken the last one yet
@@ -278,10 +303,91 @@ void Start (CNetSubSystem *pNet)
 				"page (Status > Rytm MIDI bridge) or with midibridge=on", midibridge::kPort);
 }
 
-void FromRytm (const u8 *pMidi, unsigned nLength) { s_From.packet (pMidi, nLength); }
-midibridge::ToRytm *Queue (void) { return &s_To; }
+void FromBox (unsigned nTransport, const u8 *pMidi, unsigned nLength)
+{
+	if ((int) nTransport != s_nActive) return;	// not the box served
+	if ((int) nTransport != s_nSrc)			// the first bytes from this box since a switch
+	{
+		s_From.restart ();
+		s_nSrc = (int) nTransport;
+	}
+	s_From.packet (pMidi, nLength);
+}
+midibridge::ToRytm *QueueFor (unsigned nTransport) { return (int) nTransport == s_nActive ? &s_To : 0; }
 midibridge::Pacer *Pace (void) { return &s_Pace; }
 void SetRytmFail (unsigned n) { s_nRytmFail = n; }
+void Link1Failed (void) { s_nLink1Fail++; }
+int Slot (void) { return s_nActive >= 0 ? s_nSlot : -1; }
+
+// the slot transport t's box holds: the USB device's match (CObUsb), else the core's route (a hello, a Rytm's 35)
+static int SlotOf (unsigned t)
+{
+	const int s = CObUsb::MidiSlot (t);
+	return s >= 0 ? s : core::device::route_of ((int) t);
+}
+
+static const char *TransportName (int t) { return t == 0 ? "the host link" : t == 1 ? "link1" : "none"; }
+
+void Retarget (boolean bHostLink, boolean bLink1)
+{
+	const boolean Present[2] = {bHostLink, bLink1};
+	midibridge::SlotSeen Seen[core::device::kLinks];
+	char Uid[core::device::kLinks][9];
+	for (int k = 0; k < core::device::kLinks; k++)
+	{
+		const core::device::Link &l = core::device::g_links[k];
+		const core::device::Profile *p = __atomic_load_n (&l.held, __ATOMIC_RELAXED);
+		Uid[k][0] = 0;
+		if (p != 0 && l.uid) core::device::uid_text (l.uid, Uid[k]);
+		Seen[k].type = p != 0 ? core::device::type_word (p) : 0;
+		Seen[k].uid = Uid[k];
+	}
+	bool bNamed = false;
+	const int nSlot = midibridge::pick_slot (s_Pick, Seen, core::device::kLinks, &bNamed);
+	int nWant = -1;
+	for (unsigned t = 0; t < 2 && nSlot >= 0; t++)
+		if (Present[t] && SlotOf (t) == nSlot) { nWant = (int) t; break; }
+	// no box chosen and a box on a transport no slot holds yet (a stock Rytm on USB MIDI alone, before any stream): that
+	// one, as before two boxes. A chosen box's bytes never go to another box's transport.
+	if (nWant < 0 && !s_Pick.chosen ())
+		for (unsigned t = 0; t < 2; t++)
+			if (Present[t] && SlotOf (t) < 0) { nWant = (int) t; break; }
+	s_bNamed = bNamed && nWant >= 0;
+	if (nWant == s_nActive)
+	{
+		s_nSlot = nWant >= 0 && SlotOf ((unsigned) nWant) >= 0 ? SlotOf ((unsigned) nWant) : nSlot;
+		return;
+	}
+	// a SysEx half sent to the box served: it finishes there first (the box's parser is never left inside a SysEx)
+	if (s_nActive >= 0 && Present[s_nActive] && s_To.open ())
+	{
+		if (!s_bSwitching) s_To.hold (true), s_bSwitching = TRUE;
+		return;
+	}
+	const int nWas = s_nActive;
+	s_To.flush (false);				// queued for the last box and not started: dropped (counted)
+	s_To.hold (false);
+	s_bSwitching = FALSE;
+	s_nSlot = nWant >= 0 && SlotOf ((unsigned) nWant) >= 0 ? SlotOf ((unsigned) nWant) : nSlot;
+	__atomic_store_n (&s_nActive, nWant, __ATOMIC_RELEASE);
+	s_nSwitches++;
+	if (s_Gate.on () || nWas >= 0)
+		CLogger::Get ()->Write (From, LogNotice, "now serving %s%s%s (slot %d, %s; chosen: %s)%s",
+					nWant < 0 ? "no box" : "the ", nWant < 0 ? "" : (Seen[s_nSlot >= 0 ? s_nSlot : 0].type ? Seen[s_nSlot >= 0 ? s_nSlot : 0].type : "box"),
+					nWant < 0 ? "" : "'s USB MIDI", nWant < 0 ? -1 : s_nSlot, TransportName (nWant),
+					s_Pick.chosen () ? s_Pick.word : "auto", s_Pick.chosen () && !s_bNamed ? " - the chosen box is not attached" : "");
+}
+
+static const char *SetPick (const char *pWord, const char *pWho)
+{
+	midibridge::BoxPick p;
+	if (!p.set (pWord)) return "box: rytm, a4, dt (rytm2: the second of a type), a box's UID (8 or its last 4 hex digits), or auto";
+	if (strcmp (p.word, s_Pick.word) != 0)
+		CLogger::Get ()->Write (From, LogNotice, "box %s (%s): taken at the next pass, once a half-sent SysEx is through",
+					p.chosen () ? p.word : "auto (the first attached)", pWho);
+	s_Pick = p;
+	return 0;
+}
 
 static int Json (char *pOut, unsigned nSize, boolean bPrivate)
 {
@@ -291,6 +397,7 @@ static int Json (char *pOut, unsigned nSize, boolean bPrivate)
 	x.connects = s_nConnects, x.replaced = s_nReplaced, x.refused = s_Gate.refused (), x.locked = s_Gate.locked_count (Ms ());
 	x.drops = s_From.drop_msgs (), x.drop_bytes = s_From.drop_bytes (), x.rytm_fail = s_nRytmFail;
 	x.queued = s_To.queued_bytes (), x.from_rytm = s_From.sent ();
+	x.pick = s_Pick.word, x.slot = Slot (), x.named = s_bNamed, x.switching = s_bSwitching;
 	return midibridge::status_json (pOut, nSize, s_Gate, s_To, x, bPrivate);
 }
 
@@ -336,10 +443,11 @@ static const char *Switch (boolean bOs, boolean bAllow)
 
 static boolean Bit (const char *p) { return p != 0 && (strcmp (p, "1") == 0 || strcmp (p, "0") == 0); }
 
-const char *WebSet (const char *pOn, const char *pOs, const char *pData)
+const char *WebSet (const char *pOn, const char *pOs, const char *pData, const char *pBox)
 {
 	if ((pOn != 0 && !Bit (pOn)) || (pOs != 0 && !Bit (pOs)) || (pData != 0 && !Bit (pData))) return "on=, os=, data= are 0 or 1";
-	const char *pErr = 0;
+	const char *pErr = pBox != 0 ? SetPick (pBox, "the web page") : 0;
+	if (pErr != 0) return pErr;
 	if (pOn != 0 && pOn[0] == '0') Off ("the web page");
 	if (pOn != 0 && pOn[0] == '1') pErr = On ();
 	if (pErr == 0 && pOs != 0) pErr = Switch (TRUE, pOs[0] == '1');
@@ -353,10 +461,11 @@ bool Command (const char *p)
 	if (strcmp (p, "midibridge") == 0)
 	{
 		const midibridge::ToRytm::Stats &t = s_To.stats ();
-		L->Write (From, LogNotice, "%s%s%s, port %u, OS upgrades %s, +Drive writes %s | to the Rytm %lu B (%u msgs, %u + %u "
+		L->Write (From, LogNotice, "%s%s%s, port %u, box %s: slot %d on %s%s, OS upgrades %s, +Drive writes %s | to the box %lu B (%u msgs, %u + %u "
 			  "blocked, %u too long, %u junk, %u flushed) | from it %lu B, %u dropped | %u connects, %u refused, %u locked",
 			  !s_Gate.on () ? "off" : s_bConnected ? "connected" : "waiting", s_bConnected ? " from " : "",
-			  s_bConnected ? s_IP : "", midibridge::kPort, s_Gate.os_allowed () ? "ALLOWED" : "blocked",
+			  s_bConnected ? s_IP : "", midibridge::kPort, s_Pick.chosen () ? s_Pick.word : "auto", Slot (),
+			  TransportName (s_nActive), s_bSwitching ? " (switching)" : "", s_Gate.os_allowed () ? "ALLOWED" : "blocked",
 			  s_Gate.data_allowed () ? "ALLOWED" : "blocked", (unsigned long) t.sent, t.msgs, t.blocked, t.blocked_data,
 			  t.too_long, t.junk, t.flushed, (unsigned long) s_From.sent (), s_From.drop_msgs (), s_nConnects,
 			  s_Gate.refused (), s_Gate.locked_count (Ms ()));
@@ -370,7 +479,8 @@ bool Command (const char *p)
 	else if (strcmp (v, "os:off") == 0) pErr = Switch (TRUE, FALSE);
 	else if (strcmp (v, "data:on") == 0) pErr = Switch (FALSE, TRUE);
 	else if (strcmp (v, "data:off") == 0) pErr = Switch (FALSE, FALSE);
-	else pErr = "midibridge, midibridge=on|off, midibridge=os:on|off, midibridge=data:on|off";
+	else if (strncmp (v, "box:", 4) == 0) pErr = SetPick (v + 4, "the console");
+	else pErr = "midibridge, midibridge=on|off, midibridge=os:on|off, midibridge=data:on|off, midibridge=box:<rytm|a4|dt|UID|auto>";
 	if (pErr != 0) L->Write (From, LogWarning, "%s: %s", p, pErr);
 	return true;
 }

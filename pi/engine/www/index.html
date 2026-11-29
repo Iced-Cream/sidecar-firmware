@@ -136,6 +136,13 @@
   <div class="tab" id="tab-status">
     <div class="pwarn" id="pwarn" role="alert" hidden></div>
     <div class="tiles" id="tiles"></div>
+    <section id="boxes" aria-labelledby="bx-h">
+      <h2 id="bx-h">Boxes</h2>
+      <div id="bx-list"><p class="mut">no box yet</p></div>
+      <p class="note">Each box slot by attach order (the first box attached is slot 0), and what the Sidecar keeps for that box:
+        its clock, its screen (the page a client draws, if one is open), its record store and lock sets, its audio route
+        points, its DSP and processor slots. Both slots work the same way; <code>box=S:</code> on the console reaches either.</p>
+    </section>
     <section id="wifi" aria-labelledby="wf-h">
       <h2 id="wf-h">Wi-Fi</h2>
       <div class="kv" id="wf-now"><b>Network</b><span>-</span></div>
@@ -172,16 +179,20 @@
         <i>not</i> encryption: this page is plain HTTP on your network, so treat the network itself as the lock.</p>
     </section>
     <section id="mb" aria-labelledby="mb-h">
-      <h2 id="mb-h">Rytm MIDI bridge</h2>
+      <h2 id="mb-h">MIDI bridge</h2>
       <div class="kv"><b>Bridge</b><span id="mb-state">-</span></div>
+      <div class="kv"><b>Box</b><span id="mb-boxnow">-</span></div>
       <div class="kv"><b>Traffic</b><span id="mb-bytes">-</span></div>
       <div class="kv" id="mb-tokrow" hidden><b>Token</b><span><code id="mb-tok"></code> <button id="mb-copy" class="sm">Copy</button></span></div>
       <div class="row"><label></label><button id="mb-on">Turn on for this boot</button><button id="mb-off">Turn off</button></div>
+      <div class="row"><label for="mb-box">Box</label><select id="mb-box"><option value="auto">the first attached</option></select></div>
       <div class="row"><label></label><label class="wf-check"><input type="checkbox" id="mb-os"> allow OS upgrades through the bridge (this session only)</label></div>
       <div class="row"><label></label><label class="wf-check"><input type="checkbox" id="mb-data"> allow +Drive writes: put, delete, clear, move (this session only)</label></div>
       <p class="msg" id="mb-msg" role="status" aria-live="polite"></p>
-      <p class="note">The Rytm's USB MIDI on TCP port 7330, for test tools on a computer (analogrun, analogusb.py, elkbench):
-        everything the Rytm sends is copied to the tool, and the tool's messages go to the Rytm between Sidecar's own.
+      <p class="note">One box's USB MIDI on TCP port 7330, for test tools on a computer (analogrun, analogusb.py, elkbench):
+        everything that box sends is copied to the tool, and the tool's messages go to it between Sidecar's own. <b>Box</b>
+        picks which one (a tool may also add <code>box=a4</code> to its answer); with the chosen box away and one box attached it
+        serves that one, and a switch waits for a SysEx half sent to the last box.
         It is <b>off at every start</b>, a tool must answer a challenge with the token (new at every turn-on), and
         Elektron OS upgrades and +Drive writes are refused unless the boxes above are ticked. On the computer run
         <code>SIDECAR_BRIDGE_TOKEN=&lt;token&gt; python3 tools/rytm_bridge.py --pi <span id="mb-host">sidecar.local</span></code> and point the
@@ -503,8 +514,72 @@ $("#ac-all").onclick = async () => {
   pairBoot();
 };
 pairBoot();                             // before anything that changes Sidecar is tried
-// ---- the Rytm MIDI bridge (pi/engine/midibridge_pi.h): its state from /status every second; the token only from GET
+// ---- the MIDI bridge (pi/engine/midibridge_pi.h, one box at a time since S8): its state from /status every second; the token only from GET
 // /midibridge (paired, same-origin), fetched while the bridge is on and shown here only
+// ---- the boxes (/status "boxes", S8): one entry a slot, the same shape whichever slot
+// a box's word for the bridge and the console's box=: its type, or its UID when two of one type are attached
+function boxWord(b, all) {
+  if (!b || !b.box) return "";
+  const twin = (all || []).filter((x) => x && x.box && x.folder && b.folder && x.folder.split("/")[1] === b.folder.split("/")[1]).length > 1;
+  const type = b.folder ? b.folder.split("/")[1].replace(/^\./, "") : b.box.toLowerCase();
+  return twin && b.uid ? b.uid : type;
+}
+// one slot's card: [value, detail, class]
+function boxTile(b) {
+  if (!b || !b.box) return ["free", "no box", ""];
+  const c = b.clock || {}, sc = b.screen || {};
+  const parts = [b.stream ? "Overbridge" : "no stream", b.transport >= 0 ? (b.transport ? "link1" : "host link") : "no MIDI"];
+  if (c.bpm10) parts.push(`${(c.bpm10 / 10).toFixed(1)} BPM${c.transport === 1 ? " playing" : ""}`);
+  if (sc.open) parts.push("screen: " + (sc.client || "open"));
+  if (b.midibridge) parts.push("MIDI bridge");
+  return [b.label || b.name || b.box, parts.join(" · "), b.presumed ? "" : "good"];
+}
+function boxRows(b) {
+  const c = b.clock || {}, sc = b.screen || {}, kv = b.kv || {};
+  return [["Box", `${b.name || b.box}${b.label ? " (" + b.label + ")" : ""}${b.uid ? " · UID " + b.uid : ""}${b.base ? " · base" : ""}${b.presumed ? " · presumed at boot" : ""}`],
+    ["Folder", b.folder || "-"],
+    ["Link", `${b.stream ? "Overbridge " + b.stream : "no stream"} · ${b.transport >= 0 ? (b.transport ? "link1" : "host link") : "no MIDI"}${b.midibridge ? " · MIDI bridge" : ""}`],
+    ["Clock", c.ticks ? `${(c.bpm10 / 10).toFixed(1)} BPM · ${c.transport === 1 ? "playing" : "stopped"} · pattern ${c.pattern} · ${c.tracks} tracks` : `${c.tracks || 0} tracks · no clock yet`],
+    ["Screen", sc.open ? `open: ${sc.client || "the box's page"}` : sc.hellos ? "closed" : "no hello yet"],
+    ["Store", kv.project ? `${kv.name || "project " + kv.project} · ${kv.records} records · ${(b.locks || {}).sets || 0} lock sets` : "no session"],
+    ["Audio", `${(b.route || {}).open || 0} route points · ${(b.dsp || {}).used || 0} DSP slots · ${(b.proc || {}).used || 0} processor slots`]];
+}
+function boxesRender(st) {
+  const bs = st.boxes;
+  if (!bs) return;
+  for (let k = 0; k < 2; k++) tile("box" + k, ...boxTile(bs[k]));
+  const el = $("#bx-list");
+  const held = bs.filter((b) => b && b.box);
+  if (!held.length) { el.innerHTML = '<p class="mut">no box yet</p>'; return; }
+  el.innerHTML = "";
+  for (const b of held) {
+    const h = document.createElement("h3");
+    h.textContent = `Slot ${b.slot}: ${b.label || b.name || b.box}`;
+    const d = document.createElement("div");
+    d.className = "kv";
+    for (const [k, v] of boxRows(b)) {
+      const kb = document.createElement("b"), sp = document.createElement("span");
+      kb.textContent = k; sp.textContent = v;
+      d.append(kb, sp);
+    }
+    el.append(h, d);
+  }
+  // the bridge's box list: auto, then each attached box by its word
+  const sel = $("#mb-box"), want = ["auto", ...held.map((b) => boxWord(b, bs))];
+  const have = [...sel.options].map((o) => o.value);
+  if (want.join() !== have.join()) {
+    const cur = sel.value;
+    sel.innerHTML = "";
+    for (const w of want) {
+      const o = document.createElement("option");
+      o.value = w;
+      const b = held.find((x) => boxWord(x, bs) === w);
+      o.textContent = w === "auto" ? "the first attached" : `${b.label || b.name || b.box} (slot ${b.slot})`;
+      sel.append(o);
+    }
+    sel.value = want.includes(cur) ? cur : "auto";
+  }
+}
 let mbTok = "", mbClient = "", mbGetting = false;
 function mbRender(m) {
   if (!m) return;
@@ -513,9 +588,16 @@ function mbRender(m) {
   $("#mb-state").textContent = `${st} — port ${m.port}` + (m.osUpgrade ? " — OS UPGRADES ALLOWED" : "") + (m.dataWrites ? " — +DRIVE WRITES ALLOWED" : "");
   $("#mb-state").className = m.osUpgrade || m.dataWrites ? "err" : "";
   const kb = (n) => n >= 10240 ? `${Math.round(n / 1024)} KB` : `${n} B`;
-  $("#mb-bytes").textContent = `to the Rytm ${kb(m.toRytm)} (${m.toRytmMsgs} msgs), from it ${kb(m.fromRytm)}; ` +
+  $("#mb-bytes").textContent = `to the box ${kb(m.toRytm)} (${m.toRytmMsgs} msgs), from it ${kb(m.fromRytm)}; ` +
     `${m.drops} dropped (the tool did not read), ${m.blocked} OS upgrade and ${m.blockedData} +Drive write message(s) blocked` +
     (m.tooLong || m.junk ? `, ${m.tooLong} too long, ${m.junk} stray bytes` : "") + (m.rytmFail ? `, ${m.rytmFail} USB send(s) failed` : "");
+  if (m.box !== undefined) {
+    const bs = (status && status.boxes) || [], b = m.slot != null ? bs[m.slot] : null;
+    $("#mb-boxnow").textContent = (b && b.box ? `${b.label || b.name || b.box} (slot ${m.slot})` : "no box") +
+      (m.box !== "auto" && !m.named ? ` — the chosen box (${m.box}) is not attached` : "") + (m.switching ? " — switching" : "");
+    const sel = $("#mb-box");
+    if (document.activeElement !== sel && [...sel.options].some((o) => o.value === m.box)) sel.value = m.box;
+  }
   $("#mb-on").disabled = m.on; $("#mb-off").disabled = !m.on;
   $("#mb-os").checked = !!m.osUpgrade; $("#mb-os").disabled = !m.on;
   $("#mb-data").checked = !!m.dataWrites; $("#mb-data").disabled = !m.on;
@@ -541,6 +623,7 @@ async function mbSet(f) {
   if (r.ok !== false) { mbRender(r); if (r.token) { mbTok = r.token; $("#mb-tok").textContent = mbTok; $("#mb-tokrow").hidden = false; } }
 }
 $("#mb-on").onclick = () => mbSet({ on: "1" });
+$("#mb-box").onchange = () => mbSet({ box: $("#mb-box").value });
 $("#mb-off").onclick = () => mbSet({ on: "0" });
 $("#mb-os").onchange = () => {
   const on = $("#mb-os").checked;
@@ -554,7 +637,7 @@ $("#mb-data").onchange = () => {
 };
 $("#mb-copy").onclick = () => { try { navigator.clipboard.writeText(mbTok); say($("#mb-msg"), "token copied"); } catch (e) {} };
 const TILES = [["cpu","CPU (control core)"],["under","Underruns"],["ob","Overbridge"],
-  ["rytm","Rytm"],["gadget","USB-C"],["temp","Temperature"],["power","Power"],["web","This page"]];
+  ["box0","Slot 0"],["box1","Slot 1"],["gadget","USB-C"],["temp","Temperature"],["power","Power"],["web","This page"]];
 $("#tiles").innerHTML = TILES.map(([k,n]) => `<div class="tile" id="t-${k}"><div class="k">${n}</div><div class="v">-</div><div class="d">&nbsp;</div></div>`).join("");
 // the temperature card's detail and class (pi/engine/thermal.h): the warning on at 80 °C, off below 75 °C; clockLow,
 // the ARM clock Circle's throttle lowered (socmaxtemp 78: 600 MHz), said with the warning and quietly under it
@@ -704,10 +787,7 @@ function renderStats() {
     const g = ob ? num(/gap (\d+)/, ob) : null, l = ob ? num(/lost (\d+)/, ob) : null;
     tile("ob", "streaming", ob ? `IN ${num(/IN (\d+)\/s/, ob)}/s · gap ${g} · lost ${l} · link ${st.link}` : "link " + st.link, (+g || +l) ? "bad" : "good");
   } else if (st.link !== undefined) tile("ob", "idle", "link " + st.link + (st.link === "usb" ? " · no Overbridge stream" : ""));
-  if (st.streaming !== undefined) {
-    const on = st.streaming || st.rytmMidi;
-    tile("rytm", on ? "attached" : "not seen", (st.streaming ? "Overbridge" : "no stream") + " · " + (st.rytmMidi ? "USB MIDI" : "no MIDI"), on ? "good" : "");
-  }
+  if (st.boxes) boxesRender(st);   // each slot's card and the Boxes section (S8): both boxes alike
   if (st.gadget !== undefined) {
     let d = st.gadget === "sidecar" ? "UAC2 12/12 + MIDI" : st.gadget === "midi" ? "MIDI echo" : "off";
     if (sc) d = `alt ${num(/alt (\d+\/\d+)/, sc)} · computer audio ${st.mac ? "on" : "off"} · late ${num(/late (\d+\/\d+\/\d+)/, sc)}`;

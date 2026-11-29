@@ -19,6 +19,8 @@
 //              6E DONE    <seq> <owner> <result>              up: the kind took the bytes (0) or its own code (1..127)
 //              6F REFUSED <seq> <owner> <code>                3 full (too big, busy), 5 bad (also: no hash for a kind
 //                                                             that needs one), 6 no such kind / name, 10 hash mismatch
+// Per box (S8): an owner is a box's owner byte keyed by its link slot (kv::owner_key), so either box may use BULK and each
+// answer goes to the box whose transfer it is (take_answer's box); a box's HELLO ends only its own transfer.
 // One transfer at a time (the bulk buffer); a new OPEN from the same owner replaces its transfer, from another owner
 // while one is under way is refused 3 (busy) until it ends or stalls (kStallMs without a CHUNK). The link's HELLO ends
 // a transfer. An OPEN up with the same kind, name, size and hash as the transfer under way resumes it (6C from what
@@ -61,18 +63,19 @@ bool is_bulk_op(uint8_t op);
 // control core: a whole 51 message with a bulk op. 1: for the card core (kv::link queues it to card_op); 0: answered
 // or dropped here; -1: malformed (dropped, counted)
 int from_host(const uint8_t* m, int n);
-int take_answer(uint8_t* out, int cap);   // control core: the next answer, whole F0..F7; 0: none
+// control core: the next answer, whole F0..F7; 0: none. *box: the box it is for (the asking owner's link slot)
+int take_answer(uint8_t* out, int cap, int* box = nullptr);
 
-// card core
-void card_op(const uint8_t* m, int n);
-void card_poll();    // often: a stalled transfer forgotten
-void card_hello();   // the link's HELLO reached the card core: the transfer ends
+// card core; box: the link slot the message came in on
+void card_op(int box, const uint8_t* m, int n);
+void card_poll();           // often: a stalled transfer forgotten
+void card_hello(int box);   // box's HELLO reached the card core: its transfer ends (another box's goes on)
 
 struct Stats {
   uint32_t opens, chunks, commits, closes, done, refused, wants, data, stalls, ops_bad;
   int last_refused;
   bool on;
-  uint8_t dir, kind, owner;
+  uint8_t dir, kind, owner;   // owner: kv::owner_key (the box in bit 7)
   uint32_t got, size;
 };
 Stats stats();

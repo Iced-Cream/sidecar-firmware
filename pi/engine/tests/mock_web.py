@@ -35,6 +35,21 @@ import random
 REFUSE = float(os.environ.get("MOCK_REFUSE", "0") or 0)
 REFUSED = [0]
 # the supply (power_state.cpp's json): MOCK_POWER=weak: a Pi 5 on a hub port (3 A mode, under-voltage since boot)
+# /status "boxes" (bridge.cpp boxes_json, S8): a Rytm in slot 0, an A4 in slot 1
+BOXES = [
+    {"slot": 0, "box": "Rytm", "name": "Analog Rytm MKII", "uid": "c0ffee01", "label": None, "folder": "/.rytm/c0ffee01",
+     "stream": "Analog Rytm MKII", "base": True, "presumed": False, "transport": 0, "midibridge": True,
+     "clock": {"tracks": 13, "transport": 1, "pattern": 0, "bpm10": 1200, "ticks": 4800},
+     "screen": {"open": True, "client": "SIDECAR", "stack": True, "top": 0, "registered": 1, "caps": 17, "keys": 1, "hellos": 1, "frames": 40, "popups": 0},
+     "kv": {"project": 3, "name": "LIVE SET", "records": 12, "hellos": 1}, "locks": {"sets": 2},
+     "route": {"open": 1}, "dsp": {"used": 0}, "proc": {"used": 0}},
+    {"slot": 1, "box": "A4", "name": "Analog Four MKII", "uid": "c0ffee02", "label": "STUDIO A4", "folder": "/.a4/c0ffee02",
+     "stream": "Analog Four MKII", "base": False, "presumed": False, "transport": 1, "midibridge": False,
+     "clock": {"tracks": 6, "transport": 0, "pattern": 4, "bpm10": 900, "ticks": 960},
+     "screen": {"open": False, "client": None, "stack": True, "top": -1, "registered": 1, "caps": 17, "keys": 2, "hellos": 1, "frames": 0, "popups": 0},
+     "kv": {"project": 0, "name": None, "records": 0, "hellos": 0}, "locks": {"sets": 0},
+     "route": {"open": 0}, "dsp": {"used": 1}, "proc": {"used": 1}},
+]
 POWER = ({"known": True, "throttled": 0x50000, "uvNow": False, "uvBoot": True, "throttledNow": False, "throttledBoot": True,
           "cappedNow": False, "cappedBoot": False, "maxCurrent": 3000,
           "warn": "power supply too weak (no 5 A USB-PD: 3 A mode): use the 27 W (5 V 5 A) adapter directly"}
@@ -549,13 +564,14 @@ class H(BaseHTTPRequestHandler):
                 "alive": True, "version": "0.1.0", "commit": "abc1234", "dirty": False, "uptime": int(time.time() - T0),
                 "temp": 57, "streaming": True, "rytmMidi": True, "underruns": 0,
                 "pair": PAIR["mode"], "power": POWER}), "application/json")
-        if p == "/status":
+        if p == "/status":   # (S8: "boxes" one entry a slot, as bridge.cpp boxes_json)
             return self.send(json.dumps({
                 "host": "sidecar", "uptime": int(time.time() - T0), "web": {"requests": 1, "maxus": 900, "commands": 0, "refused": REFUSED[0], "idle": 0, "open": 1},
                 "power": POWER,
                 "ip": "169.254.61.60", "link": "usb", "gadget": "sidecar", "sidecar": True, "mac": True, "streaming": True,
                 "rytmMidi": True, "temp": 57, "fifoTarget": 96, "underruns": 0,
                 "version": "0.1.0", "commit": "abc1234", "dirty": False, "build": "Oct 17 2026 12:00:00", "circle": "Circle 50.0", "stor": stor_status(),
+                "boxes": BOXES,
                 "pair": {"gate": PAIR["mode"], "clients": len(PAIR["clients"]), "sessions": len(PAIR["sessions"]),
                          "rng": True, "locked": 0},
                 "wifi": {"mode": WIFI["mode"], "chip": WIFI["chip"], "stored": bool(WIFI["ssid"]), "on": WIFI["on"],

@@ -57,7 +57,7 @@ struct Ring {
   void clear() { __atomic_store_n(&rd, __atomic_load_n(&wr, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE); }
 };
 
-struct Answer { uint8_t n; uint8_t d[24]; };
+struct Answer { uint8_t n, box; uint8_t d[24]; };
 Ring<Answer, 32> s_ans_ctl;    // control core's answers
 Ring<Answer, 32> s_ans_card;   // the card core's (WANT, REFUSED)
 enum ReqOp : uint8_t { kArm = 1, kDisarm = 2, kMarkBad = 3, kTouch = 4 };
@@ -80,6 +80,8 @@ Answer make_answer(const uint8_t* body, int n) {
   memcpy(a.d + 6, body, (size_t)n);
   a.d[6 + n] = 0xF7;
   a.n = (uint8_t)(7 + n);
+  a.box = (uint8_t)kv::owner_box(a.d[8]);   // every answer: <op> <seq> <owner key>; the wire gets the box's own byte (S8)
+  a.d[8] &= 0x7F;
   return a;
 }
 void refuse_on(Ring<Answer, 32>& q, int seq, int owner, int code) {
@@ -534,8 +536,8 @@ void hand_over(int seq, int owner, const uint8_t* hash, uint32_t size, int buf) 
 }
 bool load_free() { return !__atomic_load_n(&s_ready_full, __ATOMIC_ACQUIRE); }
 
-void card_offer(const uint8_t* b, int bn) {
-  int seq = b[0], owner = b[1];
+void card_offer(int box, const uint8_t* b, int bn) {
+  int seq = b[0], owner = kv::owner_key(box, b[1]);
   uint8_t hash[37 + 3];
   if (kv::unpack7(b + 2, 37, hash) < 32) { ++s_st.ops_bad; return; }
   uint32_t size = get32(b + 39);
@@ -648,32 +650,33 @@ void set_cache_cap(uint64_t bytes) { s_cap = bytes ? bytes : kCacheCap; }
 
 bool is_code_op(uint8_t op) { return op >= kOffer && op <= kDrop; }
 
-int from_host(const uint8_t* m, int n) {
+int from_host(int box, const uint8_t* m, int n) {
   if (n < 8 || m[0] != 0xF0 || m[4] != 0x51 || m[n - 1] != 0xF7 || !is_code_op(m[6])) { ++s_st.ops_bad; return -1; }
   const uint8_t* b = m + 7;
   const int bn = n - 8;
   for (int i = 0; i < bn; ++i) if (b[i] & 0x80) { ++s_st.ops_bad; return -1; }
+  const int own = bn >= 2 ? kv::owner_key(box, b[1]) : 0;   // OFFER's owner (DROP's is b[0], below)
   if (m[5] != kVer || !s_arena) {
-    if (m[6] == kOffer && bn >= 2) refuse_ctl(b[0], b[1], s_arena ? kBad : kFull);
+    if (m[6] == kOffer && bn >= 2) refuse_ctl(b[0], own, s_arena ? kBad : kFull);
     ++s_st.ops_bad;
     return 0;
   }
   switch (m[6]) {
     case kOffer: {   // <seq> <owner> <sha 37> <size 5> <name 8>
-      if (bn != 52) { ++s_st.ops_bad; if (bn >= 2) refuse_ctl(b[0], b[1], kBad); return 0; }
+      if (bn != 52) { ++s_st.ops_bad; if (bn >= 2) refuse_ctl(b[0], own, kBad); return 0; }
       ++s_st.offers;
       uint8_t hash[40];
-      if (kv::unpack7(b + 2, 37, hash) < 32) { ++s_st.ops_bad; refuse_ctl(b[0], b[1], kBad); return 0; }
+      if (kv::unpack7(b + 2, 37, hash) < 32) { ++s_st.ops_bad; refuse_ctl(b[0], own, kBad); return 0; }
       int i = find_hash(hash);
       if (i < 0) return 1;   // the card core looks for it
       Blob& bl = s_blob[i];
       char name[SCX_NAME_MAX + 1];
-      if (!name_from(b + 44, name) || strcmp(name, bl.name)) { refuse_ctl(b[0], b[1], kBad); return 0; }
-      if (bl.owner >= 0 && bl.owner != b[1]) { refuse_ctl(b[0], b[1], kClash); return 0; }
-      bl.owner = b[1], bl.info.owner = b[1], bl.dropping = false;
+      if (!name_from(b + 44, name) || strcmp(name, bl.name)) { refuse_ctl(b[0], own, kBad); return 0; }
+      if (bl.owner >= 0 && bl.owner != own) { refuse_ctl(b[0], own, kClash); return 0; }
+      bl.owner = own, bl.info.owner = own, bl.dropping = false;
       request(kTouch, hash);   // its last-offered time on the card
       ++s_st.fast;
-      answer_loaded(b[0], b[1], bl.name);
+      answer_loaded(b[0], own, bl.name);
       return 0;
     }
     case kRetiredChunk:
@@ -684,7 +687,7 @@ int from_host(const uint8_t* m, int n) {
       char name[SCX_NAME_MAX + 1];
       if (bn != 9 || !name_from(b + 1, name)) { ++s_st.ops_bad; return -1; }
       int i = find_name(name);
-      if (i < 0 || s_blob[i].owner != b[0]) { ++s_st.ops_bad; return 0; }
+      if (i < 0 || s_blob[i].owner != kv::owner_key(box, b[0])) { ++s_st.ops_bad; return 0; }
       ++s_st.drops;
       s_blob[i].dropping = true;
       s_blob[i].owner = -1;
@@ -696,9 +699,9 @@ int from_host(const uint8_t* m, int n) {
   return -1;
 }
 
-void hello() {
+void hello(int box) {   // that box's owners only: the other box's blobs stay PLACEable by their owner (S8)
   for (Blob& b : s_blob)
-    if (b.used) b.owner = -1, b.info.owner = -2;
+    if (b.used && b.owner >= 0 && kv::owner_box(b.owner) == (box & 1)) b.owner = -1, b.info.owner = -2;
 }
 
 void poll() {
@@ -719,12 +722,13 @@ void poll() {
   }
 }
 
-int take_answer(uint8_t* out, int cap) {
+int take_answer(uint8_t* out, int cap, int* box) {
   Answer a;
   // peek-free: an answer that does not fit is dropped (the queues' answers are at most 24 bytes)
   if (!s_ans_ctl.pop(&a) && !s_ans_card.pop(&a)) return 0;
   if (a.n > cap) return 0;
   memcpy(out, a.d, a.n);
+  if (box) *box = a.box;
   return a.n;
 }
 
@@ -734,19 +738,20 @@ bool card_can_take(const uint8_t* m, int n) {
   return m[6] != kOffer || (load_free() && !s_hold.on);
 }
 
-void card_op(const uint8_t* m, int n) {
+void card_op(int box, const uint8_t* m, int n) {
   card_up();
   const uint8_t* b = m + 7;
   const int bn = n - 8;
   switch (m[6]) {
-    case kOffer: if (bn == 52) card_offer(b, bn); break;
+    case kOffer: if (bn == 52) card_offer(box, b, bn); break;
     default: ++s_st.ops_bad;
   }
 }
 
-void card_hello() {
+void card_hello(int box) {
   card_up();
-  for (Pending& p : s_pend) p = Pending{};   // the session's OFFERs go with it (an upload taken is still loaded)
+  for (Pending& p : s_pend)   // that box's session's OFFERs go with it (an upload taken is still loaded)
+    if (p.on && kv::owner_box(p.owner) == (box & 1)) p = Pending{};
 }
 
 void card_poll() {

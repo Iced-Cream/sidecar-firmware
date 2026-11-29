@@ -79,6 +79,8 @@ template <class F> bool add(F* tab, F f) {
 }
 }  // namespace
 
+void box_hello(int b);   // (below)
+
 // A box left its slot (core/device release, in that slot's Scope): what its slot's services held for it goes, so the next box
 // there starts clean. The base box's single-instance services are reset when the base moves (core/device rebase), not here:
 // the other slot's box leaving leaves the base box's state alone (S4, attach order; S2's rule).
@@ -161,38 +163,21 @@ void sysex_slot(const uint8_t* d, int len) {
   }
   if (cmd == 0x35) noteroute::reset(nbox);
   sync_boxes();
-  // Until the other services are per box (port plan S8, S8d, S8a), only the base slot's box reaches them (device::g_base: the Rytm
-  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its shipped code never lands in the
-  // base box's state. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
-  // The screen is per box (S8h): its 30..3F reach its own screen instance, its stack ops (51 18..1B) and its status asks
-  // (51 1C) go through kv::link's ops in its Scope, so the answers and frames go to its own box.
-  // The route and the processor slots are per box (S8d): the other box's route / DSP ops and its companion's HELLO (which
-  // closes its points and frees its slots) reach its own instances; answers go out in kv::link::host_step, to its box.
-  if (&device::cur() != device::g_base) {
-    const int b = device::cur().index;
-    if (cmd == 0x35 || cmd == 0x36) clock::slot(b).reset();
-    if (screen::sysex(d, len)) return;
-    if (cmd == 0x51 && len >= 8 && d[5] == 1) {
-      if (route::is_route_op(d[6])) { route::sysex(b, d, len); return; }
-      if (dsp::is_dsp_op(d[6])) { dsp::sysex(b, d, len); return; }
-      // its sample pool (S8f) and its STORE and lock sets (S8a, Q1a): its records in its own folder, its locks on its own
-      // clock, through kv::link (whose HELLO also closes its route points and frees its DSP slots)
-      if ((samples::is_samples_op(d[6]) || d[6] <= 0x04 || (d[6] >= 0x10 && d[6] <= 0x15)) && g_store && g_store(d, len))
-        return;
-      if ((screen::is_stack_op(d[6]) || d[6] == pistatus::kOpAsk) && g_store && g_store(d, len)) return;
-    }
-    ++g_st.other_slot;
-    return;
-  }
+  // Every service per box, either slot alike (port plan S8; slot 0 / slot 1 symmetric, decided 2026-11-26): the card
+  // browse (its answer to the asking box), the 35 hello (that box's clock, its processors' tails), the screen (S8h: its own
+  // instance), the step clock (above), and every 51 op through kv::link in the box's Scope: its STORE and lock sets (S8a),
+  // its route and DSP slots (S8d), its sample pool (S8f), shipped code, BULK and bundles (S8: owners keyed by box), the screen
+  // stack and status asks (S8h). What no service takes is counted dropped (other_slot too when it is not the base slot's).
   if (cmd == browse::kCmdList && browse::sysex(d, len)) return;
   if (cmd == 0x35) {
     ++g_st.hellos;
-    link_reset("hello");
+    box_hello(nbox);
   }
   if (screen::sysex(d, len)) return;
   if (cmd >= kStoreFirst && cmd <= kStoreLast && g_store && g_store(d, len)) return;
   ++g_st.dropped;
   g_st.last_dropped = cmd;
+  if (&device::cur() != device::g_base) ++g_st.other_slot;
 }
 
 void tick(uint32_t ms) {
@@ -228,6 +213,23 @@ void slot_gone(int slot) {
   proc::link_reset(slot);
   usbaout::gone(slot);          // its MIDIOUTs send no more (S8b rule 4)
 }
+
+namespace gen {
+// A box's own 35 (it restarted, or its screen said hello), either slot alike (S8): its own clock and its processors' tails,
+// then the link listeners in its Scope (kv::link: nothing for "hello", its HELLO is the store session's start). Rate-limited
+// per box as the engine's link reset was (100 ms): an attach's several edges reset once.
+void box_hello(int b) {
+  if (b < 0 || b >= device::kLinks) return;
+  static uint32_t s_ms[device::kLinks];
+  static bool s_any[device::kLinks];
+  const uint32_t ms = now_ms();
+  if (s_any[b] && ms - s_ms[b] < 100) return;
+  s_any[b] = true, s_ms[b] = ms;
+  clock::slot(b < clock::kSlots ? b : 0).reset();
+  proc::link_reset(b);
+  for (LinkFn f : g_link_fn) if (f) f("hello");
+}
+}  // namespace gen
 
 // Rate-limited as the engine's was (100 ms): an attach's several edges reset once
 void link_reset(const char* why) {

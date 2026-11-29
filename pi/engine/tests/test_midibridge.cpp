@@ -1033,6 +1033,122 @@ static void test_from_rytm() {
 }
 
 
+// ---- S8 (Q4): the box the bridge serves
+static void test_box_pick() {
+  BoxPick p;
+  CHECK(!p.chosen());
+  CHECK(p.set("a4") && !strcmp(p.word, "a4") && p.chosen());
+  CHECK(p.set("RYTM") && !strcmp(p.word, "rytm"));
+  CHECK(p.set("rytm2") && p.set("dt") && p.set("C0FFEE01") && !strcmp(p.word, "c0ffee01") && p.set("3fa2"));
+  CHECK(!p.set("rytm0") && !p.set("piano") && !p.set("c0ffee0") && !p.set("c0ffee012") && !p.set("a4 ") && !strcmp(p.word, "3fa2"));
+  CHECK(p.set("auto") && !p.chosen());
+  CHECK(p.set("dt") && p.set("") && !p.chosen());
+
+  SlotSeen none[2] = {{nullptr, ""}, {nullptr, ""}};
+  SlotSeen ra[2] = {{"rytm", "c0ffee01"}, {"a4", "c0ffee02"}};
+  SlotSeen ar[2] = {{"a4", "c0ffee02"}, {"rytm", "c0ffee01"}};
+  SlotSeen a1[2] = {{nullptr, ""}, {"a4", "c0ffee02"}};
+  SlotSeen rr[2] = {{"rytm", "c0ffee01"}, {"rytm", "9f003fa2"}};
+  bool named = true;
+  BoxPick autop;
+  CHECK(pick_slot(autop, none, 2, &named) == -1 && !named);
+  CHECK(pick_slot(autop, ra, 2, &named) == 0 && named);		// the first attached
+  CHECK(pick_slot(autop, a1, 2, &named) == 1 && named);		// slot 0 free: slot 1's box
+  BoxPick a4;
+  a4.set("a4");
+  CHECK(pick_slot(a4, ra, 2, &named) == 1 && named);		// the same box in either slot
+  CHECK(pick_slot(a4, ar, 2, &named) == 0 && named);
+  BoxPick ry;
+  ry.set("rytm");
+  CHECK(pick_slot(ry, a1, 2, &named) == 1 && !named);		// its box away, one attached: that one
+  CHECK(pick_slot(ry, none, 2, &named) == -1 && !named);
+  BoxPick dt;
+  dt.set("dt");
+  CHECK(pick_slot(dt, ar, 2, &named) == 0 && !named);		// away, two attached: the first
+  // two of one type: rytm the first, rytm2 the second, or the UID (8 or last 4)
+  CHECK(pick_slot(ry, rr, 2, &named) == 0 && named);
+  BoxPick r2, u8, u4;
+  r2.set("rytm2"), u8.set("9f003fa2"), u4.set("3fa2");
+  CHECK(pick_slot(r2, rr, 2, &named) == 1 && named);
+  CHECK(pick_slot(u8, rr, 2, &named) == 1 && named);
+  CHECK(pick_slot(u4, rr, 2, &named) == 1 && named);
+  CHECK(pick_slot(u4, ra, 2, &named) == 0 && !named);		// no such UID: the first
+  CHECK(pick_slot(r2, ra, 2, &named) == 0 && !named);		// no second Rytm
+}
+
+static void test_hello_options() {
+  Gate g;
+  g.enable(rng);
+  const char* nonce = "00112233445566778899aabbccddeeff";
+  char line[kLineMax + 1];
+  Gate::answer(g.token(), nonce, line);
+  CHECK(!strcmp(hello_options(line), ""));			// none
+  CHECK(g.hello(line, nonce, 1, 0) == Gate::kOk);
+  strcat(line, " box=a4");
+  CHECK(g.hello(line, nonce, 1, 0) == Gate::kBad);		// the gate alone refuses a longer line
+  const char* o = hello_options(line);
+  CHECK(!strcmp(o, "box=a4") && g.hello(line, nonce, 1, 0) == Gate::kOk);
+  BoxPick p;
+  bool given = false;
+  CHECK(hello_box(o, &p, &given) && given && !strcmp(p.word, "a4"));
+  CHECK(hello_box("", &p, &given) && !given && !strcmp(p.word, "a4"));
+  CHECK(hello_box("box=auto", &p, &given) && given && !p.chosen());
+  CHECK(!hello_box("box=piano", &p, &given) && !hello_box("box=", &p, &given) && !hello_box("speed=2", &p, &given));
+  CHECK(!hello_box("box=a4 x=1", &p, &given));
+  char other[16] = "HELLO there";
+  CHECK(!strcmp(hello_options(other), "") && !strcmp(other, "HELLO there"));
+}
+
+// a switch: a half-sent SysEx finishes (held: nothing new starts), the copy restarts on the new box
+static void test_switch_hold() {
+  ToRytm* t = new ToRytm;
+  Bytes big(2000, 0x11);
+  big[0] = 0xF0, big.back() = 0xF7;
+  CHECK(t->feed(big.data(), (unsigned)big.size()) == big.size());
+  const uint8_t note[] = {0x90, 60, 100};
+  CHECK(t->feed(note, 3) == 3);
+  uint8_t out[1024];
+  unsigned n = t->take(out, 64, 512);				// a piece: open
+  CHECK(n > 0 && t->open());
+  t->hold(true);
+  unsigned sent = (unsigned)unpack(out, n).size();
+  for (int i = 0; i < 100 && t->open(); i++) sent += (unsigned)unpack(out, t->take(out, sizeof out, 512)).size();
+  CHECK(!t->open() && sent == big.size());			// its rest went, whole
+  CHECK(t->take(out, sizeof out, 512) == 0 && t->pending());	// the note waits while held
+  t->flush(false);						// (midibridge_pi: dropped for the last box)
+  CHECK(!t->pending() && t->stats().flushed == 1);
+  t->hold(false);
+  CHECK(t->feed(note, 3) == 3 && unpack(out, t->take(out, sizeof out, 512)) == Bytes(note, note + 3));
+  delete t;
+
+  FromRytm<1024>* f = new FromRytm<1024>;
+  f->set_active(true);
+  const uint8_t sx1[] = {0xF0, 0x00, 0x20};			// box A's SysEx, cut by the switch
+  f->packet(sx1, 3);
+  f->restart();							// box B's bytes from here
+  const uint8_t tail[] = {0x3C, 0xF7};				// would close A's SysEx: B's stray bytes, dropped
+  f->packet(tail, 2);
+  const uint8_t nb[] = {0x80, 60, 0};
+  f->packet(nb, 3);
+  uint8_t got[64];
+  unsigned k = f->peek(got, sizeof got);
+  CHECK(k == 3 && Bytes(got, got + 3) == Bytes(nb, nb + 3));	// nothing of A's glued to B's
+  delete f;
+}
+
+static void test_json_box() {
+  Gate g;
+  ToRytm* t = new ToRytm;
+  Snapshot x = {"connected", "10.0.0.9", 3, 1, 2, 0, 4, 40, 0, 0, 1234};
+  char out[1024];
+  CHECK(status_json(out, sizeof out, g, *t, x, false) > 0);
+  CHECK(strstr(out, "\"box\":\"auto\"") && strstr(out, "\"slot\":null") && strstr(out, "\"switching\":false"));
+  x.pick = "a4", x.slot = 1, x.named = true, x.switching = true;
+  CHECK(status_json(out, sizeof out, g, *t, x, false) > 0);
+  CHECK(strstr(out, "\"box\":\"a4\"") && strstr(out, "\"slot\":1") && strstr(out, "\"named\":true") && strstr(out, "\"switching\":true"));
+  delete t;
+}
+
 int main() {
   test_merge_poll();
   test_realtime_through_holds();
@@ -1051,6 +1167,10 @@ int main() {
   test_gate();
   test_json();
   test_from_rytm();
+  test_box_pick();
+  test_hello_options();
+  test_switch_hold();
+  test_json_box();
   printf("midibridge: PASS\n");
   return 0;
 }
