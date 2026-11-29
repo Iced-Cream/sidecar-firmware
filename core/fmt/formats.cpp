@@ -178,8 +178,9 @@ bool rd_boxlast(const Bytes& in, const Sniffed& s, char* why, int cap) {
 }
 
 // ---- a box project's bundle (core/bundle/manifest.h, port step S8n): the format is its manifest.json, the zip's first
-// entry (core/bundle/pack.h sniff_zip finds it in a bundle's first bytes). v2: the generic line's box project (box
-// type and UID, STORE records, pool samples, needed blobs by hash); v1 was the old line's Rytm project bundle (slots,
+// entry (core/bundle/pack.h sniff_zip finds it in a bundle's first bytes). v3 (2026-11-29, S8n part 3): entry kind
+// "pool" (the project's pool list) added; v2 bundles (part 2's: box stream, STORE records, needed blobs) read as they
+// are. v2: the generic line's box project (box type and UID, STORE records, pool samples, needed blobs by hash); v1 was the old line's Rytm project bundle (slots,
 // prints, sqp patterns), a different content with no upgrade: refused as an older version.
 bool sn_bundle(const Bytes& in, Sniffed* o) { return json_header(in, "bundle", o); }
 // the shape only (one JSON object, brackets balanced outside strings, nothing after it, min_reader <= version): the
@@ -253,7 +254,7 @@ const Format kFormats[] = {
      "<type folder> (/.rytm, /.a4, /.dt): its listing; v2 a box's state in <type folder>/<uid>/", 64 * 1024},
     {"boxname", kSetting, kText, 1, 1, 1, sn_boxname, rd_boxname, nullptr, 0, nullptr, "<type folder>/<uid>/name.txt", 64},
     {"boxlast", kSetting, kText, 1, 1, 1, sn_boxlast, rd_boxlast, nullptr, 0, nullptr, "<type folder>/last", 32},
-    {"bundle", kExchange, kJson, 2, 2, 2, sn_bundle, rd_bundle, nullptr, 0, nullptr,
+    {"bundle", kExchange, kJson, 3, 2, 2, sn_bundle, rd_bundle, nullptr, 0, nullptr,
      "/Bundles/*.sidecar.zip: manifest.json, the first entry", 1u << 20},
     {"usbpair", kSetting, kText, 1, 1, 1, sn_usbpair, rd_usbpair, nullptr, 0, nullptr, "/.sidecar/usbpair.txt", 64},
     {"samplepool", kProject, kText, 1, 1, 1, sn_samplepool, rd_samplepool, nullptr, 0, nullptr,

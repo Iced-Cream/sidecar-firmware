@@ -2,7 +2,7 @@
 // docs/BUNDLES.md "Format"): SHA-256 against FIPS 180-4's examples, CRC-32, the stored zip's layout (4096-aligned data,
 // the 0xD935 padding), any byte range of the archive equal to the whole, byte-exact against a fixed reference, read by
 // Python's zipfile and `unzip -t` (each skipped, said so, when not installed), the reader's checks (every region's
-// damage refused), the 4 GiB refusal; the box project's manifest (the registry's "bundle" v2) written and read back,
+// damage refused), the 4 GiB refusal; the box project's manifest (the registry's "bundle" v3) written and read back,
 // the old line's v1 and a newer bundle refused, its bounded reader against truncations, huge numbers and deep nesting;
 // the round trip: entries -> manifest -> zip -> read back, checked against the manifest, every entry's hashes matched.
 #include <unistd.h>
@@ -234,9 +234,9 @@ int main() {
   JOut o;
   o.begin(t1, sizeof t1);
   CHECK(write_manifest(m, o));
-  CHECK(strstr(t1, "\"format\":\"sidecar-bundle\",\"version\":2,\"min_reader\":2"));   // the registry's row
+  CHECK(strstr(t1, "\"format\":\"sidecar-bundle\",\"version\":3,\"min_reader\":3"));   // the registry's row
   CHECK(read_manifest(t1, o.n, &m2, err, sizeof err));
-  CHECK(!m2.read_only && m2.version == 2 && m2.min_reader == 2);
+  CHECK(!m2.read_only && m2.version == 3 && m2.min_reader == 3);
   JOut o2;
   o2.begin(t2, sizeof t2);
   CHECK(write_manifest(m2, o2));
@@ -273,7 +273,7 @@ int main() {
     fwrite(t1, 1, o.n, g);
     fclose(g);
     if (have_python)
-      CHECK(system(("python3 -I -c \"import json,sys\nm=json.load(open(sys.argv[1]))\nassert m['format']=='sidecar-bundle' and m['version']==2 and "
+      CHECK(system(("python3 -I -c \"import json,sys\nm=json.load(open(sys.argv[1]))\nassert m['format']=='sidecar-bundle' and m['version']==3 and "
                     "m['box']['uid']=='3fa2c001' and m['entries'][3]['paths'][1]=='/Samples/Old/kick copy.wav' and m['totals']['entries']==4 "
                     "and m['needs'][0]['kind']=='code'\" '" + p3 + "'").c_str()) == 0);
   }
@@ -285,13 +285,15 @@ int main() {
     const std::string v1 = "{\"format\":\"sidecar-bundle\",\"version\":1,\"min_reader\":1,\"project\":{\"rytm_name\":\"AR\",\"key\":\"K\"},"
                            "\"slots\":[],\"entries\":[]}";
     CHECK(!read_manifest(v1.data(), (uint32_t)v1.size(), &m2, err, sizeof err) && strstr(err, "not a bundle file this Sidecar can read"));
-    const std::string v3 = "{\"format\":\"sidecar-bundle\",\"version\":3,\"min_reader\":3," + box + ",\"entries\":[]}";
-    CHECK(!read_manifest(v3.data(), (uint32_t)v3.size(), &m2, err, sizeof err) && strstr(err, "newer Sidecar") && strstr(err, "bundle v3"));
-    const std::string v3r = "{\"format\":\"sidecar-bundle\",\"version\":3,\"min_reader\":2,\"future\":{\"a\":[1,2,{\"b\":null}]}," + box +
+    const std::string v4 = "{\"format\":\"sidecar-bundle\",\"version\":4,\"min_reader\":4," + box + ",\"entries\":[]}";
+    CHECK(!read_manifest(v4.data(), (uint32_t)v4.size(), &m2, err, sizeof err) && strstr(err, "newer Sidecar") && strstr(err, "bundle v4"));
+    const std::string v3r = "{\"format\":\"sidecar-bundle\",\"version\":4,\"min_reader\":3,\"future\":{\"a\":[1,2,{\"b\":null}]}," + box +
                             ",\"entries\":[]}";
-    CHECK(read_manifest(v3r.data(), (uint32_t)v3r.size(), &m2, err, sizeof err) && m2.read_only && m2.version == 3);
+    CHECK(read_manifest(v3r.data(), (uint32_t)v3r.size(), &m2, err, sizeof err) && m2.read_only && m2.version == 4);
     const std::string v2 = "{\"format\":\"sidecar-bundle\",\"version\":2,\"min_reader\":2," + box + ",\"entries\":[]}";
-    CHECK(read_manifest(v2.data(), (uint32_t)v2.size(), &m2, err, sizeof err) && !m2.read_only && m2.ne == 0);
+    CHECK(read_manifest(v2.data(), (uint32_t)v2.size(), &m2, err, sizeof err) && !m2.read_only && m2.ne == 0);   // part 2's, as it is
+    const std::string v3 = "{\"format\":\"sidecar-bundle\",\"version\":3,\"min_reader\":3," + box + ",\"entries\":[]}";
+    CHECK(read_manifest(v3.data(), (uint32_t)v3.size(), &m2, err, sizeof err) && !m2.read_only && m2.version == 3);
   }
   // huge numbers, deep nesting, bad escapes, a zip slip in a name or a path, a newer STORE record, no box, no project
   {
@@ -366,7 +368,7 @@ int main() {
     Src s{&all};
     CHECK(render(pz.data(), PL, 0, (uint8_t*)&bz[0], (uint32_t)bz.size(), data_fn, &s));
     printf("test_bundle_zip: round trip, %d entries, %llu bytes, sha256 %s\n", pm.ne + 1, (unsigned long long)bz.size(), sha(bz).c_str());
-    CHECK(sha(bz) == "5bd5399103fdabb23a09e61ad4a7978cfc17deb4ca244d8ad0f98478f3705ebe");   // the v2 bundle pinned: a change to the manifest's text or the layout shows here
+    CHECK(sha(bz) == "441aed86a106c743220fa134cbbe4b93c896943d4bfa1d0b3cad2550909acbbe");   // the v3 bundle pinned: a change to the manifest's text or the layout shows here
 
     // read it back as the import does: the manifest first, from the first bytes alone
     auto import = [&](const std::string& zb, Manifest* rm, std::string* why) -> bool {
@@ -402,7 +404,7 @@ int main() {
       uint32_t msz;
       CHECK(sniff_zip((const uint8_t*)bz.data(), 4096 + mo.n, &moff, &msz) && msz == mo.n);
       core::fmt::Info fi;
-      CHECK(core::fmt::load(*core::fmt::find("bundle"), core::fmt::Bytes{(const uint8_t*)bz.data() + moff, msz}, nullptr, &fi) == core::fmt::kOk && fi.version == 2);
+      CHECK(core::fmt::load(*core::fmt::find("bundle"), core::fmt::Bytes{(const uint8_t*)bz.data() + moff, msz}, nullptr, &fi) == core::fmt::kOk && fi.version == 3);
       CHECK(!sniff_zip((const uint8_t*)z.data(), (uint32_t)z.size(), &moff, &msz) || msz == d[0].size());   // the plain test zip
       CHECK(!sniff_zip((const uint8_t*)"PK", 2, &moff, &msz));
     }
