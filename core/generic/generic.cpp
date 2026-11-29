@@ -18,6 +18,7 @@
 #include "proc/proc.h"
 #include "route/route.h"
 #include "samples/samples.h"
+#include "pistatus/pistatus.h"
 #include "screen/screen.h"
 #include "usbaout/usbaout.h"
 
@@ -85,6 +86,7 @@ void slot_left(int s) {
   if (s < 0 || s >= device::kLinks) return;
   clock::slot(s < clock::kSlots ? s : 0).reset();
   noteroute::reset(s);
+  screen::slot_left();   // its screen's open clients closed, as at boot (S8h: one screen a slot)
   slot_gone(s);   // its route points, DSP slots and processors (S8d)
   for (SlotFn f : g_slot_fn) if (f) f(s);   // its locks and STORE (S8a)
 }
@@ -160,13 +162,16 @@ void sysex_slot(const uint8_t* d, int len) {
   if (cmd == 0x35) noteroute::reset(nbox);
   sync_boxes();
   // Until the other services are per box (port plan S8, S8d, S8a), only the base slot's box reaches them (device::g_base: the Rytm
-  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its screen and shipped code never
-  // land in the base box's state. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
+  // while it is on USB, else slot 1's box): the other box's messages are counted here, so its shipped code never lands in the
+  // base box's state. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
+  // The screen is per box (S8h): its 30..3F reach its own screen instance, its stack ops (51 18..1B) and its status asks
+  // (51 1C) go through kv::link's ops in its Scope, so the answers and frames go to its own box.
   // The route and the processor slots are per box (S8d): the other box's route / DSP ops and its companion's HELLO (which
   // closes its points and frees its slots) reach its own instances; answers go out in kv::link::host_step, to its box.
   if (&device::cur() != device::g_base) {
     const int b = device::cur().index;
     if (cmd == 0x35 || cmd == 0x36) clock::slot(b).reset();
+    if (screen::sysex(d, len)) return;
     if (cmd == 0x51 && len >= 8 && d[5] == 1) {
       if (route::is_route_op(d[6])) { route::sysex(b, d, len); return; }
       if (dsp::is_dsp_op(d[6])) { dsp::sysex(b, d, len); return; }
@@ -174,6 +179,7 @@ void sysex_slot(const uint8_t* d, int len) {
       // clock, through kv::link (whose HELLO also closes its route points and frees its DSP slots)
       if ((samples::is_samples_op(d[6]) || d[6] <= 0x04 || (d[6] >= 0x10 && d[6] <= 0x15)) && g_store && g_store(d, len))
         return;
+      if ((screen::is_stack_op(d[6]) || d[6] == pistatus::kOpAsk) && g_store && g_store(d, len)) return;
     }
     ++g_st.other_slot;
     return;

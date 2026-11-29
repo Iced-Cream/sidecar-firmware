@@ -15,8 +15,59 @@ namespace core {
 namespace pistatus {
 namespace {
 Provider g_prov[3];
+LinkKindFn g_link_kind;
 Stats g_st;
 int gi(Group g) { return g == kThis ? 0 : g == kOther ? 1 : 2; }
+
+// A slot's box as the status says it: held and heard from (a Rytm only presumed at boot is not there yet)
+const device::Profile* there(int s) {
+  if (!device::held(s)) return nullptr;
+  const device::Link& l = device::g_links[s];
+  return l.presumed ? nullptr : __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+}
+uint8_t type_of(const device::Profile* held) {   // sim/protocol.py SCR_KEYS_* numbering, 0 unknown
+  const char* w = held ? device::type_word(held) : "";
+  return !strcmp(w, "rytm") ? kTypeRytm : !strcmp(w, "a4") ? kTypeA4 : !strcmp(w, "dt") ? kTypeDigitakt : 0;
+}
+int link_of(int s) {   // the platform's answer, else the transport carrying the slot
+  const int k = g_link_kind ? g_link_kind(s) : -1;
+  if (k >= 0) return k;
+  for (int t = 0; t < device::kLinks; ++t)
+    if (device::route_of(t) == s) return t == 0 ? kLinkUsbc : kLinkUsba;
+  return -1;
+}
+// This box's slot, link, type and UID: the head of the reply (a page reads it first)
+void this_head(Tlv& t) {
+  const device::Link& l = device::cur();
+  t.num(kSlot, l.index);
+  const int lk = link_of(l.index);
+  if (lk >= 0) t.num(kLink, (uint32_t)lk);
+  const uint8_t ty = type_of(__atomic_load_n(&l.held, __ATOMIC_RELAXED));
+  if (ty) t.num(kBoxType, ty);
+  if (l.uid) {
+    char u[9];
+    device::uid_text(l.uid, u);
+    t.text(kUid, u);
+  }
+}
+// The other slot's box: link 0 when none, else its type, its UID's tail, its project and whether it plays
+void other_box(Tlv& t) {
+  const int k = device::cur().index == 0 ? 1 : 0;
+  const device::Profile* p = there(k);
+  t.num(kOtherLink, p ? 1 : 0);
+  if (!p) return;
+  const device::Link& l = device::g_links[k];
+  const uint8_t ty = type_of(p);
+  if (ty) t.num(kOtherType, ty);
+  if (l.uid) {
+    char u[9];
+    device::uid_text(l.uid, u);
+    t.text(kOtherUid, u + 4);
+  }
+  const char* nm = kv::link::project_name(k);   // its own project (S8a: kv per box)
+  if (nm[0]) t.text(kOtherProject, nm);
+  t.num(kOtherPlaying, clock::slot(k).transport() == clock::kPlay ? 1 : 0);
+}
 
 void this_box(Tlv& t) {
   const int box = device::cur().index;   // the asking box's project, records and lock sets (S8a), route and processor slots (S8d)
@@ -66,14 +117,19 @@ void Tlv::bytes(uint8_t tag, const uint8_t* d, int len) {
 }
 
 void set_provider(Group g, Provider p) { g_prov[gi(g)] = p; }
+void set_link_kind(LinkKindFn f) { g_link_kind = f; }
 
 int build(uint8_t groups, uint8_t* out, int cap) {
   Tlv t{out, 0, cap, 0};
   if (groups & kThis) {
-    if (g_prov[0]) g_prov[0](t);   // slot, link, type and UID first: a page reads the head of the reply
+    this_head(t);   // slot, link, type and UID first: a page reads the head of the reply
+    if (g_prov[0]) g_prov[0](t);
     this_box(t);
   }
-  if ((groups & kOther) && g_prov[1]) g_prov[1](t);
+  if (groups & kOther) {
+    other_box(t);
+    if (g_prov[1]) g_prov[1](t);
+  }
   if ((groups & kPi) && g_prov[2]) g_prov[2](t);
   g_st.dropped += (uint32_t)t.dropped;
   return t.n;
@@ -111,6 +167,7 @@ Stats stats() { return g_st; }
 void reset() {
   g_st = Stats{};
   for (Provider& p : g_prov) p = nullptr;
+  g_link_kind = nullptr;
 }
 }  // namespace pistatus
 }  // namespace core

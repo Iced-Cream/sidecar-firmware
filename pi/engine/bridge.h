@@ -23,8 +23,10 @@ void rui_popup(const char* line1, const char* line2);
 uint32_t rui_popups();
 void screen_address(const char* ip);       // the network's address for the connect splash
 // The Pi-wide part of the status reply (core/pistatus, 51 1C / 5C; S8h), from core 0's stats tick once a second:
-// handed over as the address is. wifi 0 off, 1 joining, 2 up, 3 own access point; temp_c 0 unknown.
-struct PiStatus { uint8_t wifi; uint8_t temp_c; char ip[24]; };
+// handed over as the address is. wifi 0 off, 1 joining, 2 up, 3 own access point; temp_c 0 unknown. link: each slot's
+// route to the computer (core/pistatus kLink*: 0 USB-C, 1 the Teensy relay, 2 USB-A only), -1 not known (the slot's
+// transport then says it).
+struct PiStatus { uint8_t wifi; uint8_t temp_c; char ip[24]; int8_t link[2]; };
 void status_pi(const PiStatus& s);
 // The pairing code on the Rytm's screen (pi/engine/paircode.h, paircode_pi.h): a 30 s popup, over an open page too
 bool pair_popup(const char* line);         // FALSE: the Rytm would not take it (paircode_pi::ShowFailed)

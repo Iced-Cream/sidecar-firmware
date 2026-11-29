@@ -9,6 +9,12 @@
 //   Rytm -> host  30 <page> <on> <reason>   31 <key hi> <key lo> <down>   32 <enc> <delta + 64> <func>
 //                 35 <uptime hi> <uptime lo> <caps>   (3B <kit> and the rest: ignored)
 //   host -> Rytm  38 tiles, 3D / 3E text, 39 commit, 3A <page> <on>, 3C keepalive, 37 the catch mask, 36 <ticks> splash
+// One screen a slot (S8h, design section 6): every call below is for the slot in hand (core/device's device::cur(): the box
+// whose message is being handled, device::g_base outside any Scope), except where it says Pi-wide. Each box has its own
+// registered clients, stack, page, hello, splash and popups, and its frames go to its own box. A client's callbacks run
+// in its slot's Scope (device::cur().index says whose screen it is). As S8h decided, a client for both boxes registers
+// one Client struct per slot (docs/pi-display.md), since both boxes may have it open at once. Still the Rytm's: the
+// canvas size and the key codes (the per-box key tables, 1B, are stored and not applied yet).
 // Threads: sysex() and tick() on the control side (the Pi's core 3). Portable.
 #pragma once
 #include <stdint.h>
@@ -54,6 +60,7 @@ constexpr uint8_t kOnPiDisplay = 1;   // 19 / 1A flags bit 0: the Pi display (S8
 using PiDisplayFn = void (*)(const Client* c, bool open);
 void set_pi_display(PiDisplayFn f);
 int register_client(const Client* c);   // its id, the same one again if already registered; -1: full or null
+int register_client_at(int slot, const Client* c);   // the same, for that slot's box (-1 also: no such slot)
 void unregister_client(const Client* c);
 bool stack();                           // the box runs the stack (its last hello said bit 4)
 int top();                              // the client on top, kNone: a box-drawn page or nothing
@@ -72,11 +79,13 @@ uint32_t hellos();
 bool greeted();
 
 // The connect splash's lines (the network's address: "" none, then "USB AUDIO+MIDI")
-void set_address(const char* ip);
+void set_address(const char* ip);   // Pi-wide: every box's splash
 
 // A popup on the Rytm's screen (through 36, every key and knob staying the Rytm's): hold_ms 0 = 0.8 s, at most 30 s;
 // over: drawn over an open page too (the pairing code), else refused while a page is open, the splash runs or an
 // `over` popup is owed. False: the Rytm cannot show one (no 36 in its hello) or it was refused.
+// An `over` popup is Pi-wide (design section 3): shown on every box's screen that can (true: at least one); any other
+// popup is the slot in hand's box's only. popup_end: every box's.
 constexpr uint32_t kPopupMaxMs = 30000;
 bool popup(const char* l1, const char* l2 = nullptr, uint32_t hold_ms = 0, bool over = false);
 void popup_end();
@@ -84,9 +93,12 @@ uint32_t popups();          // shown so far
 uint32_t status_popups();   // of them, not `over`
 
 bool sysex(const uint8_t* d, int len);   // a whole 30..3F: true if it was one
-void tick(uint32_t ms);
+void tick(uint32_t ms);                  // every slot's screen, each in its slot's Scope
 void resync();                           // records lost: everything owed goes again (a whole frame, the mask)
-void reset();                            // tests
+void slot_left();                        // the slot in hand's box left (core/generic slot_left, in its Scope): its open
+                                         // clients get opened(false), its screen starts as at boot; its registered
+                                         // clients stay registered for the next box there
+void reset();                            // every slot's (tests)
 
 struct Stats { uint32_t opens, closes, frames, tiles, keepalives, keys, encs, hellos, splashes, bad, bytes; };
 Stats stats();

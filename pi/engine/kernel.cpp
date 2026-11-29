@@ -1048,6 +1048,11 @@ void CKernel::LogStats (void)
 		u8 IP[4] = {0, 0, 0, 0};
 		if (bUp) m_Net.GetConfig ()->GetIPAddress ()->CopyTo (IP);
 		if (IP[0]) { CString a; a.Format ("%u.%u.%u.%u", IP[0], IP[1], IP[2], IP[3]); strncpy (ps.ip, (const char *) a, sizeof ps.ip - 1); }
+		for (int k = 0; k < 2; k++)	// each box's route to the computer: the USB-C mirror, the relay, else USB-A only
+		{
+			ps.link[k] = CObUsb::UsbcSlot () == k ? 0 : CObUsb::RelaySlot () == k && CTeensyTarget::Relaying () ? 1
+				   : CObUsb::Box ((unsigned) k) != 0 ? 2 : -1;
+		}
 		bridge::status_pi (ps);
 	}
 	bridge::rytm_present (RytmPresent (m_pMIDI));	// the Pi display's slot 0 name (core/pidisplay)

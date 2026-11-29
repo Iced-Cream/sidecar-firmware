@@ -66,7 +66,7 @@ static const uint8_t kMaskA[screen::kMaskBytes] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 static const screen::Client kA = {"menu", a_draw, a_key, nullptr, a_open, kMaskA, a_shown};
 static const screen::Client kB = {"scopes", b_draw, b_key, nullptr, b_open, nullptr, b_shown};
 
-static void this_box(pistatus::Tlv& t) { t.num(pistatus::kSlot, 0); t.num(pistatus::kBoxType, 1); t.text(pistatus::kUid, "0A1B2C3D"); }
+static void this_box(pistatus::Tlv& t) { t.num(pistatus::kCodeBlobs, 3); }
 static void pi_wide(pistatus::Tlv& t) {
   t.num(pistatus::kWifi, 2);
   t.text(pistatus::kAddress, "192.168.4.1");
@@ -200,25 +200,27 @@ int main() {
 
   // ---- the status reply
   g_out.clear();
-  op({0x1C, 3, 1});   // this box only, no provider: the core's items
+  op({0x1C, 3, 1});   // this box only, no provider: the core's items, its slot, link and type first (no UID known)
   int parts = 0;
   std::vector<uint8_t> t = status_of(3, &parts);
   CHECK(parts == 1 && find_tag(t, pistatus::kLockSets) >= 0 && find_tag(t, pistatus::kRoutePoints) >= 0);
-  CHECK(find_tag(t, pistatus::kWifi) < 0 && find_tag(t, pistatus::kSlot) < 0);
+  CHECK(find_tag(t, pistatus::kWifi) < 0 && find_tag(t, pistatus::kCodeBlobs) < 0 && find_tag(t, pistatus::kUid) < 0);
+  CHECK(find_tag(t, pistatus::kSlot) == 0 && t[2] == 0);
+  int lk = find_tag(t, pistatus::kLink), ty = find_tag(t, pistatus::kBoxType);
+  CHECK(lk == 3 && t[lk + 2] == pistatus::kLinkUsbc && ty == 6 && t[ty + 2] == pistatus::kTypeRytm);
   pistatus::set_provider(pistatus::kThis, this_box);
   pistatus::set_provider(pistatus::kPi, pi_wide);
   op({0x1C, 4, 1 | 4});
   t = status_of(4, &parts);
   CHECK(parts >= 2 && t.size() > (size_t)pistatus::kPart);
-  CHECK(find_tag(t, pistatus::kSlot) == 0);   // the provider's items first
-  int u = find_tag(t, pistatus::kUid);
-  CHECK(u >= 0 && t[u + 1] == 8 && !memcmp(&t[u + 2], "0A1B2C3D", 8));
+  CHECK(find_tag(t, pistatus::kSlot) == 0 && find_tag(t, pistatus::kCodeBlobs) == 9);   // the head, then the provider's
+  pistatus::set_provider(pistatus::kThis, nullptr);
   int up = find_tag(t, pistatus::kUptime);
   CHECK(up >= 0 && t[up + 1] == 2 && (t[up + 2] << 7 | t[up + 3]) == 3600);
   for (size_t i = 0; i < t.size(); ++i) CHECK(t[i] < 0x80);
-  op({0x1C, 5, 2});   // the other box: no provider before S2, one empty part
+  op({0x1C, 5, 2});   // the other box: none in slot 1, its link down and nothing more
   t = status_of(5, &parts);
-  CHECK(parts == 1 && t.empty());
+  CHECK(parts == 1 && t.size() == 3 && t[0] == pistatus::kOtherLink && t[2] == 0);
   uint32_t pb = pistatus::stats().bad;
   op({0x1C, 5});
   CHECK(pistatus::stats().bad == pb + 1);
