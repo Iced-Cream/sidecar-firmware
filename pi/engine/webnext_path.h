@@ -1,8 +1,8 @@
 // pi/engine/webnext_path.h - the next web UI (web-next/, docs/web-ws.md "Serving the new app from the Pi") is served from
 // the card, not built into the kernel: GET /next/<file> reads SD:/.sidecar/www-next/<file>. This is the URL -> card path
 // mapping (nothing outside that folder: no "..", no hidden names, a short safe alphabet) and the answer's headers.
-// /fs cannot reach /.sidecar (fsweb.h), so nothing can be put there over the network; the folder is written by copying
-// web-next's build onto the card. Portable, header only (tests/test_ws.cpp).
+// /fs cannot reach /.sidecar (fsweb.h); the folder is written by copying web-next's build onto the card, or over the SD
+// file port (sdboot.py web). /next/mods/ is kept out of it: the mods' web bundles (port plan S8j) are served there. Portable, header only (tests/test_ws.cpp).
 #ifndef _webnext_path_h
 #define _webnext_path_h
 
@@ -31,6 +31,7 @@ inline bool path (const char *url, char *pOut, size_t max)
 		segStart = c == '/';
 	}
 	if (rel[n - 1] == '/') return false;
+	if (strcmp (rel, "mods") == 0 || strncmp (rel, "mods/", 5) == 0) return false;	// /next/mods/<name>/: the mods' web bundles (S8j), not this folder
 	if (strlen (kRoot) + 1 + n + 1 > max) return false;
 	strcpy (pOut, kRoot);
 	strcat (pOut, "/");

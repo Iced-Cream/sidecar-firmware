@@ -50,10 +50,10 @@ static boolean SendFrame (TConn *c, wsframe::Op op, const void *p, size_t n)
 
 static bool HSend (void *p, const char *s, size_t n)	{ return SendFrame ((TConn *) p, wsframe::kText, s, n); }
 static bool HToken (void *p, const char *t)		{ const TDevice *d = ((TConn *) p)->pDevice; return d->TokenOk (d->pParam, t); }
-static size_t HBuild (void *p, wsproto::Topic t, char *o, size_t m)	{ const TDevice *d = ((TConn *) p)->pDevice; return d->Build (d->pParam, t, o, m); }
-static const char *HCmd (void *p, const char *c)	{ const TDevice *d = ((TConn *) p)->pDevice; return d->Command (d->pParam, c); }
+static size_t HBuild (void *p, wsproto::Topic t, int b, char *o, size_t m)	{ const TDevice *d = ((TConn *) p)->pDevice; return d->Build (d->pParam, t, b, o, m); }
+static const char *HCmd (void *p, const char *c, int b)	{ const TDevice *d = ((TConn *) p)->pDevice; return d->Command (d->pParam, c, b); }
 static unsigned HChanges (void *p)			{ const TDevice *d = ((TConn *) p)->pDevice; return d->Changes ? d->Changes () : 0; }
-static bool HStrip (void *p, const char *s)		{ const TDevice *d = ((TConn *) p)->pDevice; return d->Strip ? d->Strip (d->pParam, s) : true; }
+static bool HAllow (void *p, wsproto::Topic t, int b)	{ const TDevice *d = ((TConn *) p)->pDevice; return d->Allow == 0 || d->Allow (d->pParam, t, b); }
 static bool HCanPush (void *p)				{ return ((TConn *) p)->pSocket->GetBytesQueued () < kTxSoft; }
 
 // A close code a peer may send (RFC 6455 7.4): echoed back; anything else is answered with 1002
@@ -99,7 +99,7 @@ void Serve (CSocket *pSocket, const char *pAccept, const TDevice &rDevice, TStat
 	TClock Clock;
 	c->nNow = Clock.Now ();
 	c->nLastTx = c->nNow;
-	wsproto::Host Host = {c, HSend, HToken, HBuild, HCmd, rDevice.pVersion, HCanPush, rDevice.nTopics, HChanges, HStrip};
+	wsproto::Host Host = {c, HSend, HToken, HBuild, HCmd, rDevice.pVersion, HCanPush, rDevice.nTopics, HChanges, HAllow};
 	wsproto::Session *pSession = new wsproto::Session (Host, c->Out, sizeof c->Out);
 	pSession->open (c->nNow);
 

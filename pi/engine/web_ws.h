@@ -24,19 +24,19 @@ static const unsigned kLoopMs = 10;		// the poll's sleep when nothing arrived
 // is dropped.
 static const size_t kTxSoft = 48 * 1024;
 static const size_t kTxHard = 128 * 1024;
-static const size_t kOutMax = 40 * 1024;	// (the largest: the "seq" topic, 1024 notes: under 40 KB, test_ws)	// one outgoing message (a status push: /status is ~12 KB on a unit today)
+static const size_t kOutMax = 40 * 1024;	// one outgoing message (the largest: a status push; /status is ~16 KB with two boxes)
 
 struct TDevice
 {
 	void *pParam;
 	bool (*TokenOk) (void *pParam, const char *pToken);
-	size_t (*Build) (void *pParam, wsproto::Topic Topic, char *pOut, size_t nMax);	// a topic's payload
+	size_t (*Build) (void *pParam, wsproto::Topic Topic, int nBox, char *pOut, size_t nMax);	// a topic's payload (nBox -1: one per Pi)
 	unsigned nTopics;			// the topics served (wsproto::Host::topics)
-	const char *(*Command) (void *pParam, const char *pCmd);
+	const char *(*Command) (void *pParam, const char *pCmd, int nBox);	// nBox: the request's payload.box, -1 none
 	boolean (*StillOn) (void);		// the web UI switch (SIDECAR MENU > WEB UI): off ends the connection
 	const char *pVersion;
 	unsigned (*Changes) (void);		// the commands taken so far (wsproto::Host::changes); 0: none
-	bool (*Strip) (void *pParam, const char *pName);	// the spectrum's strip (wsproto::Host::strip); 0: ignored
+	bool (*Allow) (void *pParam, wsproto::Topic Topic, int nBox);	// the connection's scope (wsproto::Host::allow); 0: all
 };
 
 struct TStats { unsigned nPushes, nCoalesced, nRefused, nBad; u16 nCode; };

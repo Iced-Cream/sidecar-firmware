@@ -5,11 +5,10 @@ $(shell ../../../tools/gen_version.sh)
 CXX ?= c++
 CXXFLAGS := -std=c++17 -O2 -g -Wall -Wextra -I.. -I../../../core -Ishim -fsanitize=address,undefined -fno-sanitize-recover=all
 SRC := ../midi_in.cpp ../emu_proto.cpp
-# test_ws: the /ws API's voice topics (seqview_json.h, voiceview_json.h) are not here; it comes back with S8i's per-box topics.
 # test_gadget_ep0: Circle's DWC2 sources read cntpct_el0 inline once (the iso late stamp); on another host than arm64 that
 # read becomes 0 in the test's copy (build/dwc), so it runs there too. It needs CIRCLE_BUILD (a clean Circle tree).
 HOST_ARM := $(filter arm64 aarch64,$(shell uname -m))
-NOT_HERE := test_ws.cpp $(if $(CIRCLE_BUILD),,test_gadget_ep0.cpp test_midi_rxqueue.cpp)
+NOT_HERE := $(if $(CIRCLE_BUILD),,test_gadget_ep0.cpp test_midi_rxqueue.cpp)
 TESTS := $(patsubst %.cpp,build/%,$(filter-out $(NOT_HERE),$(wildcard test_*.cpp))) build/test_stor_fatfs_exfat build/test_stor_fatfs_lfn3
 CORE := ../../../core
 .PHONY: all clean fatfs-mac
