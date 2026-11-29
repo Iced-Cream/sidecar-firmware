@@ -41,9 +41,9 @@ static const unsigned kSoonAgainMs = 250;	// out this soon, and once more this m
 // The topics (docs/web-ws.md "Topics"). A build serves the ones its Host's mask names (the hello lists them). A
 // per-box topic is named "<topic>@<slot>" on the wire ("clock@1"); its bare name in a sub means every slot.
 // New topics go at the end (before kTopics), with their name, rate and kPerBox entry.
-enum Topic { kStatus, kLog, kBoxList, kBox, kClock, kTopics };
-static const char *const kTopicName[kTopics] = {"status", "log", "boxes", "box", "clock"};
-static const bool kPerBox[kTopics] = {false, false, false, true, true};
+enum Topic { kStatus, kLog, kBoxList, kBox, kClock, kMods, kTopics };
+static const char *const kTopicName[kTopics] = {"status", "log", "boxes", "box", "clock", "mods"};
+static const bool kPerBox[kTopics] = {false, false, false, true, true, true};
 struct Rate { unsigned min, def, gap; };	// ms: the fastest a client may ask, the default, the longest silence for an unchanged topic
 static const Rate kRate[kTopics] = {
 	{kMinMs, kDefaultMs, kMaxMs},	// status: /status, one per Pi
@@ -51,10 +51,11 @@ static const Rate kRate[kTopics] = {
 	{250, 1000, 10000},		// boxes: which box holds each slot (pushed when it changed)
 	{250, 1000, 10000},		// box@S: that slot's /status "boxes" entry (pushed when it changed)
 	{33, 100, 1000},		// clock@S: that slot's clock (transport, pattern, tempo, ticks)
+	{250, 1000, 10000},		// mods@S: the web bundles that slot's mods shipped (core/webmods, S8j; pushed when it changed)
 };
 // Names the protocol reserves for later topics: a sub to one of them is answered as "later", not "unknown", so a
-// client can tell a newer server from a typo ("mods": S8j's mod web bundles, per box)
-static const char *const kLater[] = {"mods"};
+// client can tell a newer server from a typo. None now ("mods", reserved by S8i, is served since S8j); null ends it.
+static const char *const kLater[] = {0};
 
 struct Host
 {
@@ -148,7 +149,7 @@ public:
 		w.s ("],\"later\":[");
 		k = 0;
 		for (unsigned t = 0; t < kTopics; t++) if (!served ((Topic) t)) w.s (k++ ? "," : "").str (kTopicName[t]);
-		for (unsigned i = 0; i < sizeof kLater / sizeof kLater[0]; i++) w.s (k++ ? "," : "").str (kLater[i]);
+		for (unsigned i = 0; i < sizeof kLater / sizeof kLater[0] && kLater[i]; i++) w.s (k++ ? "," : "").str (kLater[i]);
 		w.s ("],\"slots\":").u (kSlots).s (",\"perBox\":[");
 		k = 0;
 		for (unsigned t = 0; t < kTopics; t++) if (served ((Topic) t) && kPerBox[t]) w.s (k++ ? "," : "").str (kTopicName[t]);
@@ -430,7 +431,7 @@ private:
 
 	bool served (Topic t) const { return t == kStatus || (m_Host.topics & (1u << t)) != 0; }
 	static int topic (const char *p) { for (unsigned t = 0; t < kTopics; t++) if (strcmp (p, kTopicName[t]) == 0) return (int) t; return -1; }
-	static bool later (const char *p) { for (unsigned i = 0; i < sizeof kLater / sizeof kLater[0]; i++) if (strcmp (p, kLater[i]) == 0) return true; return false; }
+	static bool later (const char *p) { for (unsigned i = 0; i < sizeof kLater / sizeof kLater[0] && kLater[i]; i++) if (strcmp (p, kLater[i]) == 0) return true; return false; }
 
 	Host m_Host;
 	char *m_pOut;

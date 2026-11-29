@@ -484,7 +484,8 @@ static void test_per_box ()
 		CHECK (has (r.f.sent[0], "\"later\":[\"mods\"]") && has (r.f.sent[0], "\"perBox\":[\"box\",\"clock\"]"));
 		// names: bare = both slots; an '@' on a topic that is one per Pi, a slot out of range, junk after it: unknown
 		CHECK (r.msg ("{\"type\":\"sub\",\"id\":1,\"payload\":{\"topics\":[\"box\",\"boxes\",\"status@0\",\"clock@2\",\"clock@1x\",\"clock@\",\"mods@0\"]}}") == 0);
-		CHECK (has (r.last (), "\"topics\":[\"box@0\",\"box@1\",\"boxes\"],\"later\":[],\"unknown\":[\"status@0\",\"clock@2\",\"clock@1x\",\"clock@\",\"mods@0\"]"));
+		// (mods@0: a per-box topic this mask does not serve, so "later" since S8j)
+		CHECK (has (r.last (), "\"topics\":[\"box@0\",\"box@1\",\"boxes\"],\"later\":[\"mods@0\"],\"unknown\":[\"status@0\",\"clock@2\",\"clock@1x\",\"clock@\"]"));
 		CHECK (r.s->subscribed (wsproto::kBox, 0) && r.s->subscribed (wsproto::kBox, 1) && r.s->subscribed (wsproto::kBoxList));
 		r.s->tick (0);					// three pushes, each its own instance
 		CHECK (r.s->seq () == 3);
@@ -515,6 +516,13 @@ static void test_per_box ()
 		CHECK (has (r.last (), "\"topics\":[\"box@0\"],\"later\":[],\"unknown\":[]}"));
 		r.msg ("{\"type\":\"unsub\",\"id\":5,\"payload\":{\"topics\":[\"clock\"]}}");	// bare: both
 		CHECK (!r.s->subscribed (wsproto::kClock, 0) && !r.s->subscribed (wsproto::kClock, 1));
+	}
+	{	// mods@S (S8j): served per slot, no longer reserved as "later"
+		Rig r (8192, kAll | 1u << wsproto::kMods);
+		CHECK (has (r.f.sent[0], "\"clock@1\",\"mods@0\",\"mods@1\"]") && has (r.f.sent[0], "\"later\":[]") &&
+		       has (r.f.sent[0], "\"perBox\":[\"box\",\"clock\",\"mods\"]") && has (r.f.sent[0], "\"mods\":[250,1000]"));
+		r.msg ("{\"type\":\"sub\",\"id\":1,\"payload\":{\"topics\":[\"mods@1\"]}}");
+		CHECK (has (r.last (), "\"topics\":[\"mods@1\"],\"later\":[],\"unknown\":[]") && r.s->subscribed (wsproto::kMods, 1));
 	}
 	{	// the scope (Host::allow, S8j): a connection that may see slot 1 only, nothing one per Pi
 		Rig r (8192, kAll, true);

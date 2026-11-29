@@ -41,6 +41,7 @@ enum Dir : uint8_t { kUp = 0, kDown = 1 };
 constexpr int kKinds = 8;
 constexpr int kKindBoxProject = 0;   // core/bundle/service
 constexpr int kKindCode = 1;         // core/code: a blob after 73 SEND (the OPEN must carry its SHA-256)
+constexpr int kKindWeb = 2;          // core/webmods: a mod's web bundle after 7C WEB SEND (S8j; SHA-256 required)
 constexpr uint32_t kStallMs = 5000;
 constexpr int kNameMax = 8;
 
