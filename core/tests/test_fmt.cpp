@@ -109,7 +109,7 @@ int main() {
   {
     struct Want { const char* name; int cls; int current; int oldest; };
     const Want inv[] = {{"store", fmt::kProject, 1, 1}, {"boxlayout", fmt::kProject, 2, 1}, {"boxname", fmt::kSetting, 1, 1},
-                        {"boxlast", fmt::kSetting, 1, 1}, {"bundle", fmt::kExchange, 2, 2}};
+                        {"boxlast", fmt::kSetting, 1, 1}, {"bundle", fmt::kExchange, 2, 2}, {"usbpair", fmt::kSetting, 1, 1}};
     CHECK(fmt::count() == (int)(sizeof inv / sizeof inv[0]));
     for (const Want& w : inv) {
       const fmt::Format* f = fmt::find(w.name);
@@ -200,8 +200,18 @@ int main() {
     CHECK(fmt::refusal(*fmt::find("boxlast"), info, "/.rytm/last", line, sizeof line) > 0 && strstr(line, "not a boxlast file"));
     CHECK(ld("boxlast", "3fa2c001", &info) == fmt::kOk && fmt::refusal(*fmt::find("boxlast"), info, "x", line, sizeof line) == 0);
   }
+  // the Sidecar device's remembered pair (S8c, core/device/usbpair.h)
+  {
+    CHECK(ld("usbpair", "R 3fa2c001 A 9f003fa2\n", &info) == fmt::kOk && info.version == 1);
+    CHECK(ld("usbpair", "R 3FA2C001 R 9F003FA2", &info) == fmt::kOk);
+    CHECK(ld("usbpair", "A 9f003fa2 R 3fa2c001\n", &info) == fmt::kUnreadable);   // not canonical
+    CHECK(ld("usbpair", "R 3fa2c001 R 3fa2c001\n", &info) == fmt::kUnreadable);   // one box twice
+    CHECK(ld("usbpair", "X 3fa2c001 A 9f003fa2\n", &info) == fmt::kUnreadable);
+    CHECK(ld("usbpair", "R 3fa2c001\nA 9f003fa2\n", &info) == fmt::kUnreadable);
+    CHECK(ld("usbpair", "#sidecar usbpair 2\nR 3fa2c001 A 9f003fa2\n", &info) == fmt::kNewer);
+  }
   CHECK(host_changes() == ch0);   // loading and refusing never write the card
-  printf("test_fmt: registry: store, boxlayout (the old-layout move), boxname, boxlast\n");
+  printf("test_fmt: registry: store, boxlayout (the old-layout move), boxname, boxlast, usbpair\n");
 
   // ---- an upgrade chain in memory: v1 -> v2 -> v3, the reader sees only v3; out has the upgraded bytes
   {

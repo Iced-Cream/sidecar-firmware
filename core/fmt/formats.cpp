@@ -3,10 +3,12 @@
 // format that has no header today is "today's file": its sniffer accepts the bytes as they are and reports version 1.
 //
 // Entries (port step S8m, decided 2026-11-28; the mechanism from 3a8bf7d): STORE records, the per-box folder layout
-// with the old-layout move, a box folder's name.txt and a type folder's last. The code cache and index (S8e), the
-// sample pool and instruments (S8f) and the mods' web bundles (S8j) add theirs when they land.
+// with the old-layout move, a box folder's name.txt and a type folder's last; the Sidecar device's remembered pair (S8c).
+// The code cache and index (S8e), the sample pool and instruments (S8f) and the mods' web bundles (S8j) add theirs when
+// they land.
 #include <string.h>
 
+#include "../device/usbpair.h"
 #include "../kv/kv.h"
 #include "fmt.h"
 
@@ -207,6 +209,17 @@ bool rd_bundle(const Bytes& in, const Sniffed& s, char* why, int cap) {
   return done ? true : say(why, cap, "cut short");
 }
 
+// ---- the Sidecar device's remembered pair (core/device/usbpair.h, port step S8c): one line, two boxes in canonical order
+bool sn_usbpair(const Bytes& in, Sniffed* o) { return sniff_text(in, "usbpair", o); }
+bool rd_usbpair(const Bytes& in, const Sniffed& s, char* why, int cap) {
+  const uint8_t* l;
+  uint32_t n;
+  usbpair::Pair p;
+  if (!one_line(in, s.body, &l, &n) || !usbpair::parse((const char*)l, (int)n, &p))
+    return say(why, cap, "not a pair (R 3fa2c001 A 9f003fa2)");
+  return true;
+}
+
 const Format kFormats[] = {
     // name, class, shape, current, oldest, native, sniff, read, chain, nchain, min_reader_of, where, max bytes
     {"store", kProject, kBinary, 1, 1, 1, sn_store, rd_store, nullptr, 0, nullptr,
@@ -217,6 +230,7 @@ const Format kFormats[] = {
     {"boxlast", kSetting, kText, 1, 1, 1, sn_boxlast, rd_boxlast, nullptr, 0, nullptr, "<type folder>/last", 32},
     {"bundle", kExchange, kJson, 2, 2, 2, sn_bundle, rd_bundle, nullptr, 0, nullptr,
      "/Bundles/*.sidecar.zip: manifest.json, the first entry", 1u << 20},
+    {"usbpair", kSetting, kText, 1, 1, 1, sn_usbpair, rd_usbpair, nullptr, 0, nullptr, "/.sidecar/usbpair.txt", 64},
 };
 }  // namespace
 

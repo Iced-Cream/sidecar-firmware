@@ -1,0 +1,25 @@
+--- a/include/circle/usb/gadget/dwusbgadgetendpoint0.h
++++ b/include/circle/usb/gadget/dwusbgadgetendpoint0.h
+@@ -66,7 +66,10 @@
+ 	size_t m_nBytesLeft;
+ 	u8 *m_pBufPtr;
+
+-	static const size_t BufferSize = 512;
++	// circle-gadget-twobox: the two-box Sidecar device's configuration descriptor is up to 736 bytes (two Rytm
++	// functions, uac2lr, the network; pi/engine/sidecar_desc.h); GetDescriptor's answer is copied in here whole
++#define CIRCLE_GADGET_TWOBOX	1
++	static const size_t BufferSize = 1024;
+ 	DMA_BUFFER (u8, m_OutBuffer, BufferSize);
+ 	DMA_BUFFER (u8, m_InBuffer, BufferSize);
+
+--- a/lib/usb/gadget/dwusbgadget.cpp
++++ b/lib/usb/gadget/dwusbgadget.cpp
+@@ -34,7 +34,7 @@
+
+ // FIFO sizes, in 32-bit words
+ #define TOTAL_FIFO_SIZE		4080
+-#define RX_FIFO_SIZE		512
++#define RX_FIFO_SIZE		1024	// circle-gadget-twobox: two iso OUT packets + a MIDI or network one + SETUP a microframe
+ #define NPER_TX_FIFO_SIZE	32
+ #define DEDICATED_TX_FIFO_SIZE	384	// for each IN EP (7 times)
+

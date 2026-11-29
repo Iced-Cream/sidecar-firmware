@@ -24,10 +24,7 @@ CSidecarGadget *CSidecarGadget::s_pThis = 0;
 // ---- descriptors -----------------------------------------------------------------------------------------------
 
 using namespace sidecar_desc;			// the string indexes (StrManufacturer ..., StrNet, StrNetMac)
-static const char *const OutNames[12] =
-	{"MAIN L", "MAIN R", "MAIN FX L", "MAIN FX R", "BD", "SD", "RS", "BT", "LT", "MT", "CH", "CY"};
-static const char *const InNames[12] =
-	{"MAIN L", "MAIN R", "BD", "SD", "RS", "BT", "LT", "MT", "CH", "CY", "AUDIO IN L", "AUDIO IN R"};
+// the channel names: sidecar_desc.h channels (), the Rytm's (type 1) for box 1 / the one box
 
 static TUSBDeviceDescriptor s_Device =
 {
@@ -48,7 +45,22 @@ static boolean s_bStereo = TRUE;
 void CSidecarGadget::BuildDescriptor (void)
 {
 	s_bStereo = CKernelOptions::Get ()->GetAppOptionDecimal ("uac2lr", 1) != 0;
-	m_nConfig = sidecar_desc::build (m_Config, sizeof m_Config, ChIn, ChOut, MaxIn, MaxOut, m_bNet, &m_Desc, s_bStereo);
+	// the two-box device (SetPair): a pair with a Rytm first, CLASS COMPLIANT, and EP0's buffer for it
+	m_bTwo = FALSE;
+#ifdef CIRCLE_GADGET_TWOBOX
+	m_bTwo = m_Pair.set && !m_bMirror && m_Pair.box[0].type == core::usbpair::kRytm && m_Func2.nIn != 0;
+#endif
+	if (m_bTwo)
+	{
+		const sidecar_desc::Func f[2] = {{ChIn, ChOut, MaxIn, MaxOut}, m_Func2};
+		m_nConfig = sidecar_desc::build_funcs (m_Config, sizeof m_Config, f, 2, m_bNet, &m_Desc, s_bStereo);
+		core::usbpair::serial (m_Serial, sizeof m_Serial, RASPPI >= 5 ? "PI5" : "PI4", m_Pair);
+	}
+	else
+	{
+		m_nConfig = sidecar_desc::build (m_Config, sizeof m_Config, ChIn, ChOut, MaxIn, MaxOut, m_bNet, &m_Desc, s_bStereo);
+		strcpy (m_Serial, RASPPI >= 5 ? "PI5" : "PI4");		// one box and no box: today's identity
+	}
 	assert (m_nConfig != 0);
 	s_Device.bcdDevice = m_bNet ? 0x0310 : 0x0300;
 }
@@ -112,17 +124,15 @@ const void *CSidecarGadget::GetDescriptor (u16 wValue, u16 wIndex, size_t *pLeng
 			return Lang;
 		}
 		// "Sidecar | Expander (Pi)" (the Teensy: "Sidecar | Expander (Mini)"): CoreAudio and CoreMIDI name the device by it, so the
-		// test tools pick it by its exact name (teensy/uac2/coreaudio_pick.py, UAC2_NAME)
-		if (i == StrManufacturer) return String ("Sidecar", pLength);
-		if (i == StrProduct || i == StrAudio || i == StrMIDI || (i == StrNet && m_bNet)) return String (SIDECAR_NAME, pLength);
-		if (i == StrNetMac && m_bNet) return String (m_NetHostMacText, pLength);	// the computer's end of the cable
-#if RASPPI >= 5
-		if (i == StrSerial) return String ("PI5", pLength);
-#else
-		if (i == StrSerial) return String ("PI4", pLength);
-#endif
-		if (i >= StrOutCh && i < StrOutCh + ChOut) return String (OutNames[i - StrOutCh], pLength);
-		if (i >= StrInCh && i < StrInCh + ChIn) return String (InNames[i - StrInCh], pLength);
+		// test tools pick it by its exact name (teensy/uac2/coreaudio_pick.py, UAC2_NAME). The serial "PI4" ("PI5"), or
+		// the pair's with two boxes; the network's MAC string is the computer's end of the cable (sidecar_desc.h string_text)
+		{
+			const sidecar_desc::Channels None = {0, 0, 0, 0};
+			const sidecar_desc::Names Names = {SIDECAR_NAME, m_Serial, {m_bTwo ? m_BoxName[0] : 0, m_bTwo ? m_BoxName[1] : 0},
+							   m_bNet ? m_NetHostMacText : 0, {sidecar_desc::channels (1), m_bTwo ? m_Ch2 : None}};
+			const char *pText = sidecar_desc::string_text (i, Names);
+			if (pText != 0) return String (pText, pLength);
+		}
 		break;
 	default:
 		break;
@@ -132,8 +142,8 @@ const void *CSidecarGadget::GetDescriptor (u16 wValue, u16 wIndex, size_t *pLeng
 
 // ---- endpoints -------------------------------------------------------------------------------------------------
 
-CSidecarIsoEP::CSidecarIsoEP (const TUSBEndpointDescriptor *pDesc, CSidecarGadget *pGadget, TRole Role)
-:	CDWUSBGadgetEndpoint (pDesc, pGadget), m_pSidecar (pGadget), m_Role (Role), m_bRunning (FALSE)
+CSidecarIsoEP::CSidecarIsoEP (const TUSBEndpointDescriptor *pDesc, CSidecarGadget *pGadget, TRole Role, unsigned nFunc)
+:	CDWUSBGadgetEndpoint (pDesc, pGadget), m_pSidecar (pGadget), m_Role (Role), m_nFunc (nFunc), m_bRunning (FALSE)
 {
 }
 
@@ -141,18 +151,43 @@ CSidecarIsoEP::CSidecarIsoEP (const TUSBEndpointDescriptor *pDesc, CSidecarGadge
 // have started the stream, and Start would then pass the next SET_INTERFACE by (alt 1 / 1, no packets)
 void CSidecarIsoEP::OnActivate (void)
 {
-	m_pSidecar->m_uchOutAlt = m_pSidecar->m_uchInAlt = 0;
+	if (m_nFunc) m_pSidecar->m_uchOutAlt2 = m_pSidecar->m_uchInAlt2 = 0;
+	else m_pSidecar->m_uchOutAlt = m_pSidecar->m_uchInAlt = 0;
 	Stop ();
 }
 
 void CSidecarIsoEP::OnResume (void)
 {
+	if (m_nFunc)		// box 2: interfaces 6 (OUT) and 7 (IN)
+	{
+		if (m_Role == RoleOut && m_pSidecar->m_uchOutAlt2) m_pSidecar->OnSetInterface (6, m_pSidecar->m_uchOutAlt2);
+		else if (m_Role == RoleIn && m_pSidecar->m_uchInAlt2) m_pSidecar->OnSetInterface (7, m_pSidecar->m_uchInAlt2);
+		return;
+	}
 	if (m_Role == RoleOut && m_pSidecar->m_uchOutAlt) m_pSidecar->OnSetInterface (1, m_pSidecar->m_uchOutAlt);
 	else if (m_Role == RoleIn && m_pSidecar->m_uchInAlt) m_pSidecar->OnSetInterface (2, m_pSidecar->m_uchInAlt);
 }
 
 void CSidecarIsoEP::Arm (void)
 {
+	if (m_nFunc)		// box 2 of the two-box device: the timer's silence; what the computer sends is counted and dropped
+	{
+		switch (m_Role)
+		{
+		case RoleOut:
+			BeginTransfer (TransferDataOut, m_Buffer, (m_pSidecar->m_Func2.nMaxOut + 3) & ~3u);
+			break;
+		case RoleIn:
+			BeginTransfer (TransferDataIn, m_Buffer, m_pSidecar->FillIn2 (m_Buffer));
+			break;
+		case RoleFeedback: {
+			u32 v = m_pSidecar->Feedback2 (GetFrameNumber ());
+			m_Buffer[0] = v; m_Buffer[1] = v >> 8; m_Buffer[2] = v >> 16; m_Buffer[3] = v >> 24;
+			BeginTransfer (TransferDataIn, m_Buffer, 4);
+			} break;
+		}
+		return;
+	}
 	switch (m_Role)
 	{
 	case RoleOut:
@@ -185,6 +220,15 @@ void CSidecarIsoEP::Stop (void)
 
 void CSidecarIsoEP::OnTransferComplete (boolean bIn, size_t nLength)
 {
+	if (m_nFunc)
+	{
+		CSidecarGadget::TStats2 &s = m_pSidecar->m_Stats2;
+		if (m_Role == RoleOut) { s.nOutPkts++; s.nOutFrames += nLength / (m_pSidecar->m_Func2.nOut * 3); }
+		else if (m_Role == RoleIn) s.nInPkts++;
+		else s.nFbSent++;
+		if (m_bRunning) Arm ();
+		return;
+	}
 	if (m_Role == RoleOut) m_pSidecar->TakeOut (m_Buffer, nLength);
 	else if (m_Role == RoleIn) m_pSidecar->InSent ();
 	else m_pSidecar->m_Stats.nFbSent++;
@@ -373,7 +417,7 @@ static const unsigned TonePeriod[CSidecarGadget::ChIn - 2] = {480, 400, 320, 300
 
 CSidecarGadget::CSidecarGadget (CInterruptSystem *pInterrupt)
 :	CDWUSBGadget (pInterrupt, HighSpeed),
-	m_pIso {0, 0, 0, 0}, m_pMIDIOut (0), m_pMIDIIn (0), m_pNetNotify (0), m_pNetIn (0), m_pNetOut (0), m_nConfig (0),
+	m_pIso {0, 0, 0, 0}, m_pIso2 {0, 0, 0, 0}, m_pMIDIOut (0), m_pMIDIIn (0), m_pNetNotify (0), m_pNetIn (0), m_pNetOut (0), m_nConfig (0),
 	m_bNetWanted (FALSE), m_bNet (FALSE), m_bNetUp (FALSE), m_bNetAttached (TRUE), m_bNetLate (FALSE), m_bNetLateLogged (FALSE), m_bNetRxFlush (FALSE), m_uchNetAlt (0), m_nNotify (0), m_nNtbSeq (0),
 	m_uchOutAlt (0), m_uchInAlt (0), m_bMac (TRUE), m_bTest (FALSE), m_bFake (FALSE), m_bRytmMIDI (FALSE),
 	m_bMirror (FALSE), m_bMirUsed (FALSE),
@@ -388,6 +432,19 @@ CSidecarGadget::CSidecarGadget (CInterruptSystem *pInterrupt)
 	m_nQuietSecs (0), m_nLastIRQs (0), m_nLastTicks (0), m_nLastStamp (0)
 {
 	s_pThis = this;
+	memset (&m_Pair, 0, sizeof m_Pair);
+	m_bTwo = FALSE;
+	strcpy (m_Serial, RASPPI >= 5 ? "PI5" : "PI4");
+	m_BoxName[0][0] = m_BoxName[1][0] = 0;
+	m_Func2 = {0, 0, 0, 0};
+	m_Ch2 = {0, 0, 0, 0};
+	m_uchOutAlt2 = m_uchInAlt2 = 0;
+	m_nInPos2 = 0;
+	m_bWin2Started = FALSE;
+	m_nWin2UFrames = m_nLastFrameNo2 = 0;
+	m_nFbBase2 = 6 << 16;
+	m_nWin2Q16 = 0;
+	memset (&m_Stats2, 0, sizeof m_Stats2);
 	m_Gate.SetMode (usbmidi_os::from_cmdline (CKernelOptions::Get ()->GetAppOptionString ("usbmidi"),
 						  CKernelOptions::Get ()->GetAppOptionString ("osupdate")));
 	m_bUsbReboot = CKernelOptions::Get ()->GetAppOptionDecimal ("usbreboot", 0) == 1;
@@ -480,12 +537,36 @@ boolean CSidecarGadget::Start (void)
 #endif
 	// the USB-C network only in CLASS COMPLIANT: an OVERBRIDGE boot shows the box itself soon (docs/usb-network.md); a later
 	// switch keeps what this boot built
-	if (m_bMirror && m_bNet)
+	if (m_bMirror && (m_bNet || m_bTwo))		// (and one box's device: the fallback shows the USB-C route's box only)
 	{
 		m_bNet = FALSE;
 		BuildDescriptor ();
 	}
 	return Initialize ();				// usb=mirror too: the Sidecar device until the box has been read
+}
+
+void CSidecarGadget::SetPair (const core::usbpair::Pair &rPair)
+{
+	m_Pair = rPair;
+	if (m_Pair.set)
+	{
+		for (int k = 0; k < 2; k++) core::usbpair::label (m_BoxName[k], sizeof m_BoxName[k], m_Pair, k);
+		m_Ch2 = sidecar_desc::channels (m_Pair.box[1].type);
+		m_Func2 = sidecar_desc::func_for (m_Pair.box[1].type);
+	}
+	BuildDescriptor ();
+	if (!m_Pair.set) return;
+	const char *pWhy = m_bTwo ? 0 : m_bMirror ? "OVERBRIDGE mode" : m_Pair.box[0].type != core::usbpair::kRytm ? "box 1 not a Rytm (waits for S2)"
+#ifndef CIRCLE_GADGET_TWOBOX
+			  : "no circle-gadget-twobox.patch in this build"
+#endif
+			  : "an unknown box";
+	if (m_bTwo)
+		CLogger::Get ()->Write (From, LogNotice, "two-box device for the pair %s + %s (serial %s, %u bytes): box 2's function silent "
+					"on the timer until the per-slot links (S2)", m_BoxName[0], m_BoxName[1], m_Serial, m_nConfig);
+	else
+		CLogger::Get ()->Write (From, LogWarning, "the pair %s + %s is remembered, but the device stays one box: %s", m_BoxName[0],
+					m_BoxName[1], pWhy);
 }
 
 boolean CSidecarGadget::MirrorBuilt (void)
@@ -567,6 +648,13 @@ void CSidecarGadget::AddEndpoints (void)
 	m_pIso[EPFeedback] = new CSidecarIsoEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.fb], this,
 					       CSidecarIsoEP::RoleFeedback);
 	m_pIso[EPIn] = new CSidecarIsoEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.in], this, CSidecarIsoEP::RoleIn);
+	if (m_bTwo)
+	{
+		m_pIso2[EPOut] = new CSidecarIsoEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.fn2.out], this, CSidecarIsoEP::RoleOut, 1);
+		m_pIso2[EPFeedback] = new CSidecarIsoEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.fn2.fb], this,
+							CSidecarIsoEP::RoleFeedback, 1);
+		m_pIso2[EPIn] = new CSidecarIsoEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.fn2.in], this, CSidecarIsoEP::RoleIn, 1);
+	}
 	m_pMIDIOut = new CSidecarMIDIEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.midi_out], this);
 	m_pMIDIIn = new CSidecarMIDIEP ((const TUSBEndpointDescriptor *) &m_Config[m_Desc.midi_in], this);
 	if (m_bNet)
@@ -581,7 +669,7 @@ void CSidecarGadget::OnSuspend (void)
 {
 	// task level (UpdatePlugAndPlay, SoftConnect): the endpoints go, so does the computer. The pointers are taken with IRQs
 	// masked first: the xHCI IRQ reaches the endpoints through them (FromRytmMIDI, MirrorAudioIn)
-	CSidecarIsoEP *pIso[4];
+	CSidecarIsoEP *pIso[4], *pIso2[4];
 	CSidecarMIDIEP *pMIDIOut, *pMIDIIn;
 	CNcmEP *pNet[3];
 #ifdef CIRCLE_GADGET_MIRROR
@@ -594,7 +682,7 @@ void CSidecarGadget::OnSuspend (void)
 	m_nNotify = 0;
 	pNet[0] = m_pNetNotify; pNet[1] = m_pNetIn; pNet[2] = m_pNetOut;
 	m_pNetNotify = m_pNetIn = m_pNetOut = 0;
-	for (unsigned i = 0; i < 4; i++) { pIso[i] = m_pIso[i]; m_pIso[i] = 0; }
+	for (unsigned i = 0; i < 4; i++) { pIso[i] = m_pIso[i]; m_pIso[i] = 0; pIso2[i] = m_pIso2[i]; m_pIso2[i] = 0; }
 	pMIDIOut = m_pMIDIOut;
 	pMIDIIn = m_pMIDIIn;
 	m_pMIDIOut = m_pMIDIIn = 0;
@@ -602,7 +690,7 @@ void CSidecarGadget::OnSuspend (void)
 	for (unsigned k = 0; k < mirror::kMaxEps; k++) { pMir[k] = m_pMirEP[k]; m_pMirEP[k] = 0; }
 #endif
 	LeaveCritical ();
-	for (unsigned i = 1; i < 4; i++) delete pIso[i];
+	for (unsigned i = 1; i < 4; i++) { delete pIso[i]; delete pIso2[i]; }
 	delete pMIDIOut;
 	delete pMIDIIn;
 	for (unsigned k = 0; k < 3; k++) delete pNet[k];
@@ -618,7 +706,7 @@ int CSidecarGadget::OnClassOrVendorRequest (const TSetupData *pSetup, u8 *pData)
 #endif
 	// the USB-C network's requests (ncm_ntb.h): class, to the communication interface. A host-to-device one comes here
 	// after its status stage (Circle's EP0), so a refused value cannot STALL any more: it is left unchanged
-	if (m_bNet && (pSetup->bmRequestType & 0x7F) == 0x21 && (pSetup->wIndex & 0xFF) == sidecar_desc::kNetIface)
+	if (m_bNet && (pSetup->bmRequestType & 0x7F) == 0x21 && (pSetup->wIndex & 0xFF) == m_Desc.net_iface)
 	{
 		const boolean bIn = (pSetup->bmRequestType & REQUEST_IN) != 0;
 		int n = m_NcmCtl.request (pSetup->bmRequestType, pSetup->bRequest, pSetup->wValue, pSetup->wLength,
@@ -629,7 +717,9 @@ int CSidecarGadget::OnClassOrVendorRequest (const TSetupData *pSetup, u8 *pData)
 	}
 	if (!(pSetup->bmRequestType & REQUEST_IN)) return 0;		// SET CUR: one fixed rate, accepted
 	unsigned n = 0;
-	if ((pSetup->wIndex & 0xFF) == 0 && (pSetup->wIndex >> 8) == 0x10)
+	// a function's clock entity (box 1's 0x10 on interface 0, box 2's 0x20 on 5): one fixed 48 kHz rate for both
+	if (((pSetup->wIndex & 0xFF) == 0 && (pSetup->wIndex >> 8) == 0x10)
+	    || (m_bTwo && (pSetup->wIndex & 0xFF) == sidecar_desc::kAudio2Of2.iface && (pSetup->wIndex >> 8) == sidecar_desc::kAudio2Of2.clock))
 	{
 		u8 uchCS = pSetup->wValue >> 8;
 		if (pSetup->bRequest == 1 && uchCS == 1) { const u8 v[] = {U32 (48000)}; memcpy (pData, v, n = 4); }
@@ -660,12 +750,32 @@ boolean CSidecarGadget::OnSetInterface (u8 uchInterface, u8 uchAlt)
 #ifdef CIRCLE_GADGET_MIRROR
 	if (m_bShowMirror) return MirrorSetInterface (uchInterface, uchAlt);
 #endif
-	if (uchInterface == 0 || uchInterface == 3 || uchInterface == 4) return uchAlt == 0;
-	if (m_bNet && uchInterface == sidecar_desc::kNetIface) return uchAlt == 0;
-	if (uchAlt > (uchInterface == 2 && s_bStereo ? 2 : 1)) return FALSE;
-	if (m_bNet && uchInterface == sidecar_desc::kNetIface + 1)
+	if (uchInterface == 0 || uchInterface == 3 || uchInterface == 4 || (m_bTwo && uchInterface == 5)) return uchAlt == 0;
+	if (m_bNet && uchInterface == m_Desc.net_iface) return uchAlt == 0;
+	if (uchInterface >= m_Desc.ifaces) return FALSE;
+	if (uchAlt > ((uchInterface == 2 || (m_bTwo && uchInterface == 7)) && s_bStereo ? 2 : 1)) return FALSE;
+	if (m_bNet && uchInterface == m_Desc.net_iface + 1)
 	{
 		NetSetAlt (uchAlt);
+		return TRUE;
+	}
+	if (m_bTwo && uchInterface == 6)		// box 2's OUT: taken and dropped until its box's link (S2)
+	{
+		m_uchOutAlt2 = uchAlt;
+		m_bWin2Started = FALSE;
+		if (uchAlt) { m_pIso2[EPOut]->Start (); m_pIso2[EPFeedback]->Start (); }
+		else { m_pIso2[EPOut]->Stop (); m_pIso2[EPFeedback]->Stop (); }
+		return TRUE;
+	}
+	if (m_bTwo && uchInterface == 7)		// box 2's IN: the timer's silence until its box's link (S2)
+	{
+		m_uchInAlt2 = uchAlt;
+		if (uchAlt)
+		{
+			m_nInPos2 = (TimerQ16 () >> 16) - Nominal;
+			m_pIso2[EPIn]->Start ();
+		}
+		else m_pIso2[EPIn]->Stop ();
 		return TRUE;
 	}
 	if (uchInterface == 1)
@@ -702,9 +812,10 @@ int CSidecarGadget::OnGetInterface (u8 uchInterface)
 #endif
 	if (uchInterface == 1) return m_uchOutAlt;
 	if (uchInterface == 2) return m_uchInAlt;
-	if (m_bNet && uchInterface == sidecar_desc::kNetIface + 1) return m_uchNetAlt;
-	if (m_bNet && uchInterface == sidecar_desc::kNetIface) return 0;
-	return uchInterface <= 4 ? 0 : -1;
+	if (m_bTwo && uchInterface == 6) return m_uchOutAlt2;
+	if (m_bTwo && uchInterface == 7) return m_uchInAlt2;
+	if (m_bNet && uchInterface == m_Desc.net_iface + 1) return m_uchNetAlt;
+	return uchInterface < m_Desc.ifaces ? 0 : -1;
 }
 
 // ---- audio: the engine's side ----------------------------------------------------------------------------------
@@ -971,6 +1082,45 @@ unsigned CSidecarGadget::Feedback (unsigned nFrame)
 	return v;
 }
 
+// Box 2 of the two-box device (S8c), until the per-slot links feed it: IN packets of silence, 11..13 frames as the
+// generic timer makes them due (FillIn's no-source branch), and feedback from the timer against the host's
+// microframes (Feedback's no-source window, no ring: nothing is played from OUT)
+unsigned CSidecarGadget::FillIn2 (u8 *p)
+{
+	u64 nDue = TimerQ16 () >> 16;
+	s64 d = (s64) (nDue - m_nInPos2);
+	if (d > (s64) (8 * Nominal) || d < -(s64) (8 * Nominal)) { m_nInPos2 = nDue - Nominal; d = Nominal; }
+	unsigned n = d < (s64) Nominal - 1 ? Nominal - 1 : d > (s64) Nominal + 1 ? Nominal + 1 : (unsigned) d;
+	m_nInPos2 += n;
+	m_Stats2.nInFrames += n;
+	const unsigned nBytes = n * (m_uchInAlt2 == 2 ? kStereoCh : m_Func2.nIn) * 3;
+	memset (p, 0, nBytes);
+	return nBytes;
+}
+
+unsigned CSidecarGadget::Feedback2 (unsigned nFrame)
+{
+	u64 q = TimerQ16 ();
+	if (!m_bWin2Started)
+	{
+		m_bWin2Started = TRUE;
+		m_nWin2Q16 = q;
+		m_nWin2UFrames = 0;
+	}
+	else
+	{
+		m_nWin2UFrames += (nFrame - m_nLastFrameNo2) & 0x3FFF;
+		if (m_nWin2UFrames >= 8192)
+		{
+			m_nFbBase2 = (unsigned) ((q - m_nWin2Q16) / m_nWin2UFrames);
+			m_nWin2Q16 = q;
+			m_nWin2UFrames = 0;
+		}
+	}
+	m_nLastFrameNo2 = nFrame;
+	return m_nFbBase2 << 1;				// per packet (2 microframes)
+}
+
 // ---- MIDI ------------------------------------------------------------------------------------------------------
 
 void CSidecarGadget::ToHost (const u8 *p)
@@ -1003,6 +1153,14 @@ void CSidecarGadget::MIDIFromHost (const u8 *pBuffer, size_t nLength)
 	for (size_t i = 0; i + 4 <= nLength; i += 4)
 	{
 		if (pBuffer[i] == 0) continue;				// padding
+		// the two-box device: cable 1 is box 2's port (usbmidi_cables.h); until its box's link (S2) nothing takes it.
+		// Only box 1's packets (cable 0) reach its filter, which follows one SysEx at a time
+		if (m_bTwo && (pBuffer[i] >> 4) != 0)
+		{
+			if (m_bUsbReboot && (pBuffer[i] >> 4) == 1) m_Reboot2.Feed (pBuffer + i);	// the reboot request on either port
+			m_Stats2.nMidiNoBox++;
+			continue;
+		}
 		m_Stats.nMidiFromHost++;
 		if (m_bUsbReboot) m_Reboot.Feed (pBuffer + i);		// the request is a host-link SysEx: dropped below
 		if (!m_ToRytmPath.FromHost (pBuffer + i)) m_Stats.nMidiFull++;
@@ -1029,8 +1187,9 @@ void CSidecarGadget::MIDIToComputer (u32 nPacket)
 
 boolean CSidecarGadget::TakeReboot (void)
 {
-	if (!m_Reboot.Matched ()) return FALSE;
+	if (!m_Reboot.Matched () && !m_Reboot2.Matched ()) return FALSE;
 	m_Reboot.Clear ();
+	m_Reboot2.Clear ();
 	return TRUE;
 }
 
@@ -1221,12 +1380,12 @@ unsigned CSidecarGadget::NetNotification (u8 *pBuffer)
 	if (m_nNotify == 2)
 	{
 		m_nNotify = 1;
-		return ncm::notify_speed (pBuffer, sidecar_desc::kNetIface, 480000000);	// high speed
+		return ncm::notify_speed (pBuffer, m_Desc.net_iface, 480000000);	// high speed
 	}
 	if (m_nNotify == 1)
 	{
 		m_nNotify = 0;
-		return ncm::notify_connection (pBuffer, sidecar_desc::kNetIface, m_bNetUp && m_bNetAttached);
+		return ncm::notify_connection (pBuffer, m_Desc.net_iface, m_bNetUp && m_bNetAttached);
 	}
 	return 0;
 }
@@ -1484,6 +1643,20 @@ void CSidecarGadget::LogStats (CLogger *pLogger)
 		m_ToRytmFilter.DroppedMessages (), m_ToHostFilter.DroppedMessages (),
 		m_ToHost.IsUp () ? "up" : "none", m_ToHost.Ups (), nRate, nPpm / 10000, nPpm / 100 % 100,
 		(unsigned) (nMaxGap * 1000000 / m_nCntFrq), (unsigned) (nMaxHandler * 1000000 / m_nCntFrq), nLong, nLateAgo);
+	if (m_bTwo)		// box 2 of the two-box device (S8c): the timer's silence until its link; counts since boot
+	{
+		EnterCritical ();
+		TStats2 s2 = m_Stats2;
+		LeaveCritical ();
+		unsigned nFb2mHz = (unsigned) ((u64) (m_nFbBase2 << 1) * 4000 * 1000 / 65536);
+		pLogger->Write (From, LogNotice, "box 2 (%s) timer alt %u/%u | out %u pkts %u frames | in %u pkts %u frames | fb %u.%03u sent %u | "
+				"late %u/%u/%u incompl %u/%u/%u | midi cable 1 %u (no box yet)", m_BoxName[1], m_uchOutAlt2, m_uchInAlt2,
+				s2.nOutPkts, s2.nOutFrames, s2.nInPkts, s2.nInFrames, nFb2mHz / 1000, nFb2mHz % 1000, s2.nFbSent,
+				m_pIso2[EPOut] ? m_pIso2[EPOut]->Late () : 0, m_pIso2[EPFeedback] ? m_pIso2[EPFeedback]->Late () : 0,
+				m_pIso2[EPIn] ? m_pIso2[EPIn]->Late () : 0,
+				m_pIso2[EPOut] ? m_pIso2[EPOut]->Incomplete () : 0, m_pIso2[EPFeedback] ? m_pIso2[EPFeedback]->Incomplete () : 0,
+				m_pIso2[EPIn] ? m_pIso2[EPIn]->Incomplete () : 0, s2.nMidiNoBox);
+	}
 #if RASPPI >= 5
 	if (m_bTest)		// each OUT channel over this second: crossings (~Hz), peak in 1/1000 of full scale (-12 dBFS: 251)
 	{

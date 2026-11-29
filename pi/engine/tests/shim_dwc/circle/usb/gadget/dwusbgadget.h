@@ -12,7 +12,10 @@ public:
   void AssignEndpoint (unsigned nEP, CDWUSBGadgetEndpoint *pEP) { m_pEP[nEP] = pEP; }
   void RemoveEndpoint (unsigned nEP, CDWUSBGadgetEndpoint *) { m_pEP[nEP] = nullptr; }
   void CountIsoPending (int) {}
-  const void *GetDescriptor (u16, u16, size_t *pLength) { *pLength = sizeof m_Desc; return m_Desc; }
+  const void *GetDescriptor (u16 wValue, u16, size_t *pLength) {
+    if ((wValue >> 8) == DESCRIPTOR_CONFIGURATION && m_pCfg) { *pLength = m_nCfg; return m_pCfg; }	// a test's own
+    *pLength = sizeof m_Desc; return m_Desc;
+  }
   void SetDeviceAddress (u8) { ++set_address; }
   boolean SetConfiguration (u8) { ++set_config; return TRUE; }
   boolean OnSetInterface (u8, u8) { ++set_interface; return TRUE; }
@@ -30,6 +33,8 @@ public:
   void InIrq (unsigned nEP) { m_pEP[nEP]->HandleInInterrupt (); }
   CDWUSBGadgetEndpoint *m_pEP[NumberOfEPs + 1] = {};
   u8 m_Desc[18] = {18, 1};
+  const u8 *m_pCfg = nullptr;	// GET_DESCRIPTOR (configuration) answers this when set
+  size_t m_nCfg = 0;
   bool defer = true;
   int aborted = 0, set_interface = 0, set_address = 0, set_config = 0, class_requests = 0;
   std::vector<TSetupData> requests;
