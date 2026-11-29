@@ -16,7 +16,8 @@ clients of both boxes push onto. There are no LVGL pages any more (the old `pi/u
 - **Empty stack:** an idle frame (SIDECAR, NO PAGE OPEN, the box in each slot as `1 RYTM  2 A4`, the network's address,
   the engine version).
 - **Soft-key bar:** CLOSE LEFT UP DOWN RIGHT NO YES. A touch on a key sends that key, down and up, to the top client
-  only (Rytm codes 0x40..0x45 until S8h's per-box key tables; `pidisplay::set_keymap`). CLOSE closes the top entry. A
+  only, in the codes of that entry's box (`pidisplay::box_keys`: the slot's panel, `core/screen/panel.h`; a Pi-wide
+  client gets the Rytm's; these six are the same codes on the Rytm and the A4). CLOSE closes the top entry. A
   touch on the page itself does nothing. No encoders.
 - **Pi-wide popups:** the pairing code (`bridge::pair_popup`) draws over whatever is on top, as on the boxes' screens. Any
   touch ends it and goes no further. The pairing code's retries (a second apart while a box refuses it, or with no box
@@ -65,4 +66,3 @@ opens on its box's screen only.
 
 - No hardware: neither panel nor touch has run on this line. The Circle side compiles and links into the kernel.
 - No Pi 5 display.
-- A4 key codes: the A4's clients get Rytm codes until S8h's key tables exist.

@@ -31,6 +31,7 @@
 #include "recstream/rectest.h"
 #include "route/route.h"
 #include "samples/samples.h"
+#include "screen/panel.h"
 #include "screen/screen.h"
 #include "spsc.h"
 #include "store/store.h"
@@ -623,7 +624,7 @@ int box_json(int k, char* out, int cap, const char* stream, bool rytm, int bridg
                     "\"stream\":%s%s%s,\"base\":%s,\"presumed\":%s,\"transport\":%d,\"midibridge\":%s,"
                     "\"clock\":{\"tracks\":%d,\"transport\":%d,\"pattern\":%d,\"bpm10\":%d,\"ticks\":%lu},"
                     "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"stack\":%s,\"top\":%d,\"registered\":%d,\"caps\":%d,"
-                    "\"keys\":%u,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu},"
+                    "\"keys\":%u,\"panel\":\"%s\",\"encoders\":%d,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu},"
                     "\"kv\":{\"project\":%lu,\"name\":%s%s%s,\"records\":%d,\"hellos\":%lu},\"locks\":{\"sets\":%d},"
                     "\"route\":{\"open\":%d},\"dsp\":{\"used\":%d},\"proc\":{\"used\":%d}}",
                     k, qs(word), vs(word ? b : nullptr), qs(word), qs(p ? q : nullptr), vs(p ? q : nullptr),
@@ -633,7 +634,8 @@ int box_json(int k, char* out, int cap, const char* stream, bool rytm, int bridg
                     presumed ? "true" : "false", tr, bridge_slot == k ? "true" : "false", c.tracks(), (int)c.transport(),
                     c.pattern(), (int)(c.bpm() * 10.0 + 0.5), (unsigned long)c.stats().ticks, sv.open ? "true" : "false",
                     qs(cl), vs(cl), qs(cl), sv.stack ? "true" : "false", sv.top == core::screen::kNone ? -1 : (int)sv.top,
-                    sv.registered, sv.caps, (unsigned)sv.keys_table, (unsigned long)sv.hellos, (unsigned long)sv.frames,
+                    sv.registered, sv.caps, (unsigned)sv.keys_table, core::screen::panel_of(k).name,
+                    (int)core::screen::panel_of(k).encoders, (unsigned long)sv.hellos, (unsigned long)sv.frames,
                     (unsigned long)sv.popups, (unsigned long)ks.project, qs(pn), vs(pn), qs(pn), ks.records,
                     (unsigned long)ks.hellos, lk.sets, rs.open, ds.used, procs);
   return w > 0 && w < cap ? w : 0;

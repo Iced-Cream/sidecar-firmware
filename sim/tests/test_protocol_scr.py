@@ -79,6 +79,24 @@ class ScreenStack(unittest.TestCase):
         self.assertEqual(P.CAPS_SCREEN_STACK, 0x10)
         self.assertFalse(P.CAPS_SCREEN_STACK & 0x0F)   # bits 0-3: 36, 16 label tables, slot prints, the arpeggiator
 
+class KeyTables(unittest.TestCase):
+    """1B's tables (S8 gap 1): the A4's 89 keys, the codes it shares with the Rytm, the ones that mean other keys."""
+
+    def test_a4_table(self):
+        a, r = P.A4_KEYS, P.RUI_KEYS
+        self.assertEqual(len(a), 89)
+        self.assertEqual(len(set(a.values())), 89)
+        for k in ("LEFT", "RIGHT", "UP", "DOWN", "YES", "NO", "FUNC", "PAGE", "RECORD", "PLAY", "STOP", "GLOBAL", "QPER",
+                  "FILL", "CHAIN", "TEMPO", "T1", "T16", "BANK_A", "BANK_H", "PUSH_A", "PUSH_H"):
+            self.assertEqual(a[k], r[k], k)
+        self.assertEqual(r["PUSH_LEVEL"], 0x70 + 8)
+        self.assertEqual(a["PUSH_LEVEL"], 0x70 + 10)
+        self.assertNotIn(0x86, a.values())   # the Rytm's TRK: an empty slot on the A4
+        self.assertEqual({v for v in a.values() if 0x10 <= v <= 0x1C}, set(range(0x10, 0x1D)))   # its keyboard
+        self.assertEqual(P.SCRKEYS_TABLES[1][2], 9)
+        self.assertEqual(P.SCRKEYS_TABLES[2][2], 11)
+        self.assertEqual(dec(P.scr_keys(2, 1)), dict(op="keys", box_type=2, version=1))
+
 
 if __name__ == "__main__":
     unittest.main()

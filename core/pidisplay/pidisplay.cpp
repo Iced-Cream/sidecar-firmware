@@ -2,6 +2,8 @@
 // blanked); the idle frame follows the connect splash's lines.
 #include "pidisplay/pidisplay.h"
 
+#include "screen/panel.h"
+
 #include <string.h>
 
 #include "platform.h"
@@ -296,17 +298,21 @@ void popup_end() {
 bool popup_up() { return s.popup; }
 
 void set_keymap(KeyMap m) { s.map = m; }
-int rytm_keys(int slot, Key k) {
+namespace {
+screen::Key soft_key(Key k) {
   switch (k) {
-    case kLeft: return 0x40;
-    case kRight: return 0x41;
-    case kUp: return 0x42;
-    case kDown: return 0x43;
-    case kYes: return 0x44;
-    case kNo: return 0x45;
-    default: return -1;
+    case kLeft: return screen::kKeyLeft;
+    case kRight: return screen::kKeyRight;
+    case kUp: return screen::kKeyUp;
+    case kDown: return screen::kKeyDown;
+    case kYes: return screen::kKeyYes;
+    case kNo: return screen::kKeyNo;
+    default: return screen::kKeyNone;
   }
 }
+}  // namespace
+int box_keys(int slot, Key k) { return screen::code_of(screen::panel_of(slot), soft_key(k)); }
+int rytm_keys(int slot, Key k) { return screen::code_of(screen::panel_for(screen::kPanelRytm), soft_key(k)); }
 int key_at(int x, int y) {
   if (!s.have || y < s.l.bar_y || y >= s.p.h || x < 0 || x >= s.p.w) return -1;
   int k = x / s.l.key_w;
@@ -328,7 +334,7 @@ void touch(int x, int y, bool down) {
     s.pressed = k, s.bar_dirty = true;
     if (k == kClose || !s.n) return;
     const Entry& e = s.e[s.n - 1];
-    int code = (s.map ? s.map : rytm_keys)(e.slot, (Key)k);
+    int code = (s.map ? s.map : box_keys)(e.slot, (Key)k);
     if (code < 0 || !e.c->key) return;
     s.press_c = e.c, s.press_slot = e.slot, s.press_code = code;
     s.st.keys++;
@@ -370,7 +376,7 @@ Stats stats() { return s.st; }
 void reset() {
   s = S{};
   s.pressed = -1;
-  s.map = rytm_keys;
+  s.map = box_keys;
   shown.clear();
 }
 }  // namespace pidisplay

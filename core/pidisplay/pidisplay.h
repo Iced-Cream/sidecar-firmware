@@ -17,8 +17,8 @@
 // Client struct per slot or target: a client that wants both boxes, or a box and the Pi display, has two structs, so its
 // callbacks always know which one is meant (one struct in two places works but cannot tell them apart).
 //
-// Keys: the soft keys LEFT UP DOWN RIGHT NO YES go to the top client as its box's key codes (key_code: the Rytm's codes
-// until S8h's per-box key tables, set_keymap); CLOSE closes the top entry (the display has no stock exit of its own). There
+// Keys: the soft keys LEFT UP DOWN RIGHT NO YES go to the top client as its box's key codes (box_keys: the entry's slot's
+// panel, core/screen/panel.h, so an A4's client gets the A4's codes; a Pi-wide client the Rytm's); CLOSE closes the top entry (the display has no stock exit of its own). There
 // are no encoders on the display. A touch while a popup is up ends the popup and goes no further.
 //
 // Threads: everything on the control side (the Pi's core 3, as core/screen); the Pi side hands touches over from its USB
@@ -84,8 +84,9 @@ bool popup_up();
 // ---- keys
 enum Key : uint8_t { kClose, kLeft, kUp, kDown, kRight, kNo, kYes, kKeys };   // the soft keys, left to right
 using KeyMap = int (*)(int slot, Key k);   // the code the client's key() gets, < 0: none
-void set_keymap(KeyMap m);                 // null: rytm_keys (S8h's per-box key tables replace it)
-int rytm_keys(int slot, Key k);            // LEFT 0x40 RIGHT 0x41 UP 0x42 DOWN 0x43 YES 0x44 NO 0x45
+void set_keymap(KeyMap m);                 // null: box_keys
+int box_keys(int slot, Key k);             // the code on the slot's box (screen::panel_of); kPiWide: the Rytm's
+int rytm_keys(int slot, Key k);            // the Rytm's: LEFT 0x40 RIGHT 0x41 UP 0x42 DOWN 0x43 YES 0x44 NO 0x45
 int key_at(int x, int y);                  // the soft key under panel pixel (x, y), -1: none
 
 // ---- input: one finger, panel pixels (after the touch calibration, touch_cal.h)
@@ -99,7 +100,7 @@ void tick(uint32_t ms);
 
 struct Stats { uint32_t pushes, closes, frames, tiles, keys, touches, popups, full; };
 Stats stats();
-void reset();   // tests: no panel, empty stack, no popup, the Rytm's key map
+void reset();   // tests: no panel, empty stack, no popup, box_keys
 
 // The colours (RGB565)
 constexpr uint16_t kInk = 0xFFFF, kPaper = 0x0000, kKeyBg = 0x2945, kKeyDown = 0x8410, kKeyEdge = 0x5ACB, kKeyOff = 0x630C;
