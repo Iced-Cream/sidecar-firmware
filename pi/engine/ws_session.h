@@ -1,6 +1,7 @@
 // pi/engine/ws_session.h - one /ws connection's protocol (docs/web-ws.md): the hello, the requests (auth, sub, unsub,
 // cmd, ping) and their replies, the pushes of the subscribed topics, and the flow control that keeps a slow client
-// from piling data up on the Pi. Portable, header only, no allocation: the frames are ws_frame.h's, the device is
+// from piling data up on the Pi. Topics are one per Pi ("status", "log", "boxes") or one per box slot ("box@0",
+// "clock@1": port plan S8i, every per-box topic for both slots alike). Portable, header only, no allocation: the frames are ws_frame.h's, the device is
 // behind Host's callbacks (web_ws.cpp on the Pi, tests/test_ws.cpp on the Mac).
 //
 // Flow control: every push carries a seq; the client acks the highest seq it has handled ({"type":"ack","seq":N}).
@@ -19,7 +20,9 @@
 
 namespace wsproto {
 
-static const unsigned kProto = 1;		// the protocol's version: a client refuses a major it does not know
+static const unsigned kProto = 2;		// the protocol's version: a client refuses a major it does not know (2: the
+						// generic engine's topics, per box; the voice line's 1 had levels, seq, voices...)
+static const unsigned kSlots = 2;		// box slots (core/device/device.h kLinks): a per-box topic has one instance each
 static const unsigned kWindow = 4;		// unacked pushes per connection
 static const unsigned kMinMs = 250;		// the status topic's fastest push interval a client can ask for
 static const unsigned kDefaultMs = 1000;	// ... and the one it gets without asking (the old page polls /status at 1 s)
@@ -35,22 +38,23 @@ static const unsigned kSoonMs = 40;		// a command was taken (here, by /cmd or by
 static const unsigned kSoonAgainMs = 250;	// out this soon, and once more this much later (a change the engine applies a
 						// little after the command); each only if it changed, as any push
 
-// The topics (docs/web-ws.md "Topics"). A build serves the ones its Host's mask names (the hello lists them).
-enum Topic { kStatus, kLevels, kSeq, kSeqPos, kLog, kVoices, kSpectrum, kTopics };
-static const char *const kTopicName[kTopics] = {"status", "levels", "seq", "seqpos", "log", "voices", "spectrum"};
+// The topics (docs/web-ws.md "Topics"). A build serves the ones its Host's mask names (the hello lists them). A
+// per-box topic is named "<topic>@<slot>" on the wire ("clock@1"); its bare name in a sub means every slot.
+// New topics go at the end (before kTopics), with their name, rate and kPerBox entry.
+enum Topic { kStatus, kLog, kBoxList, kBox, kClock, kTopics };
+static const char *const kTopicName[kTopics] = {"status", "log", "boxes", "box", "clock"};
+static const bool kPerBox[kTopics] = {false, false, false, true, true};
 struct Rate { unsigned min, def, gap; };	// ms: the fastest a client may ask, the default, the longest silence for an unchanged topic
 static const Rate kRate[kTopics] = {
-	{kMinMs, kDefaultMs, kMaxMs},	// status: /status
-	{33, 40, 1000},			// levels: peaks, ~25 Hz
-	{100, 250, 10000},		// seq: the sequencer view (pushed when it changed)
-	{33, 50, 1000},			// seqpos: the play head
-	{250, 500, 10000},		// log: the console log's new bytes (as GET /log)
-	{100, 200, 10000},		// voices: the touchscreen's VOICE page (pushed when it changed)
-	{50, 50, 1000},			// spectrum: a strip's bands (spectrum.h kRateHz analyses a second; pushed when new)
+	{kMinMs, kDefaultMs, kMaxMs},	// status: /status, one per Pi
+	{250, 500, 10000},		// log: the console log's new bytes (as GET /log), one per Pi
+	{250, 1000, 10000},		// boxes: which box holds each slot (pushed when it changed)
+	{250, 1000, 10000},		// box@S: that slot's /status "boxes" entry (pushed when it changed)
+	{33, 100, 1000},		// clock@S: that slot's clock (transport, pattern, tempo, ticks)
 };
 // Names the protocol reserves for later topics: a sub to one of them is answered as "later", not "unknown", so a
-// client can tell a newer server from a typo
-static const char *const kLater[] = {"usbMode", "scenes"};
+// client can tell a newer server from a typo ("mods": S8j's mod web bundles, per box)
+static const char *const kLater[] = {"mods"};
 
 struct Host
 {
@@ -59,10 +63,12 @@ struct Host
 	bool (*send) (void *param, const char *p, size_t n);
 	// the pairing gate's check of a session token (paircode.h's Gate::check)
 	bool (*token_ok) (void *param, const char *tok);
-	// a topic's payload (a JSON value, "{...}") into pOut, at most max bytes; its length, 0 if it does not fit
-	size_t (*build) (void *param, Topic t, char *pOut, size_t max);
-	// a console command, as POST /cmd runs it (its refusals included); 0 = taken, else why it was refused
-	const char *(*command) (void *param, const char *c);
+	// a topic's payload (a JSON value, "{...}") into pOut, at most max bytes; its length, 0 if it does not fit. box: the
+	// slot for a per-box topic (0..kSlots-1), -1 for a topic that is one per Pi
+	size_t (*build) (void *param, Topic t, int box, char *pOut, size_t max);
+	// a console command, as POST /cmd runs it (its refusals included); 0 = taken, else why it was refused. box: the
+	// request's payload.box (the device runs it as "box=<box>:<c>"), -1 when it named none
+	const char *(*command) (void *param, const char *c, int box);
 	const char *version;			// the firmware's, for the hello ("0.4.2")
 	// false while the connection's send queue is too full for a push (the client stopped reading although it acks):
 	// the push waits, as when the window is full. 0: always room
@@ -71,9 +77,9 @@ struct Host
 	// how many commands the device has taken so far (any connection, /cmd included): a change pushes the status
 	// soon (kSoonMs) instead of at the next interval, so a page shows its own click at once. 0: only the interval
 	unsigned (*changes) (void *param);
-	// a sub to "spectrum" with payload.strip ("V1".."V8", "B1".."B3", "M"): the strip to analyse; false: not a strip
-	// (400). 0: the strip is ignored
-	bool (*strip) (void *param, const char *name);
+	// may this connection see topic t (box: its slot, -1 one per Pi)? false: a sub to it is answered under "denied" and
+	// nothing is pushed. 0: every topic. The connection's scope (S8j: a mod's page sees only its own box) is the device's
+	bool (*allow) (void *param, Topic t, int box);
 };
 
 struct Stats
@@ -120,7 +126,9 @@ public:
 	Session (const Host &h, char *pOut, size_t nOut) : m_Host (h), m_pOut (pOut), m_nOut (nOut)
 	{
 		memset (m_Tok, 0, sizeof m_Tok);
-		for (unsigned t = 0; t < kTopics; t++) { m_Sub[t] = false; m_Ms[t] = kRate[t].def; m_At[t] = 0; m_Hash[t] = 0; m_bSent[t] = false; }
+		for (unsigned t = 0; t < kTopics; t++)
+			for (unsigned b = 0; b < kSlots; b++)
+			{ m_Sub[t][b] = false; m_Ms[t][b] = kRate[t].def; m_At[t][b] = 0; m_Sent[t][b] = 0; m_Hash[t][b] = 0; m_bSent[t][b] = false; }
 	}
 	~Session () { wipe (); }
 
@@ -133,15 +141,21 @@ public:
 		w.s ("{\"type\":\"hello\",\"payload\":{\"proto\":").u (kProto).s (",\"server\":\"sidecar\",\"version\":")
 		 .str (m_Host.version).s (",\"topics\":[");
 		unsigned k = 0;
-		for (unsigned t = 0; t < kTopics; t++) if (served ((Topic) t)) w.s (k++ ? "," : "").str (kTopicName[t]);
+		char Name[24];
+		for (unsigned t = 0; t < kTopics; t++)		// every instance: "status", "box@0", "box@1"...
+			if (served ((Topic) t))
+				for (unsigned b = 0; b < (kPerBox[t] ? kSlots : 1); b++) w.s (k++ ? "," : "").str (name ((Topic) t, kPerBox[t] ? (int) b : -1, Name));
 		w.s ("],\"later\":[");
 		k = 0;
 		for (unsigned t = 0; t < kTopics; t++) if (!served ((Topic) t)) w.s (k++ ? "," : "").str (kTopicName[t]);
 		for (unsigned i = 0; i < sizeof kLater / sizeof kLater[0]; i++) w.s (k++ ? "," : "").str (kLater[i]);
+		w.s ("],\"slots\":").u (kSlots).s (",\"perBox\":[");
+		k = 0;
+		for (unsigned t = 0; t < kTopics; t++) if (served ((Topic) t) && kPerBox[t]) w.s (k++ ? "," : "").str (kTopicName[t]);
 		w.s ("],\"caps\":[\"auth\",\"sub\",\"unsub\",\"cmd\",\"ping\",\"ack\"],\"auth\":\"token\",\"window\":").u (kWindow)
 		 .s (",\"maxMsg\":").u (kMaxMsg).s (",\"minMs\":").u (kMinMs).s (",\"maxMs\":").u (kMaxMs).s (",\"rates\":{");
 		k = 0;
-		for (unsigned t = 0; t < kTopics; t++)		// per topic: [fastest, default] in ms
+		for (unsigned t = 0; t < kTopics; t++)		// per topic (its bare name, for every slot): [fastest, default] in ms
 			if (served ((Topic) t)) w.s (k++ ? "," : "").str (kTopicName[t]).s (":[").u (kRate[t].min).s (",").u (kRate[t].def).s ("]");
 		w.s ("}}}");
 		out (w);
@@ -193,18 +207,19 @@ public:
 			else if (c != m_nChanges) { m_nChanges = c; m_nSoon = 2; m_SoonAt = now + kSoonMs; }
 		}
 		for (unsigned t = 0; t < kTopics; t++)
-		{
-			bool bSoon = t == kStatus && m_nSoon != 0 && (int32_t) (now - m_SoonAt) >= 0;
-			if (!m_Sub[t] || (!bSoon && m_bSent[t] && now - m_At[t] < m_Ms[t])) continue;
-			if (m_Seq - m_Acked >= kWindow || (m_Host.can_push && !m_Host.can_push (m_Host.param)))	// the newest goes out once the client acks
+			for (unsigned b = 0; b < (kPerBox[t] ? kSlots : 1); b++)
 			{
-				if (!m_bWaiting) { m_bWaiting = true; m_Stats.coalesced++; }
-				return;
+				bool bSoon = t == kStatus && m_nSoon != 0 && (int32_t) (now - m_SoonAt) >= 0;
+				if (!m_Sub[t][b] || (!bSoon && m_bSent[t][b] && now - m_At[t][b] < m_Ms[t][b])) continue;
+				if (m_Seq - m_Acked >= kWindow || (m_Host.can_push && !m_Host.can_push (m_Host.param)))	// the newest goes out once the client acks
+				{
+					if (!m_bWaiting) { m_bWaiting = true; m_Stats.coalesced++; }
+					return;
+				}
+				m_bWaiting = false;
+				push ((Topic) t, kPerBox[t] ? (int) b : -1, now);
+				if (bSoon && --m_nSoon != 0) m_SoonAt = now + kSoonAgainMs;
 			}
-			m_bWaiting = false;
-			push ((Topic) t, now);
-			if (bSoon && --m_nSoon != 0) m_SoonAt = now + kSoonAgainMs;
-		}
 	}
 
 	// A control frame from the client (a ping, which costs a pong): charged to the request bucket like a request;
@@ -218,8 +233,33 @@ public:
 	}
 
 	bool authed () const { return m_bAuthed; }
-	bool subscribed (Topic t) const { return m_Sub[t]; }
-	unsigned interval (Topic t) const { return m_Ms[t]; }
+	bool subscribed (Topic t, int box = -1) const { return m_Sub[t][box < 0 ? 0 : box]; }
+	unsigned interval (Topic t, int box = -1) const { return m_Ms[t][box < 0 ? 0 : box]; }
+
+	// "<topic>" or "<topic>@<slot>" into pOut (at least 24 bytes); pOut
+	static const char *name (Topic t, int box, char *pOut)
+	{
+		strcpy (pOut, kTopicName[t]);
+		if (box >= 0) { size_t n = strlen (pOut); pOut[n] = '@'; pOut[n + 1] = (char) ('0' + box); pOut[n + 2] = 0; }
+		return pOut;
+	}
+	// A wire name: its topic, and *pBox the slot named after '@' (-1: none, the bare name); -1 for an unknown topic, a
+	// slot out of range or an '@' on a topic that is one per Pi
+	static int parse (const char *p, int *pBox)
+	{
+		*pBox = -1;
+		const char *at = strchr (p, '@');
+		size_t n = at ? (size_t) (at - p) : strlen (p);
+		for (unsigned t = 0; t < kTopics; t++)
+		{
+			if (strlen (kTopicName[t]) != n || strncmp (p, kTopicName[t], n) != 0) continue;
+			if (at == 0) return (int) t;
+			if (!kPerBox[t] || at[1] < '0' || at[1] >= (char) ('0' + kSlots) || at[2] != 0) return -1;
+			*pBox = at[1] - '0';
+			return (int) t;
+		}
+		return -1;
+	}
 	uint32_t seq () const { return m_Seq; }
 	uint32_t acked () const { return m_Acked; }
 	bool dead () const { return m_bDead; }
@@ -292,41 +332,44 @@ private:
 		wsjson::Span sm;
 		if (bOn && wsjson::find (p, n, "payload.ms", &sm) && !wsjson::u32 (sm, &ask)) return bad (id, 400, "ms: not an unsigned integer");
 		if (bOn && !bList) return bad (id, 400, "sub: no topics");
-		char Strip[8] = "";				// spectrum's strip (Host::strip)
-		wsjson::Span st;
-		if (bOn && wsjson::find (p, n, "payload.strip", &st) && !wsjson::str (st, Strip, sizeof Strip)) return bad (id, 400, "strip: not a strip name");
-		Writer ans (m_Ans, sizeof m_Ans), unk (m_Unk, sizeof m_Unk), lat (m_Lat, sizeof m_Lat);
+		Writer ans (m_Ans, sizeof m_Ans), unk (m_Unk, sizeof m_Unk), lat (m_Lat, sizeof m_Lat), den (m_Den, sizeof m_Den);
 		ans.s ("{\"topics\":[");
 		size_t pos = 0;
-		unsigned nOn = 0, nUnk = 0, nLat = 0;
+		unsigned nOn = 0, nUnk = 0, nLat = 0, nDen = 0;
 		while (bList && wsjson::next_elem (sp, &pos, &el))
 		{
-			char Name[24];
+			char Name[24], One[24];
 			if (!wsjson::str (el, Name, sizeof Name)) return bad (id, 400, "topics: not strings");
-			int t = topic (Name);
-			if (t >= 0 && served ((Topic) t))
+			int box;
+			int t = parse (Name, &box);
+			if (t < 0 || !served ((Topic) t))
 			{
+				if (t >= 0 || later (Name)) lat.s (nLat++ ? "," : "").str (Name);
+				else unk.s (nUnk++ ? "," : "").str (Name);
+				continue;
+			}
+			// a per-box topic's bare name: every slot; else the one named (or the topic's only instance)
+			const int b0 = !kPerBox[t] ? -1 : box >= 0 ? box : 0, b1 = !kPerBox[t] ? -1 : box >= 0 ? box : (int) kSlots - 1;
+			for (int b = b0; b <= b1; b++)
+			{
+				const unsigned i = b < 0 ? 0 : (unsigned) b;
+				name ((Topic) t, b, One);
+				if (bOn && m_Host.allow && !m_Host.allow (m_Host.param, (Topic) t, b)) { den.s (nDen++ ? "," : "").str (One); continue; }
 				const Rate &r = kRate[t];
 				ms = ask == 0 ? r.def : ask < r.min ? r.min : ask > kMaxMs ? kMaxMs : ask;
 				if (nOn == 0) msFirst = ms;
-				if (bOn && t == kSpectrum && Strip[0] && m_Host.strip)
-				{
-					if (!m_Host.strip (m_Host.param, Strip)) return bad (id, 400, "strip: not V1..V8, B1..B3 or M");
-					m_bSent[t] = false;		// the new strip's bands at once
-				}
-				if (bOn && (!m_Sub[t] || m_Ms[t] != ms)) { m_bSent[t] = false; m_Hash[t] = 0; }	// send it now
-				m_Sub[t] = bOn;
-				if (bOn) m_Ms[t] = ms;
-				ans.s (nOn++ ? "," : "").str (Name);
+				if (bOn && (!m_Sub[t][i] || m_Ms[t][i] != ms)) { m_bSent[t][i] = false; m_Hash[t][i] = 0; }	// send it now
+				m_Sub[t][i] = bOn;
+				if (bOn) m_Ms[t][i] = ms;
+				ans.s (nOn++ ? "," : "").str (One);
 			}
-			else if (t >= 0 || later (Name)) lat.s (nLat++ ? "," : "").str (Name);
-			else unk.s (nUnk++ ? "," : "").str (Name);
 		}
-		if (!bOn && !bList) for (unsigned t = 0; t < kTopics; t++) m_Sub[t] = false;	// unsub with no list: all
+		if (!bOn && !bList) for (unsigned t = 0; t < kTopics; t++) for (unsigned b = 0; b < kSlots; b++) m_Sub[t][b] = false;	// unsub with no list: all
 		ans.s ("],\"later\":[").s (m_Lat).s ("],\"unknown\":[").s (m_Unk).s ("]");
+		if (bOn) ans.s (",\"denied\":[").s (m_Den).s ("]");
 		if (bOn && nOn) ans.s (",\"ms\":").u (msFirst);	// (the first topic's; each topic's range is in the hello)
 		ans.s ("}");
-		if (!ans.ok || !unk.ok || !lat.ok) return bad (id, 400, "topics: too many");
+		if (!ans.ok || !unk.ok || !lat.ok || !den.ok) return bad (id, 400, "topics: too many");
 		ok (id, m_Ans);
 		return 0;
 	}
@@ -345,29 +388,41 @@ private:
 		char Cmd[kCmdMax];
 		if (!wsjson::find (p, n, "payload.c", &sp) || !wsjson::str (sp, Cmd, sizeof Cmd) || Cmd[0] == 0)
 			return bad (id, 400, "cmd: no c (or longer than 199 bytes)");
-		const char *pWhy = m_Host.command (m_Host.param, Cmd);
+		int box = -1;					// payload.box: the slot the command is for (the console's box=S:)
+		if (wsjson::find (p, n, "payload.box", &sp))
+		{
+			uint32_t b;
+			if (!wsjson::u32 (sp, &b) || b >= kSlots) { memset (Cmd, 0, sizeof Cmd); return bad (id, 400, "box: not a slot (0 or 1)"); }
+			if (strncmp (Cmd, "box=", 4) == 0) { memset (Cmd, 0, sizeof Cmd); return bad (id, 400, "box: given twice (payload.box and box= in c)"); }
+			box = (int) b;
+		}
+		const char *pWhy = m_Host.command (m_Host.param, Cmd, box);
 		memset (Cmd, 0, sizeof Cmd);			// it may have been wifi=join with its key
 		if (pWhy != 0) { m_Stats.refused++; error (id, 403, pWhy); return 0; }
 		ok (id, "{}");
 		return 0;
 	}
 
-	void push (Topic t, uint32_t now)
+	void push (Topic t, int box, uint32_t now)
 	{
+		const unsigned i = box < 0 ? 0 : (unsigned) box;
+		char Name[24];
 		Writer w (m_pOut, m_nOut);
-		w.s ("{\"type\":\"pub\",\"topic\":").str (kTopicName[t]).s (",\"seq\":").u (m_Seq + 1).s (",\"payload\":");
+		w.s ("{\"type\":\"pub\",\"topic\":").str (name (t, box, Name));
+		if (box >= 0) w.s (",\"box\":").u ((uint32_t) box);
+		w.s (",\"seq\":").u (m_Seq + 1).s (",\"payload\":");
 		size_t nHead = w.n;
-		size_t nBody = m_Host.build (m_Host.param, t, m_pOut + nHead, m_nOut > nHead + 2 ? m_nOut - nHead - 2 : 0);
-		m_At[t] = now;
-		if (nBody == 0) { error (0, 500, "a topic too large for the buffer (unsubscribed)"); m_Sub[t] = false; return; }
+		size_t nBody = w.ok ? m_Host.build (m_Host.param, t, box, m_pOut + nHead, m_nOut > nHead + 2 ? m_nOut - nHead - 2 : 0) : 0;
+		m_At[t][i] = now;
+		if (nBody == 0) { error (0, 500, "a topic too large for the buffer (unsubscribed)"); m_Sub[t][i] = false; return; }
 		w.n = nHead + nBody;
 		uint32_t h = 2166136261u;			// FNV-1a of the body: unchanged -> nothing sent
-		for (size_t i = nHead; i < w.n; i++) h = (h ^ (uint8_t) m_pOut[i]) * 16777619u;
-		if (m_bSent[t] && h == m_Hash[t] && now - m_Sent[t] < kRate[t].gap) { m_Stats.unchanged++; return; }
+		for (size_t k = nHead; k < w.n; k++) h = (h ^ (uint8_t) m_pOut[k]) * 16777619u;
+		if (m_bSent[t][i] && h == m_Hash[t][i] && now - m_Sent[t][i] < kRate[t].gap) { m_Stats.unchanged++; return; }
 		w.s ("}");
-		m_Hash[t] = h;
-		m_bSent[t] = true;
-		m_Sent[t] = now;
+		m_Hash[t][i] = h;
+		m_bSent[t][i] = true;
+		m_Sent[t][i] = now;
 		m_Seq++;
 		m_Stats.pushes++;
 		out (w);
@@ -385,14 +440,14 @@ private:
 	unsigned m_nAuthFail = 0;
 	uint32_t m_Seq = 0, m_Acked = 0;
 	uint32_t m_Bucket = kBurst, m_RefillAt = 0;
-	bool m_Sub[kTopics];
-	unsigned m_Ms[kTopics];
-	uint32_t m_At[kTopics], m_Sent[kTopics] = {}, m_Hash[kTopics];
-	bool m_bSent[kTopics];
+	bool m_Sub[kTopics][kSlots];			// [topic][slot]; a topic that is one per Pi uses [t][0]
+	unsigned m_Ms[kTopics][kSlots];
+	uint32_t m_At[kTopics][kSlots], m_Sent[kTopics][kSlots], m_Hash[kTopics][kSlots];
+	bool m_bSent[kTopics][kSlots];
 	bool m_bChangesKnown = false;			// m_nChanges read once (the first tick): earlier commands are not news
 	unsigned m_nChanges = 0, m_nSoon = 0;		// the device's command count; soon pushes still to go
 	uint32_t m_SoonAt = 0;
-	char m_Ans[512], m_Unk[256], m_Lat[256];
+	char m_Ans[512], m_Unk[256], m_Lat[256], m_Den[256];
 	Stats m_Stats;
 };
 

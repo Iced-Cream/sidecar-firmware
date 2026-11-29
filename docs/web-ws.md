@@ -1,15 +1,20 @@
 # The web API over WebSocket: /ws
 
-The Pi engine's live API for the next web UI (`web-next/`, Vue 3 + Vite + TypeScript) and, later, a desktop editor
-(Tauri) that wraps the same app. One WebSocket instead of the old page's polling: the Sidecar pushes what changed, the
-client sends commands as requests with ids. The old page (`pi/engine/www/index.html`) and every HTTP endpoint stay as
-they are; `/ws` sits beside them.
+The Pi engine's live API for a web app served from the card (`/next`) and, later, a desktop editor. One WebSocket
+instead of polling: the Sidecar pushes what changed, the client sends commands as requests with ids. The status page
+(`pi/engine/www/index.html`) and every HTTP endpoint stay as they are; `/ws` sits beside them.
+
+On the generic engine (port plan S8i, decided 2026-11-28) the transport is the voice line's (upstream 86a5d2e), its voice
+topics are cut, and the topics are either **one per Pi** (`status`, `log`, `boxes`) or **one per box slot** (`box@S`,
+`clock@S`), the same for slot 0 and slot 1. A command can name its box (`payload.box`).
 
 Code: `pi/engine/ws_frame.h` (handshake, frames), `pi/engine/ws_json.h` (reading the client's JSON),
-`pi/engine/ws_session.h` (the protocol below), `pi/engine/web_cmd.h` (which commands the web may send, shared with
-`POST /cmd`), `pi/engine/web_ws.{h,cpp}` (the socket loop), `CWebServer::UpgradeConnection` in `pi/engine/web.cpp`,
-`pi/circle/circle-http-ws.patch` (Circle: the hook in the HTTP daemon and the socket's send-queue size). Tests: `pi/engine/tests/test_ws.cpp`
-(`make -C pi/engine/tests`), `web-next/src/lib/*.test.ts` (`npm test` in `web-next/`).
+`pi/engine/ws_session.h` (the protocol below), `pi/engine/ws_topics.h` (the `clock@S` and `log` payloads),
+`pi/engine/web_cmd.h` (which commands the web may send, shared with `POST /cmd`), `pi/engine/web_ws.{h,cpp}` (the socket
+loop), `CWebServer::UpgradeConnection` / `WsBuild` / `WsCommand` in `pi/engine/web.cpp`, `CKernel::WebBox` in
+`pi/engine/kernel.cpp` with `bridge::box_list_json` / `box_json` / `clock_json` (the per-box payloads),
+`pi/circle/circle-http-ws.patch` (Circle: the hook in the HTTP daemon and the socket's send-queue size). Tests:
+`pi/engine/tests/test_ws.cpp` (`make -C pi/engine/tests`).
 
 ## Connection
 
@@ -73,12 +78,12 @@ same `id`. A `payload` is an object.
 |---|---|---|---|
 | server | `hello` | `payload` | first message: see Versioning |
 | server | `reply` | `id`, `ok`, `payload` or `error` | the answer to a request |
-| server | `pub` | `topic`, `seq`, `payload` | a topic's current state |
+| server | `pub` | `topic`, [`box`,] `seq`, `payload` | a topic's current state; `box`: a per-box topic's slot |
 | server | `error` | `error` | a message that had no usable `id` |
 | client | `auth` | `id`, `payload.token` | see Auth |
-| client | `sub` | `id`, `payload.topics` [, `payload.ms`] [, `payload.strip`] | subscribe; `ms` = the push interval, clamped to 250..10000 (default 1000); `strip`: `spectrum`'s strip |
+| client | `sub` | `id`, `payload.topics` [, `payload.ms`] | subscribe; `ms` = the push interval, clamped to each topic's range (default: the topic's) |
 | client | `unsub` | `id` [, `payload.topics`] | unsubscribe (no list: all) |
-| client | `cmd` | `id`, `payload.c` | one console command (below) |
+| client | `cmd` | `id`, `payload.c` [, `payload.box`] | one console command (below); `box`: the slot it is for |
 | client | `ping` | `id` | `reply` with `payload.t` (the connection's ms clock) |
 | client | `ack` | `seq` | flow control (below); no `id`, no reply |
 
@@ -86,108 +91,56 @@ same `id`. A `payload` is an object.
 command, 404 unknown type, 429 too many requests, 500 the server's own fault. Ten malformed messages close the
 connection (1008). Requests are limited to a burst of 20, then 20 a second (429 beyond; `ack` is not counted).
 
-`sub`'s reply: `{"topics":[served],"later":[reserved names not served yet],"unknown":[...],"ms":N}`.
+`sub`'s reply: `{"topics":[served instances],"later":[reserved names not served yet],"unknown":[...],"denied":[outside
+this connection's scope],"ms":N}`; `unsub`'s has no `denied`.
 
 ## Topics
 
-| topic | payload | pushed |
-|---|---|---|
-| `status` | exactly what `GET /status` answers (the same function, `CWebServer::StatusJson`) | when it differs from the last push, at most every `ms`; unchanged for 10 s: sent anyway |
-| `levels` | master and 12 strip peaks (below) | every `ms` (33..1000, default 40); unchanged: at least once a second |
-| `seq` | the touch pattern editor's view of the shown seq track (below) | when it changed, at most every `ms` (100..10000, default 250) |
-| `seqpos` | `{"pos":steps x 1000 (-1 stopped),"track":T,"transport":0 stop 1 play 2 pause,"pattern":N,"bpm10":tempo x 10}` | every `ms` (33..1000, default 50) when it moved |
-| `log` | `{"from":N,"to":M,"gap":bool,"text":"..."}`: the console log's new bytes, as `GET /log` | when there are new bytes, at most every `ms` (250..10000, default 500), up to 8 KB a push |
-| `voices` | the touchscreen's VOICE page for the selected track (below) | when it changed, at most every `ms` (100..10000, default 200) |
-| `spectrum` | one strip's spectrum, 40 bands (below) | when new, at most every `ms` (50..10000, default 50); unchanged: at least once a second |
+| topic | one per | payload | pushed |
+|---|---|---|---|
+| `status` | Pi | exactly what `GET /status` answers (the same function, `CWebServer::StatusJson`) | when it differs from the last push, at most every `ms` (250..10000, default 1000); unchanged for 10 s: sent anyway |
+| `log` | Pi | `{"from":N,"to":M,"gap":bool,"text":"..."}`: the console log's new bytes, as `GET /log` | when there are new bytes, at most every `ms` (250..10000, default 500), up to 8 KB a push |
+| `boxes` | Pi | `{"slots":[{"slot","box","name","uid","label","folder"} or null, ...]}`: which box holds each slot | when it changed, at most every `ms` (250..10000, default 1000) |
+| `box@S` | box slot | slot S's `/status` `boxes` entry (the same function, `bridge::box_json`): its box, folder, stream, base, transport, MIDI bridge, clock, screen, store, lock sets, route, DSP and processor slots | when it changed, at most every `ms` (250..10000, default 1000) |
+| `clock@S` | box slot | `{"tracks","transport","pattern","bpm10","ticks"}`: slot S's own clock (core/clock); transport 0 stop, 1 play, 2 pause | when it moved, at most every `ms` (33..1000, default 100) |
 
-Each topic's range is in the hello (`"rates":{"status":[250,1000],"levels":[33,40],...}`, fastest and default), and
-the hello's `topics` lists only what this build serves (`seq` / `seqpos` need core/seq in the tree; the rest are
-`later`). The window of 4 is shared by all topics. `log` is open, as `GET /log` is; a new subscriber gets the last
-8 KB first, and `gap` says bytes were lost (the 64 KB ring overwrote them).
+- **Per-box names.** A per-box topic is `<topic>@<slot>` (`box@0`, `clock@1`), slots 0 and 1 (`"slots":2` in the hello).
+  In a `sub` or `unsub` the bare name (`clock`) means every slot, and the reply lists each instance. An `@` on a topic
+  that is one per Pi, a slot out of range, or anything after the slot is `unknown`.
+- **Slots, not boxes.** A slot is the attach order (core/device/device.h); the box in it is in `boxes` (type, UID, folder),
+  so two boxes of one type are told apart by UID. When a slot's box changes, its `box@S` push shows the new one.
+- **Each instance is its own.** It has its own interval and its own changed-only test (the `seq` is the connection's); a change in one
+  slot never pushes the other slot's instance. The window of 4 is shared by all topics and slots.
+- **Pushes name their slot.** A per-box `pub` carries `"box":S` next to `topic`:
+  `{"type":"pub","topic":"clock@1","box":1,"seq":7,"payload":{...}}`.
+- Each topic's range is in the hello (`"rates":{"clock":[33,100],...}`, fastest and default, by the bare name), and the
+  hello's `topics` lists every instance this build serves. `log` is open, as `GET /log` is; a new subscriber gets the
+  last 8 KB first, and `gap` says bytes were lost (the 64 KB ring overwrote them).
+- Reserved for later (a `sub` lists them under `later`): `mods` (the mod web bundles, port plan S8j).
 
 A command taken by the Sidecar (from any connection, or `POST /cmd`) pushes `status` early: 40 ms after it, and once
 more 250 ms after that (each only if it changed), so a page shows its own click without waiting for the interval.
 
-### `seq` (the touch editor's view)
+### Scope (for S8j)
 
-`seqed_pi::View` (the same view the touchscreen's SEQ page draws, `pi/ui/sidecar_seqed.h`) as JSON,
-`pi/engine/seqview_json.h`: `track` (the Rytm track shown, 0..11), `tracks` (the 4 seq slots), `pattern`, `machine`,
-`length`, `pages`, `defaults`, `transport`, `bpm10`, `undo`/`redo`, `gen`, `chords` (names), `swing`, `poly`, `speed`,
-`dir`, `key`, `scale`, `qnt`, `rnd`, `seed`, `seedFixed`, `editPage`, `noteEdit`, `notes` as
-`[step, micro, pitch, vel, len, flags]` (micro and len in 1/96 step) and `steps` (only the steps with anything) as
-`[step, locks, cond, extras, ratchet count, ratchet mode, fx cmd, fx value, lock cond, arp locks]`. 1024 notes fit in
-40 KB (test_ws). Edits are the touch editor's own command lines (`seqed=add:T:S:P:M:V:L`, `del`, `move`, `len`, `vel`,
-`chord`, `strum`, `human`, `undo`, `redo`; docs/TOUCH-EDITOR.md) sent as `cmd`. `seqed=show:T` picks the shown track:
-it is one shown track for the touchscreen and the web together.
-NOTE EDIT's selection is driven with `seqed=nsel:T:S:P:ON`, `nset:T:ADD:S.P,...`, `nclr:T`, `nedit:T:E:D[:F]`,
-`ndel:T` and `noff:T` (docs/SEQUENCER.md "From the web": units, refusals). Their reply line (in `log`) starts
-`seqed: NOTE EDIT T..` when done, `seqed: T..: <reason>` when refused. `noteEdit` (`on`, `step`, `pitch`, `sel`) and a
-note's flags bit 1 (selected) show it while the shown track is the SEQ page's (nsel / nset make it so). A command line
-is at most 191 characters (the console's queue, `TCmd` in pi/engine/shared.h; `/cmd` and `/ws` take 199): about 20
-notes an `nset` line, so a longer one goes as ADD 0 and then ADD 1 lines.
-
-### `voices` (the touchscreen's VOICE page)
-
-`voice_pi::Fill` (the view the VOICE page draws, `pi/ui/sidecar_voice.h`) as JSON, `pi/engine/voiceview_json.h`:
-`track` (0..11), `machine`, `sidecar` (a Sidecar machine, else the Rytm's own sound), `name`, `val` and `label` (P1..P8
-with the Rytm's labels; an unused one has an empty label), `pattern`, `locks` / `trig` (per step; empty on the Pi for
-now: the Rytm's pattern dump is the display's), `mode` (`plain`, `fm`, `multi`, `daisy`) with that machine's panel
-(`fm`: patch name, algorithm, feedback, the operators' grid places, modulation bits, carriers, output levels and
-frequencies; `multi`: instrument, key zones, keys sounding; `daisy`: model, the modes' ratios x 100 and ring times),
-`gen`. No scope and no level: the input tap is the display's own (reading it would steal its entries), and the
-meters are `levels`. The track is the Rytm's selected one, or the one `voicepick=T` picked (`-1`: follow the Rytm
-again), one pick for the touchscreen and the web together.
-
-### `spectrum` (a strip's sound, for the EQ)
-
-`{"strip":"V3","hz":[20,20000],"db":[-90,0],"b":[40 bytes]}`: the strip's sound after its POST EQ as 40 bands,
-log-spaced from `hz[0]` to `hz[1]` (the EQ curve's axis), each 0..255 across `db` (255 = a full-scale sine in that
-band). `strip` null: none picked (all 0). The strip is picked by the `sub` itself: `{"type":"sub","id":N,"payload":
-{"topics":["spectrum"],"strip":"V3"}}` (`V1`..`V8`, `B1`..`B3`, `M`; anything else 400); a new `sub` with another strip
-switches it. One strip for all connections: the last pick wins, and `strip` says which one the bands are. No strip in
-the `sub`: the last one picked stays.
-
-What is tapped (`pi/engine/spectrum_pi.h`): a voice's chain output (mono, before the OUT route's LEV / PAN), B1 / B2
-each send FX's own return after its bus chain, B3 the dry bus's chain output, M MAIN L + R as sent to the Rytm (after
-the master chain; the Rytm's own sound is not in it). Silence when nothing is streaming. The analysis (a 2048-point
-FFT, `pi/engine/spectrum.h`) runs on core 0 when a reader asks and 50 ms (`spectrum::kRateHz`, 20 a second) have
-passed, shared by all readers; the audio side only copies samples, and only while someone read in the last second.
-
-Reserved for later (a `sub` lists them under `later`): `usbMode`, `scenes`.
-
-### `levels`
-
-What the header's "signal tide" and the Mix page's meters draw:
-
-```json
-{"type":"pub","topic":"levels","seq":812,"payload":{"master":[0.62,0.58],"strips":[0.1,0,0,0.4,0,0,0,0,0.2,0,0,0.6]}}
-```
-
-- `master`: the L/R peak since the last push, linear 0..1 (1 = full scale); `strips`: 12 peaks in the Mix page's
-  order V1..V8, B1..B3, M. Three decimals (~170 bytes a push).
-- Peaks are **held between pushes** (max since the last one), so a short transient is never lost to the coalescing;
-  the client draws its own decay.
-- Rate: its own interval range, 33..1000 ms, default 40 ms (25 Hz). The hello will carry it per topic
-  (`"rates":{"levels":[33,40]}`) when the Pi serves the topic; until then `minMs`/`maxMs` are the status topic's.
-- Source on the Pi: the output stage's own peaks (`Output::TakeVoicePeaks`, `TakePeak`), which reset when read. So that
-  the web does not steal the touchscreen's meters, whoever reads them feeds `g_PeakFan` (`pi/engine/peak_fan.h`) and
-  takes its own share: the display, the stats line and each of the two web connections. Core 0 only; the render path
-  is unchanged; nothing is read while no client subscribes.
-- A voice's strip is the larger of its OUT pair and its own TRK output (`Output::TakeTrkPeaks`, only the web reads
-  it). B1 and B2 are each send FX's own return, B3 the dry bus's input (`sendfx_pi::TakeBusPeaks`, written on core 2
-  after its block). Both go through `g_PeakFan` as the rest. Cost (host bench): the TRK peaks +0.01..0.04 % of a core
-  (output unchanged bit for bit), the bus peaks ~0.012 % (an estimated 0.03..0.05 % on the Pi 5). A build without send
-  FX would send `null` for B1..B3. The master is one value (L = R).
-- Flow control as for every topic: within the window of 4 the newest peaks go; a slow client simply sees fewer frames.
-  At 25 Hz the window is the bottleneck only above ~160 ms round trip, where fewer frames is the right answer.
-- Not changed-only: silence is pushed too (as zeros), at most once a second while everything is 0.
+`wsproto::Host::allow (param, topic, box)` (`ws_pi::TDevice::Allow` on the Pi) decides per connection which topics it may
+see: `box` is the slot, -1 for a topic that is one per Pi. A `sub` to an instance it refuses is answered under `denied`,
+and nothing is built or pushed for it. `0` (today's `/ws`) allows every topic. A mod's page (port plan S8j: served at
+`/next/mods/<name>/`, its /ws scoped to the owning mod) sets it on its connection; commands are scoped in the device's
+`Command` callback, which gets the request's `box` (-1 none) and can refuse a `c` that carries its own `box=` prefix.
 
 ## Commands
 
-`{"type":"cmd","id":7,"payload":{"c":"notes=1"}}` runs the serial console's parser, as `POST /cmd` does
-(`CConsole::Command`), logged as `command :notes=1 (ws)` (`wifi=join:` redacted). The refusals are `POST /cmd`'s
-(`web_cmd.h`, one list for both): `midibridge=`, `usbmidi=`, `osupdate=`, `link=tcp:<host>` while usbmidi=os: is on,
-`wdtest`, an empty command. A `/ws` message counts as a POST body (`wifi=` allowed), and the upgrade passed the strict
+`{"type":"cmd","id":7,"payload":{"c":"clock"}}` runs the serial console's parser, as `POST /cmd` does
+(`CConsole::Command`), logged as `command :clock (ws)` (`wifi=join:` redacted).
+
+- **Per box.** `{"type":"cmd","id":8,"payload":{"c":"clock","box":1}}` runs `box=1:clock`: the console's box selector
+  (core/device/device.h `box_prefix`), so the command reaches slot 1's own state whichever box is the base. `box` is 0
+  or 1 (else 400); a `c` that already starts with `box=` together with `payload.box` is a 400 ("given twice"). Without
+  `box` the command is the base box's, as on the console. The refusals are `POST /cmd`'s
+(`web_cmd.h`, one list for both, `POST /cmd` now calls it too): `midibridge=`, `usbmidi=`, `osupdate=`,
+`link=tcp:<host>` while usbmidi=os: is on, `wdtest`, an empty command; a `box=S:` prefix is judged by the command
+after it. A `/ws` message counts as a POST body (`wifi=` allowed), and the upgrade passed the strict
 same-origin check, so `usbmode=overbridge` is taken as from the page. Commands answer `{}` when taken; their effect
 shows in the next status push (and the log), as on the old page. At most 199 bytes.
 
@@ -218,47 +171,44 @@ clients at the default 1 s that is two `/status` builds a second, as the old pag
 The server's first message:
 
 ```json
-{"type":"hello","payload":{"proto":1,"server":"sidecar","version":"0.4.2",
- "topics":["status","levels","seq","seqpos","log","voices"],"later":["usbMode","scenes"],
+{"type":"hello","payload":{"proto":2,"server":"sidecar","version":"0.4.2",
+ "topics":["status","log","boxes","box@0","box@1","clock@0","clock@1"],"later":["mods"],"slots":2,"perBox":["box","clock"],
  "caps":["auth","sub","unsub","cmd","ping","ack"],"auth":"token","window":4,"maxMsg":4096,"minMs":250,"maxMs":10000,
- "rates":{"status":[250,1000],"levels":[33,40],"seq":[100,250],"seqpos":[33,50],"log":[250,500],"voices":[100,200]}}}
+ "rates":{"status":[250,1000],"log":[250,500],"boxes":[250,1000],"box":[250,1000],"clock":[33,100]}}}
 ```
 
+- `proto` 2 is the generic engine's (per-box topics, `payload.box`); the voice line's web app speaks 1 and stops with
+  "incompatible" instead of misreading the topics.
 - `proto` is the major: a change that an old client would misread (a renamed member, another meaning) raises it, and
   a client refuses a major it does not know (the web client stops and shows "incompatible", no reconnect loop).
 - Additions within a major are announced, not versioned: new topics appear in `topics`, new request types in `caps`,
   new members in payloads are ignored by old clients. A client checks `topics` / `caps` before relying on one (the
   Tauri app especially, as it may meet older firmware).
 
-## Serving the new app from the Pi
+## Serving the web app from the Pi: /next
 
 From the card: `GET /next/<file>` reads `SD:/.sidecar/www-next/<file>` (`pi/engine/webnext_path.h`; `/next` and `/next/`
-are `index.html`). No kernel growth, and an app update needs no kernel.
+are `index.html`), one folder per Pi. No kernel growth, and an app update needs no kernel. The status page at `/` stays
+as it is (no redirect to `/next`).
 
 - The `.gz` sibling is sent when there is one (`Content-Encoding: gzip`), else the file itself.
 - `/next/assets/*` (Vite's hashed names) are cached for good (`immutable`); everything else is `no-cache`, so a new
   build shows on the next load.
 - Names: `A-Z a-z 0-9 - _ . /` only, no part starting with a dot, 120 characters at most; anything else is 404. A file
-  larger than the answer buffer (192 KB) is a 500 and a log line. `/fs` cannot reach `/.rytm`; the only way in over
+  larger than the answer buffer (192 KB) is a 500 and a log line. `/fs` cannot reach `/.sidecar`; the only way in over
   the network is the SD file port (7310, paired like a kernel install): `PUT www-next/<path>` (below).
+- `/next/mods` and everything under `/next/mods/` are not this folder (404 here): the mods' web bundles are served
+  there (port plan S8j, from `/.sidecar/www-mods/<name>/`).
 - `/next` is in the open set (`web.cpp` `Open`): it is static and holds nothing of the device. `/ws` is reached from
-  `/next/` on the same origin. The app uses hash routes (`/next/#/seq`), so the Pi needs no fallback to `index.html`.
+  `/next/` on the same origin. An app uses hash routes (`/next/#/x`), so the Pi needs no fallback to `index.html`.
 
 Over the network (the USB-C cable, Ethernet or Wi-Fi; the same port and pairing as a kernel install):
 
 ```
-cd web-next && npm run build && cd .. && SIDECAR_HOST=<the Sidecar> uv run --with pyserial python pi/circle/sdboot.py web
+SIDECAR_HOST=<the Sidecar> uv run --with pyserial python pi/circle/sdboot.py web <the app's dist folder>
 ```
 
-Every file of `web-next/dist` goes to `.sidecar/www-next/<path>` (`PUT www-next/<path>`, sdfiles.h: the folders made,
-each file read back and checked, the old one replaced), with a `.gz` beside each text file, the page itself last.
-About 155 files, 9.5 s over the USB-C cable. Old hashed assets stay on the card (small; a card copy below clears them).
-
-Putting it on the card (the card in a reader, or the Pi's own card while it is off):
-
-```
-cd web-next && npm run build && npm run card -- /Volumes/<the card>
-```
-
-`scripts/card.mjs` replaces `.sidecar/www-next/` as a whole, gzips the text files (about 164 KB in all, the largest file
-51 KB) and stops on a name the Pi would refuse. The fonts' and Vue's licences ship in `licenses/` (THIRD_PARTY_LICENSES).
+Every file of the folder goes to `.sidecar/www-next/<path>` (`PUT www-next/<path>`, sdfiles.h: the folders made, each
+file read back and checked, the old one replaced), with a `.gz` beside each text file, the page itself last. Old hashed
+assets stay on the card (small). The voice line's `web-next/` app is not in this tree: it speaks proto 1 and its topics
+are the voice engine's.

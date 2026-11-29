@@ -168,8 +168,24 @@ test("the Rytm MIDI bridge's routes are paired and same-origin only", () => {
   assert.match(branch, /FormValue \(pFormData, "on"/, "on= from the body only");
   assert.doesNotMatch(branch, /FormValue \(pParams/, "never from the URL");
   // /cmd refuses midibridge= (its origin check is the lenient one)
-  assert.match(body, /strncmp \(Cmd, "midibridge=", 11\) == 0/);
+  assert.match(cmdRefusal(body), /strncmp \(Cmd, "midibridge=", 11\) == 0/);
 });
+
+// /cmd's refusal: the condition of the if that answers 400 before the command reaches the console
+function cmdRefusal(body) {
+  const c = body.indexOf('strcmp (pPath, "/cmd") == 0');
+  assert.ok(c > 0, "web.cpp's /cmd branch");
+  const i = body.indexOf("if (!FromPage", c);
+  const j = body.indexOf("return HTTPBadRequest;", i);
+  assert.ok(i > c && j > i && j < body.indexOf("m_pConsole->Command (Cmd)", c), "the refusal comes before the console");
+  const r = body.slice(i, j);
+  // the list itself lives in web_cmd.h since /ws shares it (docs/web-ws.md): /cmd must call it with the body flag
+  // and the gadget's OS-update state, and the conditions are read from there
+  if (!r.includes("webcmd::refused")) return r;
+  assert.match(r, /webcmd::refused \(Cmd, bForm, pSidecar != 0 && pSidecar->OsUpdate \(\)\)/);
+  const h = readFileSync(join(HERE, "..", "web_cmd.h"), "utf8");
+  return r + h.slice(h.indexOf("inline const char *refused"), h.indexOf("return 0;", h.indexOf("inline const char *refused")));
+}
 
 test("unpaired, wrong codes, pairing, and what stays open", async (t) => {
   const card = mkdtempSync(join(tmpdir(), "sidecar-pair-"));

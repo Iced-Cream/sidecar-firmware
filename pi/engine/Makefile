@@ -10,6 +10,7 @@ CORE := ../../core
 # Circle-side objects: Circle's flags and headers (Rules.mk's %.o: %.cpp)
 OBJS = main.o kernel.o platform_pi.o shared.o ob_usb.o ob_follow.o cores.o console.o guard.o tcp_link.o $(GADGET_OBJS) web.o sdfiles.o wifi.o
 OBJS += paircode_pi.o          # the pairing code's Pi side (paircode_pi.h; the portable paircode.cpp is in PORT_SRC)
+OBJS += web_ws.o               # /ws, the live API's socket loop (web_ws.h; the portable parts are ws_session.h, ws_frame.h)
 OBJS += link1.o                # the second box's USB MIDI, the engine's slot 1 (link1.h; the portable part is sysex_asm.h)
 OBJS += teensy_target.o        # usb=mirror through a Teensy relay (teensy_target.h; portable: relay_proto.h, mirror_stream.h)
 OBJS += teensy_flash.o         # the Pi writes the Teensy relay's program (teensy_flash.h; the portable part is teensy_hex.h)

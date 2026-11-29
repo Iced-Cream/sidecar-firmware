@@ -5,10 +5,7 @@
 #include "../ws_json.h"
 #include "../ws_session.h"
 #include "../web_cmd.h"
-#include "../seqview_json.h"
-#include "../peak_fan.h"
 #include "../ws_topics.h"
-#include "../voiceview_json.h"
 #include "../webnext_path.h"
 
 #include <string>
@@ -230,24 +227,32 @@ struct Fake
 	std::string other = "{\"x\":1}";	// every topic but status
 	unsigned topics = 0;
 	unsigned changes = 0;			// the device's command count (Host::changes)
+	int perbox[wsproto::kSlots] = {};	// each slot's value in its per-box topics
+	std::vector<std::string> builds;	// "topic@box" per build
+	bool piwide = true;			// the scope (FAllow): the topics one per Pi, the slots' mask
+	unsigned boxes = 3;
 };
 static unsigned FChanges (void *p) { return ((Fake *) p)->changes; }
 static bool FRoom (void *p) { return ((Fake *) p)->room; }
 static bool FSend (void *p, const char *s, size_t n) { Fake *f = (Fake *) p; if (f->fail) return false; f->sent.push_back (std::string (s, n)); return true; }
 static bool FTok (void *p, const char *t) { return !((Fake *) p)->token.empty () && ((Fake *) p)->token == t; }
-static size_t FStatus (void *p, wsproto::Topic t, char *o, size_t max)
+static size_t FStatus (void *p, wsproto::Topic t, int box, char *o, size_t max)
 {
 	Fake *f = (Fake *) p;
-	const std::string &s = t == wsproto::kStatus ? f->status : f->other;
+	std::string s = t == wsproto::kStatus ? f->status : f->other;
+	if (wsproto::kPerBox[t]) s = "{\"slot\":" + std::to_string (box) + ",\"v\":" + std::to_string (f->perbox[box]) + "}";
+	f->builds.push_back (std::string (wsproto::kTopicName[t]) + "@" + std::to_string (box));
 	if (s.size () > max) return 0;
 	memcpy (o, s.data (), s.size ());
 	return s.size ();
 }
-static const char *FCmd (void *p, const char *c)
+static const char *FCmd (void *p, const char *c, int box)
 {
-	((Fake *) p)->cmds.push_back (c);
-	return webcmd::refused (c, true, false);
+	std::string k = box >= 0 ? "box=" + std::to_string (box) + ":" + c : std::string (c);	// as web.cpp's WsCommand
+	((Fake *) p)->cmds.push_back (k);
+	return webcmd::refused (k.c_str (), true, false);
 }
+static bool FAllow (void *p, wsproto::Topic, int box) { Fake *f = (Fake *) p; return box < 0 ? f->piwide : (f->boxes >> box & 1) != 0; }
 
 static bool has (const std::string &s, const char *t) { return s.find (t) != std::string::npos; }
 
@@ -256,9 +261,9 @@ struct Rig
 	Fake f;
 	char buf[8192];
 	wsproto::Session *s;
-	Rig (size_t nBuf = 8192, unsigned topics = 0)
+	Rig (size_t nBuf = 8192, unsigned topics = 0, bool bScope = false)
 	{
-		wsproto::Host h = {&f, FSend, FTok, FStatus, FCmd, "0.4.2", FRoom, topics, FChanges, 0};
+		wsproto::Host h = {&f, FSend, FTok, FStatus, FCmd, "0.4.2", FRoom, topics, FChanges, bScope ? FAllow : 0};
 		s = new wsproto::Session (h, buf, nBuf);
 		s->open (0);
 	}
@@ -271,7 +276,7 @@ static void test_session ()
 {
 	{
 		Rig r;
-		CHECK (r.f.sent.size () == 1 && has (r.last (), "\"type\":\"hello\"") && has (r.last (), "\"proto\":1")
+		CHECK (r.f.sent.size () == 1 && has (r.last (), "\"type\":\"hello\"") && has (r.last (), "\"proto\":2")
 		       && has (r.last (), "\"version\":\"0.4.2\"") && has (r.last (), "\"window\":4"));
 		CHECK (wsjson::valid_object (r.last ().data (), r.last ().size ()));
 		// a ping, an unknown type, a request without an id
@@ -279,8 +284,8 @@ static void test_session ()
 		CHECK (r.msg ("{\"type\":\"nope\",\"id\":2}") == 0 && has (r.last (), "\"code\":404"));
 		CHECK (r.msg ("{\"type\":\"ping\"}") == 0 && has (r.last (), "\"type\":\"error\""));
 		// sub: status now, later names, unknown names; ms clamped
-		CHECK (r.msg ("{\"type\":\"sub\",\"id\":3,\"payload\":{\"topics\":[\"status\",\"scenes\",\"zzz\"],\"ms\":10}}") == 0);
-		CHECK (has (r.last (), "\"topics\":[\"status\"],\"later\":[\"scenes\"],\"unknown\":[\"zzz\"],\"ms\":250"));
+		CHECK (r.msg ("{\"type\":\"sub\",\"id\":3,\"payload\":{\"topics\":[\"status\",\"mods\",\"zzz\"],\"ms\":10}}") == 0);
+		CHECK (has (r.last (), "\"topics\":[\"status\"],\"later\":[\"mods\"],\"unknown\":[\"zzz\"],\"denied\":[],\"ms\":250"));
 		CHECK (r.s->subscribed (wsproto::kStatus) && r.s->interval (wsproto::kStatus) == 250);
 		CHECK (wsjson::valid_object (r.last ().data (), r.last ().size ()));
 		size_t n0 = r.f.sent.size ();
@@ -362,22 +367,23 @@ static void test_session ()
 		CHECK (has (q.last (), "\"code\":429"));
 	}
 	{	// topics: only the served ones in the hello, the rest "later"; each topic's own range and silence gap
-		Rig r (8192, 1u << wsproto::kLevels);
-		CHECK (has (r.f.sent[0], "\"topics\":[\"status\",\"levels\"]") && has (r.f.sent[0], "\"later\":[\"seq\",\"seqpos\",\"log\",\"voices\",\"spectrum\",\"usbMode\""));
-		CHECK (has (r.f.sent[0], "\"rates\":{\"status\":[250,1000],\"levels\":[33,40]}"));
+		Rig r (8192, 1u << wsproto::kClock);
+		CHECK (has (r.f.sent[0], "\"topics\":[\"status\",\"clock@0\",\"clock@1\"]") && has (r.f.sent[0], "\"later\":[\"log\",\"boxes\",\"box\",\"mods\"]"));
+		CHECK (has (r.f.sent[0], "\"slots\":2,\"perBox\":[\"clock\"]"));
+		CHECK (has (r.f.sent[0], "\"rates\":{\"status\":[250,1000],\"clock\":[33,100]}"));
 		CHECK (wsjson::valid_object (r.f.sent[0].data (), r.f.sent[0].size ()));
-		r.msg ("{\"type\":\"sub\",\"id\":1,\"payload\":{\"topics\":[\"levels\",\"seq\"],\"ms\":1}}");
-		CHECK (has (r.last (), "\"topics\":[\"levels\"],\"later\":[\"seq\"],\"unknown\":[],\"ms\":33"));
-		CHECK (r.s->interval (wsproto::kLevels) == 33);
+		r.msg ("{\"type\":\"sub\",\"id\":1,\"payload\":{\"topics\":[\"clock@1\",\"box@0\"],\"ms\":1}}");
+		CHECK (has (r.last (), "\"topics\":[\"clock@1\"],\"later\":[\"box@0\"],\"unknown\":[],\"denied\":[],\"ms\":33"));
+		CHECK (r.s->interval (wsproto::kClock, 1) == 33 && !r.s->subscribed (wsproto::kClock, 0));
 		r.s->tick (0);
-		CHECK (has (r.last (), "\"topic\":\"levels\",\"seq\":1,\"payload\":{\"x\":1}"));
+		CHECK (has (r.last (), "\"topic\":\"clock@1\",\"box\":1,\"seq\":1,\"payload\":{\"slot\":1,\"v\":0}"));
 		r.msg ("{\"type\":\"ack\",\"seq\":1}");
 		for (uint32_t t = 33; t < 1000; t += 33) r.s->tick (t);	// unchanged: silent up to its 1 s gap
 		CHECK (r.s->seq () == 1);
 		r.s->tick (1030);
 		CHECK (r.s->seq () == 2);
-		r.msg ("{\"type\":\"sub\",\"id\":2,\"payload\":{\"topics\":[\"levels\"]}}");
-		CHECK (r.s->interval (wsproto::kLevels) == 40);			// no ms: the topic's default
+		r.msg ("{\"type\":\"sub\",\"id\":2,\"payload\":{\"topics\":[\"clock@1\"]}}");
+		CHECK (r.s->interval (wsproto::kClock, 1) == 100);		// no ms: the topic's default
 	}
 	{	// a full send queue holds pushes back like a full window; pings are charged to the bucket
 		Rig r;
@@ -449,7 +455,7 @@ static void test_soon ()
 static void test_cmd_policy ()
 {
 	CHECK (webcmd::refused ("notes=1", false, false) == 0);
-	CHECK (webcmd::refused ("seqed=nsel:0:4:60:1", true, false) == 0 && webcmd::refused ("seqed=nedit:0:0:1", true, false) == 0);	// NOTE EDIT from the page
+	CHECK (webcmd::refused ("clock", true, false) == 0 && webcmd::refused ("rui=on", true, false) == 0);
 	CHECK (webcmd::refused ("wifi=join:a:b", true, false) == 0);
 	CHECK (webcmd::refused ("wifi=join:a:b", false, false) != 0);
 	// box=S:<command> (the console's box selector) is judged by its command: no way round the list
@@ -467,128 +473,109 @@ static void test_cmd_policy ()
 	CHECK (webcmd::refused ("usbmode=overbridge", true, false) == 0);	// web.cpp's strict origin check, not this list
 }
 
-static void test_topics ()
+// Per-box topics (port plan S8i): "<topic>@<slot>" names, the bare name for every slot, each slot pushed on its own with
+// its own seq and its own changes, both slots alike; the scope hook (S8j); a command's payload.box
+static void test_per_box ()
 {
-	// the sequencer view: valid JSON, notes as arrays, only busy steps listed
-	sidecar_seq_view_t *v = new sidecar_seq_view_t ();
-	char *buf = new char[64 * 1024];
-	CHECK (seqjson::view (*v, buf, 64 * 1024) > 0 && std::string (buf) == "{\"valid\":false}");
-	v->valid = 1; v->track = 8; v->tracks[0] = 8; v->tracks[1] = 9; v->tracks[2] = v->tracks[3] = -1;
-	v->pattern = 3; strcpy (v->project, "SHARED \"SET\""); strcpy (v->machine, "6-OP FM");
-	v->length = 32; v->npages = 2; v->transport = 1; v->bpm10 = 1200; v->gen = 7;
-	strcpy (v->chord[0], "OFF"); strcpy (v->chord[1], "MAJ");
-	v->n = 2;
-	v->note[0] = {0, -12, 60, 100, 0, 96};
-	v->note[1] = {5, 0, 64, 90, 2, 48};
-	v->locks[5] = 3; v->fx_val[9] = -4;
-	size_t n = seqjson::view (*v, buf, 64 * 1024);
-	CHECK (n > 0 && wsjson::valid_object (buf, n));
-	std::string s (buf, n);
-	CHECK (has (s, "\"project\":\"SHARED \\\"SET\\\"\""));
-	CHECK (has (s, "\"notes\":[[0,-12,60,100,96,0],[5,0,64,90,48,2]]"));
-	CHECK (has (s, "\"steps\":[[5,3,0,0,0,0,0,0,0,0],[9,0,0,0,0,0,0,-4,0,0]]"));
-	CHECK (has (s, "\"tracks\":[8,9,-1,-1]") && has (s, "\"bpm10\":1200"));
-	// the worst case fits the connection's buffer (web_ws.h kOutMax)
-	v->n = SEQED_NOTES; v->length = SEQED_STEPS;
-	for (int k = 0; k < SEQED_NOTES; k++) v->note[k] = {(unsigned short) (k % 128), -96, 127, 127, 3, 65535};
-	for (int k = 0; k < SEQED_STEPS; k++) { v->locks[k] = 12; v->cond[k] = 1; v->xstep[k] = 31; v->rt_cnt[k] = 8; v->rt_mode[k] = 3; v->fx_cmd[k] = 15; v->fx_val[k] = -128; v->lcond[k] = 64; v->arpl[k] = 65535; }
-	n = seqjson::view (*v, buf, 40 * 1024);
-	CHECK (n > 0 && wsjson::valid_object (buf, n));
-	CHECK (seqjson::pos (12345, 8, 1, 3, 1200, buf, 100) > 0 && std::string (buf) == "{\"pos\":12345,\"track\":8,\"transport\":1,\"pattern\":3,\"bpm10\":1200}");
-	CHECK (seqjson::pos (-1, -1, 0, -1, 0, buf, 100) > 0 && std::string (buf) == "{\"pos\":-1,\"track\":-1,\"transport\":0,\"pattern\":-1,\"bpm10\":0}");
-	CHECK (seqjson::view (*v, buf, 100) == 0);		// does not fit: 0
-	delete v;
-
-	// the peak fan: each reader gets every peak once
-	peakfan::Fan *f = new peakfan::Fan ();
-	float pk[8][2] = {}, out[8][2];
-	pk[2][1] = 0.5f;
-	f->feed_voices (pk);
-	f->feed_master (0.25f);
-	f->take_voices (peakfan::kDisplay, out);
-	CHECK (out[2][1] == 0.5f);
-	f->take_voices (peakfan::kDisplay, out);
-	CHECK (out[2][1] == 0.0f);				// taken
-	f->take_voices (peakfan::kWeb, out);
-	CHECK (out[2][1] == 0.5f);				// the web's share was not stolen
-	pk[2][1] = 0.1f;
-	f->feed_voices (pk);
-	pk[2][1] = 0.3f;
-	f->feed_voices (pk);
-	f->take_voices (peakfan::kWeb, out);
-	CHECK (out[2][1] == 0.3f);				// the max since the last take
-	CHECK (f->take_master (peakfan::kStats) == 0.25f && f->take_master (peakfan::kStats) == 0.0f && f->take_master (peakfan::kWeb) == 0.25f);
-	delete f;
-
-	// levels and log payloads
-	float vp[8][2] = {{0.1f, 0.2f}, {1.5f, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0.0005f, 0}};
-	n = wstopics::levels (vp, nullptr, nullptr, 0.625f, buf, 1000);
-	CHECK (n > 0 && wsjson::valid_object (buf, n));
-	CHECK (std::string (buf) == "{\"master\":[0.625,0.625],\"strips\":[0.200,1.000,0.000,0.000,0.000,0.000,0.000,0.001,null,null,null,0.625]}");
+	const unsigned kAll = 1u << wsproto::kLog | 1u << wsproto::kBoxList | 1u << wsproto::kBox | 1u << wsproto::kClock;
 	{
-		const float trk[8] = {0.5f, 0, 0.25f, 0, 0, 0, 0, 0}, bus[3] = {0.125f, 2.0f, 0};
-		n = wstopics::levels (vp, trk, bus, 0.625f, buf, 1000);
-		CHECK (std::string (buf) == "{\"master\":[0.625,0.625],\"strips\":[0.500,1.000,0.250,0.000,0.000,0.000,0.000,0.001,0.125,1.000,0.000,0.625]}");
-		peakfan::Fan *g = new peakfan::Fan;
-		const float x1[11] = {0.1f, 0, 0, 0, 0, 0, 0, 0, 0.3f, 0, 0}, x2[3] = {0.2f, 0, 0};
-		g->feed_extra (x1, 0, 11);
-		g->feed_extra (x2, 8, 3);
-		float o[11];
-		g->take_extra (peakfan::kWeb, o);
-		CHECK (o[0] == 0.1f && o[8] == 0.3f);
-		g->take_extra (peakfan::kWeb, o);
-		CHECK (o[0] == 0.0f && o[8] == 0.0f);
-		g->take_extra (peakfan::kWeb2, o);
-		CHECK (o[8] == 0.3f);			// the other connection's share is its own
-		delete g;
+		Rig r (8192, kAll);
+		CHECK (has (r.f.sent[0], "\"topics\":[\"status\",\"log\",\"boxes\",\"box@0\",\"box@1\",\"clock@0\",\"clock@1\"]"));
+		CHECK (has (r.f.sent[0], "\"later\":[\"mods\"]") && has (r.f.sent[0], "\"perBox\":[\"box\",\"clock\"]"));
+		// names: bare = both slots; an '@' on a topic that is one per Pi, a slot out of range, junk after it: unknown
+		CHECK (r.msg ("{\"type\":\"sub\",\"id\":1,\"payload\":{\"topics\":[\"box\",\"boxes\",\"status@0\",\"clock@2\",\"clock@1x\",\"clock@\",\"mods@0\"]}}") == 0);
+		CHECK (has (r.last (), "\"topics\":[\"box@0\",\"box@1\",\"boxes\"],\"later\":[],\"unknown\":[\"status@0\",\"clock@2\",\"clock@1x\",\"clock@\",\"mods@0\"]"));
+		CHECK (r.s->subscribed (wsproto::kBox, 0) && r.s->subscribed (wsproto::kBox, 1) && r.s->subscribed (wsproto::kBoxList));
+		r.s->tick (0);					// three pushes, each its own instance
+		CHECK (r.s->seq () == 3);
+		CHECK (has (r.f.sent[r.f.sent.size () - 3], "\"topic\":\"boxes\",\"seq\":1,"));
+		CHECK (!has (r.f.sent[r.f.sent.size () - 3], "\"box\":"));	// a topic that is one per Pi carries no box
+		CHECK (has (r.f.sent[r.f.sent.size () - 2], "\"topic\":\"box@0\",\"box\":0,\"seq\":2,\"payload\":{\"slot\":0,"));
+		CHECK (has (r.last (), "\"topic\":\"box@1\",\"box\":1,\"seq\":3,\"payload\":{\"slot\":1,"));
+		for (const std::string &m : r.f.sent) CHECK (wsjson::valid_object (m.data (), m.size ()));
+		r.msg ("{\"type\":\"ack\",\"seq\":3}");
+		// slot 1 changes: only box@1 goes out; then slot 0 alone: only box@0 (no slot is the other's)
+		r.f.perbox[1] = 5;
+		r.s->tick (1000);
+		CHECK (r.s->seq () == 4 && has (r.last (), "\"topic\":\"box@1\",\"box\":1,\"seq\":4,\"payload\":{\"slot\":1,\"v\":5}"));
+		r.f.perbox[0] = 7;
+		r.s->tick (2000);
+		CHECK (r.s->seq () == 5 && has (r.last (), "\"topic\":\"box@0\",\"box\":0,\"seq\":5,\"payload\":{\"slot\":0,\"v\":7}"));
+		// each slot builds with its own slot number, the Pi-wide topic with -1
+		bool b0 = false, b1 = false, bl = false;
+		for (const std::string &b : r.f.builds) { b0 |= b == "box@0"; b1 |= b == "box@1"; bl |= b == "boxes@-1"; }
+		CHECK (b0 && b1 && bl);
+		// each slot keeps its own interval
+		r.msg ("{\"type\":\"sub\",\"id\":2,\"payload\":{\"topics\":[\"clock@0\"],\"ms\":40}}");
+		r.msg ("{\"type\":\"sub\",\"id\":3,\"payload\":{\"topics\":[\"clock@1\"],\"ms\":500}}");
+		CHECK (r.s->interval (wsproto::kClock, 0) == 40 && r.s->interval (wsproto::kClock, 1) == 500);
+		// unsub one slot: the other stays
+		r.msg ("{\"type\":\"unsub\",\"id\":4,\"payload\":{\"topics\":[\"box@0\"]}}");
+		CHECK (!r.s->subscribed (wsproto::kBox, 0) && r.s->subscribed (wsproto::kBox, 1));
+		CHECK (has (r.last (), "\"topics\":[\"box@0\"],\"later\":[],\"unknown\":[]}"));
+		r.msg ("{\"type\":\"unsub\",\"id\":5,\"payload\":{\"topics\":[\"clock\"]}}");	// bare: both
+		CHECK (!r.s->subscribed (wsproto::kClock, 0) && !r.s->subscribed (wsproto::kClock, 1));
 	}
+	{	// the scope (Host::allow, S8j): a connection that may see slot 1 only, nothing one per Pi
+		Rig r (8192, kAll, true);
+		r.f.piwide = false;
+		r.f.boxes = 2;
+		r.msg ("{\"type\":\"sub\",\"id\":1,\"payload\":{\"topics\":[\"clock\",\"status\",\"box@0\",\"box@1\"]}}");
+		CHECK (has (r.last (), "\"topics\":[\"clock@1\",\"box@1\"],\"later\":[],\"unknown\":[],\"denied\":[\"clock@0\",\"status\",\"box@0\"]"));
+		CHECK (!r.s->subscribed (wsproto::kClock, 0) && !r.s->subscribed (wsproto::kStatus) && r.s->subscribed (wsproto::kBox, 1));
+		r.s->tick (0);
+		for (const std::string &b : r.f.builds) CHECK (b == "clock@1" || b == "box@1");	// nothing outside the scope is built
+	}
+	{	// cmd payload.box: run as box=S:<c>, judged by web_cmd.h with its prefix; a bad slot, or box= twice: 400
+		Rig r (8192, kAll);
+		r.msg ("{\"type\":\"auth\",\"id\":1,\"payload\":{\"token\":\"00112233445566778899aabbccddeeff\"}}");
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":2,\"payload\":{\"c\":\"clock\",\"box\":1}}") == 0 && has (r.last (), "\"id\":2,\"ok\":true"));
+		CHECK (r.f.cmds.back () == "box=1:clock");
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":3,\"payload\":{\"c\":\"clock\",\"box\":0}}") == 0 && r.f.cmds.back () == "box=0:clock");
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":4,\"payload\":{\"c\":\"clock\"}}") == 0 && r.f.cmds.back () == "clock");
+		size_t n = r.f.cmds.size ();
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":5,\"payload\":{\"c\":\"clock\",\"box\":2}}") == 0 && has (r.last (), "\"code\":400"));
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":6,\"payload\":{\"c\":\"clock\",\"box\":\"a4\"}}") == 0 && has (r.last (), "\"code\":400"));
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":7,\"payload\":{\"c\":\"box=0:clock\",\"box\":1}}") == 0 && has (r.last (), "given twice"));
+		CHECK (r.f.cmds.size () == n);				// none of those reached the console
+		CHECK (r.msg ("{\"type\":\"cmd\",\"id\":8,\"payload\":{\"c\":\"midibridge=on\",\"box\":1}}") == 0 && has (r.last (), "\"code\":403"));
+	}
+}
+
+static void test_payloads ()
+{
+	char buf[1024];
+	size_t n = wstopics::clock (12, 1, 3, 1205, 4096, buf, sizeof buf);
+	CHECK (n > 0 && wsjson::valid_object (buf, n));
+	CHECK (std::string (buf) == "{\"tracks\":12,\"transport\":1,\"pattern\":3,\"bpm10\":1205,\"ticks\":4096}");
+	n = wstopics::clock (0, 0, -1, 0, 0, buf, sizeof buf);
+	CHECK (std::string (buf) == "{\"tracks\":0,\"transport\":0,\"pattern\":-1,\"bpm10\":0,\"ticks\":0}");
+	CHECK (wstopics::clock (12, 1, 3, 1205, 4096, buf, 20) == 0);	// does not fit
 	const char t[] = "a \"b\"\\\n\x01\xe9z";
 	n = wstopics::log (100, 109, true, t, sizeof t - 1, buf, 1000);
 	CHECK (n > 0 && wsjson::valid_object (buf, n));
 	CHECK (std::string (buf) == "{\"from\":100,\"to\":109,\"gap\":true,\"text\":\"a \\\"b\\\"\\\\\\n\\u0001?z\"}");
 	CHECK (wstopics::log (0, 5, false, "hello", 5, buf, 20) == 0);	// does not fit
-	delete[] buf;
+	char Name[24];
+	int box;
+	CHECK (std::string (wsproto::Session::name (wsproto::kClock, 1, Name)) == "clock@1");
+	CHECK (std::string (wsproto::Session::name (wsproto::kStatus, -1, Name)) == "status");
+	CHECK (wsproto::Session::parse ("box@1", &box) == wsproto::kBox && box == 1);
+	CHECK (wsproto::Session::parse ("box", &box) == wsproto::kBox && box == -1);
+	CHECK (wsproto::Session::parse ("log@0", &box) == -1 && wsproto::Session::parse ("bo", &box) == -1 && wsproto::Session::parse ("boxes@1", &box) == -1);
 }
 
-
-static void test_voices_and_next ()
+static void test_next ()
 {
-	char buf[4096];
-	sidecar_voice_view_t *v = new sidecar_voice_view_t;
-	memset (v, 0, sizeof *v);
-	size_t n = voicejson::view (*v, buf, sizeof buf);
-	CHECK (std::string (buf, n) == "{\"valid\":false}");
-	v->valid = 1; v->track = 2; v->machine = -1; v->sidecar = 1;
-	memcpy (v->name, "FM \"X\"         Z", 16);			// not terminated: 16 characters at most
-	for (int k = 0; k < 8; k++) v->val[k] = (unsigned char) (k * 10);
-	memcpy (v->label[0], "LEV", 4); memcpy (v->label[1], "TUNE!", 5);
-	v->pattern = 3; v->steps = 2; v->locks[1] = 4; v->trig[0] = 1;
-	v->mode = SVV_FM; v->fm_alg = 4; v->fm_fb = 7; v->fm_car = 5; v->fm_fb_src = -1; v->fm_col[0] = -2;
-	memcpy (v->fm_freq[0], "1.00", 5);
-	v->gen = 99;
-	n = voicejson::view (*v, buf, sizeof buf);
-	CHECK (n > 0 && wsjson::valid_object (buf, n));
-	CHECK (has (buf, "\"track\":2,\"machine\":-1,\"sidecar\":true,\"name\":\"FM \\\"X\\\"         Z\""));
-	CHECK (has (buf, "\"val\":[0,10,20,30,40,50,60,70],\"label\":[\"LEV\",\"TUNE!\",\"\""));
-	CHECK (has (buf, "\"pattern\":3,\"locks\":[0,4],\"trig\":[1,0],\"mode\":\"fm\",\"fm\":{\"name\":\"\",\"alg\":4,\"fb\":7"));
-	CHECK (has (buf, "\"col\":[-2,0,0,0,0,0]") && has (buf, "\"fbSrc\":-1") && has (buf, "\"freq\":[\"1.00\",\"\""));
-	CHECK (has (buf, "\"gen\":99}"));
-	v->mode = SVV_MULTI; v->ms_nz = 99; v->steps = 999;		// clamped
-	n = voicejson::view (*v, buf, sizeof buf);
-	CHECK (n > 0 && wsjson::valid_object (buf, n) && has (buf, "\"multi\":{\"inst\":\"\",\"ready\":false"));
-	v->mode = SVV_DAISY; v->dz_n = 2; v->dz_ratio[1] = 271;
-	n = voicejson::view (*v, buf, sizeof buf);
-	CHECK (has (buf, "\"daisy\":{\"model\":0,\"ratio\":[0,271],\"ring\":[0,0]}"));
-	CHECK (voicejson::view (*v, buf, 40) == 0);			// does not fit
-	delete v;
-
 	// /next from the card
 	char p[160];
 	CHECK (webnext::path ("/next", p, sizeof p) && std::string (p) == "SD:/.sidecar/www-next/index.html");
 	CHECK (webnext::path ("/next/", p, sizeof p) && std::string (p) == "SD:/.sidecar/www-next/index.html");
 	CHECK (webnext::path ("/next/assets/index-Ab_9.js", p, sizeof p) && std::string (p) == "SD:/.sidecar/www-next/assets/index-Ab_9.js");
+	CHECK (webnext::path ("/next/modsx.js", p, sizeof p) && webnext::path ("/next/a/mods/b.js", p, sizeof p));
 	const char *bad[] = {"/nextx", "/nex", "/next/../x", "/next/a/../b", "/next/.hidden", "/next/a//b", "/next/a/", "/next//a",
-			     "/next/a b", "/next/a%2e", "/next/a?x=1", "/next/a\\b", "/fs/x", "/"};
+			     "/next/a b", "/next/a%2e", "/next/a?x=1", "/next/a\\b", "/fs/x", "/",
+			     "/next/mods", "/next/mods/x/index.html"};	// /next/mods/: S8j's, never the app's folder
 	for (const char *b : bad) CHECK (!webnext::path (b, p, sizeof p));
 	std::string longp = "/next/" + std::string (121, 'a');
 	CHECK (!webnext::path (longp.c_str (), p, sizeof p));
@@ -611,8 +598,9 @@ int main ()
 	test_session ();
 	test_soon ();
 	test_cmd_policy ();
-	test_topics ();
-	test_voices_and_next ();
+	test_per_box ();
+	test_payloads ();
+	test_next ();
 	printf ("test_ws: OK\n");
 	return 0;
 }

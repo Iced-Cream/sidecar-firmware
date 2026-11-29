@@ -274,7 +274,7 @@ bool sysex(int box, const uint8_t* m, int n) {
       for (int i = 3; i < bn; ++i) name[k++] = (char)b[i];
       name[k] = 0;
       const BlockInfo* info = find(name);
-      if (!info || (info->owner != -1 && info->owner != kv::owner_key(box, owner))) return refuse(B, seq, owner, kUnknown);
+      if (!info || !may_place(info, kv::owner_key(box, owner))) return refuse(B, seq, owner, kUnknown);
       if (!info->make) return refuse(B, seq, owner, kBad);   // POLY: CHAIN only
       if (!slot_mem(box, 0)) return refuse(B, seq, owner, kFull);
       int slot = free_slot(B, want);
@@ -307,7 +307,7 @@ bool sysex(int box, const uint8_t* m, int n) {
         name[b[i]] = 0;
         i += 1 + b[i];
         const BlockInfo* info = find(name);
-        if (!info || (info->owner != -1 && info->owner != kv::owner_key(box, owner))) return refuse(B, seq, owner, kUnknown);
+        if (!info || !may_place(info, kv::owner_key(box, owner))) return refuse(B, seq, owner, kUnknown);
         if (!info->make) return refuse(B, seq, owner, kBad);   // POLY in POLY
         sp.blk[k] = info;
       }

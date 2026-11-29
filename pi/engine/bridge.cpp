@@ -36,6 +36,7 @@
 #include "spsc.h"
 #include "store/store.h"
 #include "usbaout/usbaout.h"
+#include "ws_topics.h"   // the /ws clock@S payload (S8i)
 
 namespace core {
 void link_reset(const char* why);   // core/generic/generic.cpp: the clock, the slots and the listeners reset
@@ -532,8 +533,8 @@ int generic_json(char* out, int cap) {
   for (int i = 0; core::code::blob(i, &bv); ++i) {
     char hx[17];
     core::lib::hex(bv.hash, 8, hx);
-    m = sniprintf(out + n, cap - n, "%s[\"%s\",\"%s\",%d,%d,%lu]", i ? "," : "", bv.name, hx, bv.owner, bv.users,
-                  (unsigned long)bv.bytes);
+    m = sniprintf(out + n, cap - n, "%s[\"%s\",\"%s\",%d,%d,%lu,%d]", i ? "," : "", bv.name, hx, bv.owner, bv.users,
+                  (unsigned long)bv.bytes, bv.owner1);   // owner: box 0's key; the last: box 1's (-1 none)
     if (m <= 0 || m >= cap - n) return 0;
     n += m;
   }
@@ -588,61 +589,104 @@ int transport_slot(int t) { return core::device::route_of(t); }
 
 // /status "boxes" (S8): one entry a slot, every service's state for that box in the same shape whichever slot it is (the
 // older members keep slot 0's or the base box's at the top and the other's under "slot1"). Plain reads (core 0, a web task).
+// One slot's /status "boxes" entry (S8), also the /ws topic box@k (S8i): the same function, so the two never differ
+int box_json(int k, char* out, int cap, const char* stream, bool rytm, int bridge_slot) {
+  if (k < 0 || k >= core::device::kLinks || cap <= 0) return 0;
+  const core::device::Link& l = core::device::g_links[k];
+  const core::device::Profile* p = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+  const bool presumed = p && l.presumed;
+  if (presumed && !rytm) p = nullptr;   // (slot 0 presumed the Rytm's at boot: shown once a Rytm is seen)
+  const char* st = p ? __atomic_load_n(&l.state, __ATOMIC_RELAXED) : nullptr;
+  const char* word = p ? core::device::short_name(*p) : nullptr;
+  int tr = -1;
+  for (int t = 0; t < core::device::kLinks; ++t)
+    if (core::device::route_of(t) == k) tr = t;
+  char b[24], q[48], u[9], lb[32], pn[core::kv::link::kNameMax + 1], cl[core::screen::kNameLen * 2 + 2];
+  json_name(b, sizeof b, word);
+  json_name(q, sizeof q, p ? p->name : nullptr);
+  if (p && l.uid) core::device::uid_text(l.uid, u);
+  json_name(lb, sizeof lb, p && l.label[0] ? l.label : nullptr);
+  uint32_t pid = 0;
+  json_name(pn, sizeof pn, core::kv::link::project_name(k, &pid));
+  const core::clock::Clock& c = core::clock::slot(k);
+  const core::screen::View sv = core::screen::view(k);
+  json_name(cl, sizeof cl, sv.client);
+  const core::kv::link::StoreStats ks = core::kv::link::store_stats(k);
+  const core::locks::Stats lk = core::locks::stats(k);
+  const core::route::Stats rs = core::route::stats(k);
+  const core::dsp::Stats ds = core::dsp::stats(k);
+  int procs = 0;
+  for (int i = 0; i < core::proc::kSlots; ++i) procs += core::proc::slot(k, i) != nullptr;
+  const auto qs = [](const char* v) { return v && v[0] ? "\"" : ""; };
+  const auto vs = [](const char* v) { return v && v[0] ? v : "null"; };
+  const int w = sniprintf(out, cap,
+                    "{\"slot\":%d,\"box\":%s%s%s,\"name\":%s%s%s,\"uid\":%s%s%s,\"label\":%s%s%s,\"folder\":%s%s%s,"
+                    "\"stream\":%s%s%s,\"base\":%s,\"presumed\":%s,\"transport\":%d,\"midibridge\":%s,"
+                    "\"clock\":{\"tracks\":%d,\"transport\":%d,\"pattern\":%d,\"bpm10\":%d,\"ticks\":%lu},"
+                    "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"stack\":%s,\"top\":%d,\"registered\":%d,\"caps\":%d,"
+                    "\"keys\":%u,\"panel\":\"%s\",\"encoders\":%d,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu},"
+                    "\"kv\":{\"project\":%lu,\"name\":%s%s%s,\"records\":%d,\"hellos\":%lu},\"locks\":{\"sets\":%d},"
+                    "\"route\":{\"open\":%d},\"dsp\":{\"used\":%d},\"proc\":{\"used\":%d}}",
+                    k, qs(word), vs(word ? b : nullptr), qs(word), qs(p ? q : nullptr), vs(p ? q : nullptr),
+                    qs(p ? q : nullptr), qs(p && l.uid ? u : nullptr), vs(p && l.uid ? u : nullptr), qs(p && l.uid ? u : nullptr),
+                    qs(lb), vs(lb), qs(lb), p ? "\"" : "", p ? (st ? st : "/.rytm") : "null", p ? "\"" : "",
+                    qs(stream), vs(stream), qs(stream), core::device::g_base == &l ? "true" : "false",
+                    presumed ? "true" : "false", tr, bridge_slot == k ? "true" : "false", c.tracks(), (int)c.transport(),
+                    c.pattern(), (int)(c.bpm() * 10.0 + 0.5), (unsigned long)c.stats().ticks, sv.open ? "true" : "false",
+                    qs(cl), vs(cl), qs(cl), sv.stack ? "true" : "false", sv.top == core::screen::kNone ? -1 : (int)sv.top,
+                    sv.registered, sv.caps, (unsigned)sv.keys_table, core::screen::panel_of(k).name,
+                    (int)core::screen::panel_of(k).encoders, (unsigned long)sv.hellos, (unsigned long)sv.frames,
+                    (unsigned long)sv.popups, (unsigned long)ks.project, qs(pn), vs(pn), qs(pn), ks.records,
+                    (unsigned long)ks.hellos, lk.sets, rs.open, ds.used, procs);
+  return w > 0 && w < cap ? w : 0;
+}
 int boxes_json(char* out, int cap, const char* const stream[2], bool rytm, int bridge_slot) {
   int n = sniprintf(out, cap, "\"boxes\":[");
   if (n <= 0 || n >= cap) return 0;
   for (int k = 0; k < core::device::kLinks; ++k) {
-    const core::device::Link& l = core::device::g_links[k];
-    const core::device::Profile* p = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
-    const bool presumed = p && l.presumed;
-    if (presumed && !rytm) p = nullptr;   // (slot 0 presumed the Rytm's at boot: shown once a Rytm is seen)
-    const char* st = p ? __atomic_load_n(&l.state, __ATOMIC_RELAXED) : nullptr;
-    const char* word = p ? core::device::short_name(*p) : nullptr;
-    int tr = -1;
-    for (int t = 0; t < core::device::kLinks; ++t)
-      if (core::device::route_of(t) == k) tr = t;
-    char b[24], q[48], u[9], lb[32], pn[core::kv::link::kNameMax + 1], cl[core::screen::kNameLen * 2 + 2];
-    json_name(b, sizeof b, word);
-    json_name(q, sizeof q, p ? p->name : nullptr);
-    if (p && l.uid) core::device::uid_text(l.uid, u);
-    json_name(lb, sizeof lb, p && l.label[0] ? l.label : nullptr);
-    uint32_t pid = 0;
-    json_name(pn, sizeof pn, core::kv::link::project_name(k, &pid));
-    const core::clock::Clock& c = core::clock::slot(k);
-    const core::screen::View sv = core::screen::view(k);
-    json_name(cl, sizeof cl, sv.client);
-    const core::kv::link::StoreStats ks = core::kv::link::store_stats(k);
-    const core::locks::Stats lk = core::locks::stats(k);
-    const core::route::Stats rs = core::route::stats(k);
-    const core::dsp::Stats ds = core::dsp::stats(k);
-    int procs = 0;
-    for (int i = 0; i < core::proc::kSlots; ++i) procs += core::proc::slot(k, i) != nullptr;
-    const auto qs = [](const char* v) { return v && v[0] ? "\"" : ""; };
-    const auto vs = [](const char* v) { return v && v[0] ? v : "null"; };
-    int w = sniprintf(out + n, cap - n,
-                      "%s{\"slot\":%d,\"box\":%s%s%s,\"name\":%s%s%s,\"uid\":%s%s%s,\"label\":%s%s%s,\"folder\":%s%s%s,"
-                      "\"stream\":%s%s%s,\"base\":%s,\"presumed\":%s,\"transport\":%d,\"midibridge\":%s,"
-                      "\"clock\":{\"tracks\":%d,\"transport\":%d,\"pattern\":%d,\"bpm10\":%d,\"ticks\":%lu},"
-                      "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"stack\":%s,\"top\":%d,\"registered\":%d,\"caps\":%d,"
-                      "\"keys\":%u,\"panel\":\"%s\",\"encoders\":%d,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu},"
-                      "\"kv\":{\"project\":%lu,\"name\":%s%s%s,\"records\":%d,\"hellos\":%lu},\"locks\":{\"sets\":%d},"
-                      "\"route\":{\"open\":%d},\"dsp\":{\"used\":%d},\"proc\":{\"used\":%d}}",
-                      k ? "," : "", k, qs(word), vs(word ? b : nullptr), qs(word), qs(p ? q : nullptr), vs(p ? q : nullptr),
-                      qs(p ? q : nullptr), qs(p && l.uid ? u : nullptr), vs(p && l.uid ? u : nullptr), qs(p && l.uid ? u : nullptr),
-                      qs(lb), vs(lb), qs(lb), p ? "\"" : "", p ? (st ? st : "/.rytm") : "null", p ? "\"" : "",
-                      qs(stream[k]), vs(stream[k]), qs(stream[k]), core::device::g_base == &l ? "true" : "false",
-                      presumed ? "true" : "false", tr, bridge_slot == k ? "true" : "false", c.tracks(), (int)c.transport(),
-                      c.pattern(), (int)(c.bpm() * 10.0 + 0.5), (unsigned long)c.stats().ticks, sv.open ? "true" : "false",
-                      qs(cl), vs(cl), qs(cl), sv.stack ? "true" : "false", sv.top == core::screen::kNone ? -1 : (int)sv.top,
-                      sv.registered, sv.caps, (unsigned)sv.keys_table, core::screen::panel_of(k).name,
-                      (int)core::screen::panel_of(k).encoders, (unsigned long)sv.hellos, (unsigned long)sv.frames,
-                      (unsigned long)sv.popups, (unsigned long)ks.project, qs(pn), vs(pn), qs(pn), ks.records,
-                      (unsigned long)ks.hellos, lk.sets, rs.open, ds.used, procs);
-    if (w <= 0 || w >= cap - n) return 0;
+    if (k) { if (n + 1 >= cap) return 0; out[n++] = ','; out[n] = 0; }
+    const int w = box_json(k, out + n, cap - n, stream[k], rytm, bridge_slot);
+    if (w <= 0) return 0;
     n += w;
   }
   int w = sniprintf(out + n, cap - n, "]");
   return w > 0 && w < cap - n ? n + w : 0;
+}
+// /ws "boxes" (S8i): which box holds each slot, {"slots":[{"slot","box","name","uid","label","folder"} or null, ...]}; a
+// small topic a client watches to learn which box@S / clock@S are worth showing. Plain reads (core 0, a web task)
+int box_list_json(char* out, int cap, bool rytm) {
+  int n = sniprintf(out, cap, "{\"slots\":[");
+  if (n <= 0 || n >= cap) return 0;
+  for (int k = 0; k < core::device::kLinks; ++k) {
+    const core::device::Link& l = core::device::g_links[k];
+    const core::device::Profile* p = __atomic_load_n(&l.held, __ATOMIC_RELAXED);
+    if (p && l.presumed && !rytm) p = nullptr;   // as boxes_json: slot 0 presumed the Rytm's, shown once a Rytm is seen
+    int w;
+    if (!p) {
+      w = sniprintf(out + n, cap - n, "%snull", k ? "," : "");
+    } else {
+      const char* st = __atomic_load_n(&l.state, __ATOMIC_RELAXED);
+      char b[24], q[48], u[9] = "", lb[32];
+      json_name(b, sizeof b, core::device::short_name(*p));
+      json_name(q, sizeof q, p->name);
+      if (l.uid) core::device::uid_text(l.uid, u);
+      json_name(lb, sizeof lb, l.label[0] ? l.label : nullptr);
+      w = sniprintf(out + n, cap - n, "%s{\"slot\":%d,\"box\":\"%s\",\"name\":\"%s\",\"uid\":%s%s%s,\"label\":%s%s%s,\"folder\":\"%s\"}",
+                    k ? "," : "", k, b, q, u[0] ? "\"" : "", u[0] ? u : "null", u[0] ? "\"" : "", lb[0] ? "\"" : "",
+                    lb[0] ? lb : "null", lb[0] ? "\"" : "", st ? st : "/.rytm");
+    }
+    if (w <= 0 || w >= cap - n) return 0;
+    n += w;
+  }
+  int w = sniprintf(out + n, cap - n, "]}");
+  return w > 0 && w < cap - n ? n + w : 0;
+}
+// /ws clock@k (S8i): slot k's own clock (core/clock), as its /status "boxes" entry's "clock"
+int clock_json(int k, char* out, int cap) {
+  if (k < 0 || k >= core::device::kLinks) return 0;
+  const core::clock::Clock& c = core::clock::slot(k);
+  return (int)wstopics::clock(c.tracks(), (int)c.transport(), c.pattern(), (int)(c.bpm() * 10.0 + 0.5),
+                              (unsigned long)c.stats().ticks, out, (size_t)cap);
 }
 // /status "rec" (core/recstream, S8g): per box its counts, its transport and each stream not free as
 // ["path", state, slot, channels, bits, frames, lost]; a stream still opening has no path yet ("")
@@ -873,7 +917,7 @@ bool generic_command(const char* p, char* out, int cap) {
     for (int i = 0; n > 0 && n < cap && core::code::blob(i, &bv); ++i) {
       char hx[9];
       core::lib::hex(bv.hash, 4, hx);
-      int w = sniprintf(out + n, cap - n, "; %s %s (owner %d, %d slots)", bv.name, hx, bv.owner, bv.users);
+      int w = sniprintf(out + n, cap - n, "; %s %s (owners %d %d, %d slots)", bv.name, hx, bv.owner, bv.owner1, bv.users);
       if (w < 0) break;
       n += w;
     }

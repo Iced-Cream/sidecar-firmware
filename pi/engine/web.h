@@ -8,6 +8,8 @@
 // /log never do). Everything runs as Circle
 // tasks on core 0 (Circle's scheduler and network stack are core 0's), between the loop's 1 ms sleeps; the
 // Overbridge stream and the USB-C gadget run in core 0's interrupts, which the tasks never mask.
+// /ws: the live API over a WebSocket (web_ws.h, docs/web-ws.md), topics one per Pi and one per box slot (S8i); /next: the
+// web app from the card (SD:/.sidecar/www-next, webnext_path.h). The status page at "/" stays as it is.
 // cmdline.txt web=0: no HTTP daemon and no mDNS (the network itself stays up for link=tcp).
 #ifndef _web_h
 #define _web_h
@@ -20,6 +22,8 @@
 #include <circle/spinlock.h>
 #include <circle/string.h>
 #include <circle/types.h>
+
+#include "ws_session.h"
 
 class CConsole;
 
@@ -45,6 +49,9 @@ private:
 // /health, which is the open one: a different function, not a filter, so nothing can leak into it by being added to
 // /status (pi/engine/paircode.h, docs/pi-engine.md "Pairing code").
 typedef void TWebStatus (CString *pOut, void *pParam);
+// A /ws topic the kernel builds (docs/web-ws.md, port plan S8i): nTopic a wsproto::Topic ("boxes", "box@S", "clock@S"),
+// nSlot the box slot (-1 for "boxes"); the payload's length, 0 when it does not fit (or not the kernel's topic)
+typedef int TWebBox (int nTopic, int nSlot, char *pOut, int nMax, void *pParam);
 
 class CWebServer : public CHTTPDaemon
 {
@@ -52,12 +59,16 @@ public:
 	static const unsigned MaxContent = 192 * 1024;	// the page (130 KB raw; ?raw sends it whole), 64 KB of /fs/get, the log, the /lists JSON (48 KB)
 	static const unsigned MaxMultipart = 66 * 1024;	// an upload chunk (fsweb::kChunkMax) and its multipart framing
 	CWebServer (CNetSubSystem *pNet, CLogTee *pLog, CConsole *pConsole, TWebStatus *pStatus, TWebStatus *pHealth,
-		    void *pParam, CSocket *pSocket = 0);
+		    TWebBox *pBox, void *pParam, CSocket *pSocket = 0);
 	CHTTPDaemon *CreateWorker (CNetSubSystem *pNet, CSocket *pSocket) override;
 	THTTPStatus GetContent (const char *pPath, const char *pParams, const char *pFormData, u8 *pBuffer,
 				unsigned *pLength, const char **ppContentType) override;
 	void WriteAccessLog (const CIPAddress &rRemoteIP, THTTPRequestMethod Method, const char *pURI,
 			     THTTPStatus Status, unsigned nContentLength) override {}	// quiet: the page polls
+	// GET /ws with an Upgrade header: the WebSocket (web_ws.h, docs/web-ws.md; pi/circle/circle-http-ws.patch calls it)
+	boolean UpgradeConnection (const char *pPath, CSocket *pSocket) override;
+	static const unsigned MaxWs = 4;	// WebSocket connections at once (each holds its worker task; not in MaxWorkers)
+	static unsigned WsOpen (void)		{ return s_nWs; }
 
 	static unsigned Requests (void)		{ return s_nRequests; }
 	static unsigned MaxUs (void)		{ return s_nMaxUs; }	// the longest GetContent, in us
@@ -79,6 +90,7 @@ private:
 	CLogTee *m_pLog;
 	CConsole *m_pConsole;
 	TWebStatus *m_pStatus, *m_pHealth;	// /status (gated) and /health (open: paircode.h's open set)
+	TWebBox *m_pBox;			// the /ws topics boxes, box@S, clock@S (the kernel's)
 	void *m_pParam;
 	boolean m_bWorker;
 	unsigned m_nStart;			// the connection's start, CTimer::GetClockTicks
@@ -86,6 +98,16 @@ private:
 	u32 m_nPeer;				// the client's IPv4 address: the pairing code's rate-limit key (paircode.h)
 	static unsigned s_nRequests, s_nMaxUs, s_nCommands;
 	static unsigned s_nUnpaired;		// requests refused by the pairing code's gate (paircode.h)
+	// /ws (web_ws.h): the device's side of ws_session.h
+	void StatusJson (CString *pOut);	// what GET /status answers (the /ws status topic: the same function)
+	static unsigned s_nWs, s_nWsTotal, s_nWsRefused;	// open now, since the boot, refused upgrades
+	static bool WsToken (void *pParam, const char *pToken);
+	static size_t WsBuild (void *pParam, wsproto::Topic Topic, int nBox, char *pOut, size_t nMax);
+	static const char *WsCommand (void *pParam, const char *pCmd, int nBox);
+	void WsRefuse (const char *pStatus, const char *pWhy);
+	CSocket *m_pSocketForWs = 0;		// the socket being upgraded (UpgradeConnection; Circle keeps its own private)
+	u64 m_nWsLogAt = 0;			// the "log" topic: the log position sent up to
+	boolean m_bWsLogStarted = FALSE;
 };
 
 // Starts the web page once the network is up (the link may come later than the boot): mDNS (blocks until its
@@ -94,7 +116,7 @@ class CWebStart : public CTask
 {
 public:
 	CWebStart (CNetSubSystem *pNet, CLogTee *pLog, CConsole *pConsole, TWebStatus *pStatus, TWebStatus *pHealth,
-		   void *pParam);
+		   TWebBox *pBox, void *pParam);
 	void Run (void) override;
 	static const char *Hostname (void)	{ return s_Hostname; }	// "" until mDNS runs
 private:
@@ -102,6 +124,7 @@ private:
 	CLogTee *m_pLog;
 	CConsole *m_pConsole;
 	TWebStatus *m_pStatus, *m_pHealth;
+	TWebBox *m_pBox;
 	void *m_pParam;
 	static char s_Hostname[64];
 };

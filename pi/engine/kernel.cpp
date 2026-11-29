@@ -380,7 +380,7 @@ boolean CKernel::Initialize (void)
 	// the web page (web.h): http://sidecar.local once the Ethernet link is up; web=0 leaves it off
 	if (m_bNetOK && m_Options.GetAppOptionDecimal ("web", 1) != 0)
 	{
-		new CWebStart (&m_Net, &m_LogTee, &m_Console, WebStatus, WebHealth, this);
+		new CWebStart (&m_Net, &m_LogTee, &m_Console, WebStatus, WebHealth, WebBox, this);
 		m_bWeb = TRUE;
 		m_Logger.Write (From, LogNotice, "web: on (sidecar.local once the Ethernet link is up; web=0 turns it off)");
 	}
@@ -425,6 +425,29 @@ static boolean RytmPresent (CDevice *pHost)
 	for (unsigned k = 0; k < CObUsb::Slots; k++)
 		if (CObUsb::Box (k) != 0 && CObUsb::Box (k)->Audio () == &core::out::kRytmMk2) return TRUE;
 	return pHost != 0 && usb_box (pHost->GetProperty (CDevice::PropertyVendor), pHost->GetProperty (CDevice::PropertyProduct)) == UsbBoxHost;
+}
+
+// The /ws topics about the boxes (port plan S8i, docs/web-ws.md): "boxes" (who holds each slot), box@S (slot S's /status
+// "boxes" entry: the same function) and clock@S (its clock). Core 0, a web task; plain reads, as WebStatus
+int CKernel::WebBox (int nTopic, int nSlot, char *pOut, int nMax, void *pParam)
+{
+	CKernel *k = (CKernel *) pParam;
+	const boolean bRytm = RytmPresent (k->m_pMIDI);
+	switch (nTopic)
+	{
+	case wsproto::kBoxList:
+		return bridge::box_list_json (pOut, nMax, bRytm);
+	case wsproto::kBox:
+	{
+		if (nSlot < 0 || nSlot >= (int) CObUsb::Slots) return 0;
+		const char *pStream = CObUsb::Box (nSlot) != 0 && CObUsb::Box (nSlot)->Audio () != 0 ? CObUsb::Box (nSlot)->Audio ()->name : 0;
+		return bridge::box_json (nSlot, pOut, nMax, pStream, bRytm, midibridge_pi::Slot ());
+	}
+	case wsproto::kClock:
+		return bridge::clock_json (nSlot, pOut, nMax);
+	default:
+		return 0;
+	}
 }
 
 void CKernel::WebStatus (CString *pOut, void *pParam)
