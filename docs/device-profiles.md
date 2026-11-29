@@ -192,7 +192,7 @@ engine, read for facts only; no code of it is here. [The community Digitakt port
 
 ## State folders
 
-A box with `state_dir` set (`/.digitakt` for the Digitakt) keeps its projects, settings and pools there, and the Rytm keeps
+A box with `state_dir` set (`/.dt` for the Digitakt) keeps its projects, settings and pools there, and the Rytm keeps
 its own in `/.rytm`, so they never mix. Shared content stays shared: `/Samples`, `/Plugins`, `/JUNO`, `/DX7` and the rest of
 the card's top level. The engine's own code keeps saying `/.rytm/...`. Every file call passes through one path function per
 port (`full` in `pi/engine/platform_pi.cpp`, `host_path` in `core/host/platform_host.cpp`), and those call
@@ -223,7 +223,7 @@ twice from port step S6 (decided 2026-11-21 and 2026-11-28; the generic engine: 
   the Overbridge driver, taken by the control core at its next idle pass): the same box type is the same slot both ways.
 - **The presumed Rytm.** At boot slot 0 is presumed the Rytm's (a lone stock Rytm says nothing first): her first message, or
   her USB, confirms it; a box's hello or USB before that takes slot 0 instead.
-- **Folders by box type.** A slot's box keeps its state in its type's folder (`/.rytm`, `/.a4`, `/.digitakt`).
+- **Folders by box type.** A slot's box keeps its state in its type's folder (`/.rytm`, `/.a4`, `/.dt`).
 - **Leaving.** A box that leaves (its USB device gone, its transport's MIDI gone, another box's hello on its transport) frees
   its slot: the slot's services are reset (`core/generic` `slot_left`: the slot's step clock, note routes, audio route points
   and processor slots), the other box stays where it is. Until the next idle pass the slot is no other box's (`leaving`), and
@@ -237,6 +237,11 @@ twice from port step S6 (decided 2026-11-21 and 2026-11-28; the generic engine: 
 - **usb=mirror.** The box that came first takes the first route (USB-C, or the relay with `mirrorfirst=relay`) and keeps it;
   `mirror=` is retired.
 - **/status** `slots`: each slot's box, folder, stream, base, `presumed`, `leaving`, `kept` and the transport carrying it.
+- **The console's box selector** (design point 8, decided 2026-11-21). Console commands run for the base box as they always
+  did; `box=S:<command>` runs one inside another box's slot (`device::box_prefix`, `bridge::box_command`): S is a slot (`0`,
+  `1`) or a box type by its folder's name (`rytm`, `a4`, `dt`), which names the same box whatever its attach order. A selector
+  naming no box attached now is logged and does nothing. The web's `/cmd` judges such a line by the command it carries
+  (`web_cmd.h`).
 
 ## Remote UI on a box
 

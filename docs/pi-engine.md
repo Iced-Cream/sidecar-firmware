@@ -128,7 +128,7 @@ Keys:
 - `w`: a 10 s capture of IN MAIN L/R, OUT MAIN L as sent, and the 4th channel (`capch=`), dumped as base64; `pi/circle/capture.py` writes the WAV. While it dumps, the core's log lines are held back and counted (another core's bytes inside a dump line garble it).
 - `s`: the stats now.
 
-Commands are `:<command>` and a newline, at most 47 characters. Core 0 runs its own:
+Commands are `:<command>` and a newline, at most 47 characters. Core 0 runs its own; the control core runs the rest for the base box, and `box=S:<command>` runs one for another box (S `0`, `1`, `rytm`, `a4` or `dt`; docs/device-profiles.md "Several devices"):
 
 | command | |
 |---|---|

@@ -248,6 +248,8 @@ void CEngineCores::Control (void)
 void CEngineCores::Command (const char *p)
 {
 	CLogger *L = CLogger::Get ();
+	if (bridge::box_command (p, [] (void *c, const char *q) { static_cast<CEngineCores *> (c)->Command (q); }, this))	// box=S:<command>: in that box's slot
+		return;
 	char Out[480];			// the longest: route's points, dsp? (the library)
 	if (bridge::generic_command (p, Out, sizeof Out)) L->Write (From, LogNotice, "%s", Out);
 	else if (strncmp (p, "fifo=", 5) == 0)

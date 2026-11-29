@@ -89,7 +89,7 @@ int main() {
   // ---- a Digitakt and an A4, no Rytm: the Digitakt's hello first (the host link) takes slot 0 from the presumed Rytm,
   // quietly (nothing of hers to reset); the A4's on transport 1 takes slot 1. Each in its type's folder
   CHECK(hello(0, device::kIdDigitakt) == device::kOk);
-  CHECK(held(0) == &device::kDigitakt && !device::g_links[0].presumed && !strcmp(device::g_links[0].state, "/.digitakt"));
+  CHECK(held(0) == &device::kDigitakt && !device::g_links[0].presumed && !strcmp(device::g_links[0].state, "/.dt"));
   CHECK(g_left.empty());
   g_out.clear();
   CHECK(hello(1, device::kIdA4) == device::kOk && g_out.empty());   // answered on its own transport
@@ -98,6 +98,24 @@ int main() {
   CHECK(device::route_of(0) == 0 && device::route_of(1) == 1 && device::g_base == &device::g_links[0]);
   CHECK(hello(1, device::kIdA4) == device::kOk && held(1) == &device::kA4);   // its periodic hello: nothing moves
   CHECK(device::usb_attach(kRytmP()) == -1);   // a third box's USB: no slot (it keeps its MIDI, no audio)
+
+  // ---- the console's box selector (design point 8, #47): box=S: by slot or by the box's type, whatever its attach order
+  {
+    const char* r = nullptr;
+    CHECK(device::box_prefix("clock", &r) == -1 && !strcmp(r, "clock"));   // no selector: the base box's, as ever
+    CHECK(device::box_prefix("box=dt:clock", &r) == 0 && !strcmp(r, "clock"));
+    CHECK(device::box_prefix("box=a4:kv", &r) == 1 && !strcmp(r, "kv"));
+    CHECK(device::box_prefix("box=1:kv", &r) == 1 && !strcmp(r, "kv"));
+    CHECK(device::box_prefix("box=rytm:kv", &r) == -2);   // no Rytm attached
+    CHECK(device::box_prefix("box=7:kv", &r) == -2 && device::box_prefix("box=a4:", &r) == -2 && device::box_prefix("box=", &r) == -2);
+    CHECK(!strcmp(device::type_word(&device::kDigitakt), "dt") && !strcmp(device::type_word(&device::kA4), "a4") &&
+          !strcmp(device::type_word(kRytmP()), "rytm"));
+    {   // the command runs in that slot's Scope
+      device::Scope in(device::g_links[device::box_prefix("box=a4:x", &r)]);
+      CHECK(device::cur().index == 1);
+    }
+    CHECK(device::cur().index == 0);
+  }
 
   // ---- another box's hello on the Digitakt's transport (here a Rytm's 4F; a 35 there is dropped while a remote-UI box holds
   // it): the Digitakt left (its slot's services reset in its Scope). Its slot is no other box's until the next idle pass

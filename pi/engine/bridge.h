@@ -76,4 +76,8 @@ int generic_json(char* out, int cap);
 // none. Plain reads of the control core's state (core 0, a web task): a stale value at worst.
 int slots_json(char* out, int cap, const char* const stream[2], bool rytm);
 bool generic_command(const char* p, char* out, int cap);
+// The console's box selector (core/device/device.h box_prefix): "box=S:<command>" runs <command> through run(ctx, command)
+// inside slot S's Scope (S 0..1, or rytm / a4 / dt). False: no selector (p is the base box's, as ever). A selector naming
+// no box attached is logged and taken. The control core (CEngineCores::Command).
+bool box_command(const char* p, void (*run)(void* ctx, const char* cmd), void* ctx);
 }  // namespace bridge

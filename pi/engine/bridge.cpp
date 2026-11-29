@@ -492,6 +492,19 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
   return w > 0 && w < cap - n ? n + w : 0;
 }
 
+bool box_command(const char* p, void (*run)(void*, const char*), void* ctx) {
+  const char* rest;
+  const int s = core::device::box_prefix(p, &rest);
+  if (s == -1) return false;
+  if (s < 0) {
+    core::log("console: %s: %s", p, rest);
+    return true;
+  }
+  core::device::Scope in(core::device::g_links[s]);
+  run(ctx, rest);
+  return true;
+}
+
 // The console's generic commands (core 3): gen (the router), clock (each slot's step clock), route (the audio route), proc (the
 // slots), dsp / dsp? (the DSP library's slots / the library), rui (the screen; rui=on|off asks the Rytm to open / close
 // the page)
