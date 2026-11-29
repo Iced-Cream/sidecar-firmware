@@ -1056,10 +1056,8 @@ static uint8_t UsbPairType (const core::out::Device *pAudio)
 	return core::usbpair::kNone;
 }
 
-// core 0's loop: the box streaming in each slot (its type and UID) and the box behind each MIDI transport (0 the host link,
-// m_pMIDI; 1 the second box's, link1), matched by box type (Circle's umidiN carries the USB strings, not the USB device;
-// S2's slots hold one box a type: two of one type wait for S6); the gadget decides the device (usbpair::decide) and hands
-// back a pair to write
+// core 0's loop: the box streaming in each slot (its type and UID) and the slot of each MIDI transport's box (0 the host
+// link, 1 link1; CObUsb::MidiSlot, S4); the gadget decides the device (usbpair::decide) and hands back a pair to write
 void CKernel::UpdateUsbPair (void)
 {
 	if (m_pSidecar == 0 || !m_bUsbPair) return;
@@ -1070,15 +1068,7 @@ void CKernel::UpdateUsbPair (void)
 		Slot[s].type = pBox != 0 ? UsbPairType (pBox->Audio ()) : core::usbpair::kNone;
 		Slot[s].uid = pBox != 0 ? pBox->Uid () : 0;
 	}
-	CDevice *pTr[2] = {m_pMIDI, s_pHelloBox};
-	int Tr[2] = {-1, -1};
-	for (unsigned t = 0; t < 2; t++)
-	{
-		if (pTr[t] == 0) continue;
-		const int nType = usb_box_type (pTr[t]->GetProperty (CDevice::PropertyVendor), pTr[t]->GetProperty (CDevice::PropertyProduct));
-		for (unsigned s = 0; s < 2 && Tr[t] < 0; s++)
-			if (nType != 0 && Slot[s].type == nType) Tr[t] = (int) s;
-	}
+	const int Tr[2] = {CObUsb::MidiSlot (0), CObUsb::MidiSlot (1)};	// S4: each transport's box by its USB strings and serial
 	m_pSidecar->UpdateBoxes (Slot, Tr);
 	core::usbpair::Pair Save;
 	if (m_pSidecar->TakePairSave (&Save)) SaveUsbPair (Save);

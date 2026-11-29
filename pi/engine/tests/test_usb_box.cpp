@@ -77,10 +77,6 @@ int main() {
     char tiny[64];
     CHECK(f.json(tiny, sizeof tiny, 3, "Analog Four MKII", caps) == 0);
   }
-  // the box type behind a MIDI device (S8c's cables)
-  CHECK(usb_box_type("Elektron Music Machines", "Analog Rytm MKII") == 1 && usb_box_type(0, 0) == 1);
-  CHECK(usb_box_type("Elektron Music Machines", "Analog Four MKII") == 2 && usb_box_type("Elektron", "Digitakt") == 3);
-  CHECK(usb_box_type("Elektron", "Digitakt II") == 0 && usb_box_type("Roland", "A-49") == 0);
   printf("test_usb_box: ok\n");
   return 0;
 }
