@@ -5,8 +5,10 @@
 #include "clock/clock.h"
 #include "core_port.h"
 #include "device/device.h"
+#include "devmidi/devmidi.h"
 #include "fmt/fmt.h"
 #include "hooks.h"
+#include "noteroute/noteroute.h"
 #include "platform.h"
 #include "proc/proc.h"
 #include "screen/screen.h"
@@ -31,7 +33,12 @@ template <class F> bool add(F* tab, F f) {
 }
 }  // namespace
 
+// note routes (core/noteroute): routed messages to one processor slot of the box, devmidi's device names for 6A
+void route_note(int box, int slot, int src, uint8_t s, uint8_t a, uint8_t b) { proc::midi_to(box, slot, src, s, a, b); }
+
 bool begin() {
+  noteroute::set_sink(route_note);
+  noteroute::set_names(devmidi::name);
   Fs fs;
   bool card = fs.begin();
   browse::begin(card);
@@ -66,7 +73,21 @@ void sysex_slot(const uint8_t* d, int len) {
     return;
   }
   uint8_t cmd = d[4];
-  if (cmd == device::kCmdHello) { device::hello(device::cur(), d, len); return; }
+  int nbox = device::cur().index;   // the slot in hand: its box index for the per-box services
+  if (cmd == device::kCmdHello) {
+    const device::Profile* was = device::cur().box;
+    device::hello(device::cur(), d, len);
+    // another box in this slot: whatever routes it had are another mod's (a box's periodic hello keeps them)
+    if (device::cur().box != was) noteroute::reset(device::cur().index);
+    return;
+  }
+  // Note routes are per box already (S8l): each box's 51 note-route ops reach its own table and its answers go back on its
+  // own link (tick), whether or not its slot is the base slot. Its 35 hello and store HELLO (51 00) close its routes.
+  if (cmd == kStoreFirst && len > 7 && d[5] == 1) {
+    if (noteroute::is_op(d[6])) { noteroute::sysex(nbox, d, len); return; }
+    if (d[6] == 0x00) noteroute::reset(nbox);
+  }
+  if (cmd == 0x35) noteroute::reset(nbox);
   // Until the services are per box (port plan S8, S8a, S8d), only the base slot's box reaches them (device::g_base: the Rytm
   // while it is on USB, else slot 1's box): the other box's messages are counted here, so its records, clock and screen
   // never land in the base box's state or folder
@@ -86,7 +107,16 @@ void sysex_slot(const uint8_t* d, int len) {
   g_st.last_dropped = cmd;
 }
 
-void tick(uint32_t ms) { screen::tick(ms); }
+void tick(uint32_t ms) {
+  screen::tick(ms);
+  // the note routes' answers, each on its own box's link (device::Scope: hooks.to_rytm sends to the link in hand)
+  uint8_t a[160];
+  for (int b = 0; b < noteroute::kBoxes && b < device::kLinks; ++b)
+    for (int n; (n = noteroute::take_answer(b, a, (int)sizeof a)) > 0;) {
+      device::Scope s(device::g_links[b]);
+      to_rytm(a, n);
+    }
+}
 
 bool idle_save() {
   if (browse::host_step(8)) return true;   // a folder's listing for the Rytm (read on the card core)

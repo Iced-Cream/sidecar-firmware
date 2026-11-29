@@ -58,6 +58,8 @@ bool any(int box);                                // a slot of the box is filled
 bool set_param(int box, int slot, int param, int value14);   // queued; false: dropped (empty slot, range, queue full)
 void link_reset(int box);                         // every filled slot's link_reset() of the box, on its render side
 bool midi(int box, int src, uint8_t status, uint8_t d1, uint8_t d2);   // to every filled slot of the box (queued)
+// to slot s of the box only (queued; core/noteroute's sink); false: empty slot, range, queue full
+bool midi_to(int box, int s, int src, uint8_t status, uint8_t d1, uint8_t d2);
 
 // Box b's render side, once a block: begin() drains its queue, run() runs one of its slots (if filled) with the slot's
 // own channels (slot_in / slot_out: kSlots x kSlotIO buffers, slot s channel k at [kSlotIO s + k], route.h's slot

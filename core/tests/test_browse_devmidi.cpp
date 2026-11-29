@@ -15,6 +15,7 @@
 #include "../devmidi/devmidi.h"
 #include "../generic/generic.h"
 #include "../hooks.h"
+#include "../noteroute/noteroute.h"
 #include "../proc/proc.h"
 #include "core_port.h"
 
@@ -144,9 +145,19 @@ int main() {
   devmidi::midi(0, 0xF2, 1, 2);       // song position: not
   CHECK(g_fwd.size() == 2 && g_fwd[0] == (0x90u << 16 | 60 << 8 | 100) && g_fwd[1] == 0xF80000u);
   CHECK(g_heard.size() == 2);
-  // a slot filled: it hears them too
+  // a slot filled: it hears nothing until a note route points at it (decided 2026-11-29), then what the route carries
   static Probe probe;
   CHECK(proc::register_slot(0, &probe));
+  devmidi::midi(0, 0x90, 61, 90);
+  run_slots();
+  CHECK(probe.got.empty());
+  devmidi::midi(0, 0x80, 61, 0);
+  {
+    const uint8_t m[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, noteroute::kNotes, 1, 1, 0, noteroute::kAnyChan, 0, 0xF7};
+    CHECK(noteroute::sysex(0, m, (int)sizeof m));   // box 0: device 1, any channel, slot 0
+    uint8_t a[160];
+    while (noteroute::take_answer(0, a, (int)sizeof a) > 0) {}
+  }
   devmidi::midi(0, 0x91, 62, 90);
   run_slots();
   CHECK(probe.got.size() == 1 && probe.got[0] == (0x91u << 16 | 62 << 8 | 90));
@@ -157,13 +168,13 @@ int main() {
   devmidi::midi(0, 0x90, 64, 80);
   run_slots();
   CHECK(g_fwd.size() == 2 && probe.got.size() == 2);
-  // unplugged with notes held: note-offs to the slots and the listeners (the Rytm's thru is off)
+  // unplugged with notes held: note-offs to the listeners, and to the slot for the notes its route gave it (62, 64)
   devmidi::set_thru(true);
   g_heard.clear();
   devmidi::plugged(0, false, nullptr);
   run_slots();
   CHECK(!devmidi::present(0) && g_heard.size() == 3);   // 60, 62, 64
-  CHECK(probe.got.size() == 5 && (probe.got[4] >> 16 & 0xF0) == 0x80);
+  CHECK(probe.got.size() == 4 && (probe.got[2] >> 16 & 0xF0) == 0x80 && (probe.got[3] >> 16 & 0xF0) == 0x80);
   CHECK(g_fwd.size() == 5);   // thru back on: the Rytm gets them too
   proc::clear_slot(0);
 
