@@ -335,6 +335,31 @@ int main() {
   setup();
   CHECK(!pd::popup("PAIR", "1", 500) && !pd::popup_up());   // no panel: nothing kept for later
 
+  // ---- per box (S2's slots): the idle frame names them; a box leaving its slot (or another taking it) closes its pages
+  fresh();
+  pd::set_slot(0, "Rytm");
+  pd::set_slot(1, "A4");
+  CHECK(!strcmp(pd::slot_name(0), "RYTM") && !strcmp(pd::slot_name(1), "A4"));
+  run(30);
+  shot("idle_slots");
+  pd::push(0, A);
+  pd::push(1, B);
+  pd::push(pd::kPiWide, C);
+  pd::push(0, &g_cl[3]);
+  pd::set_slot(1, "A4");   // the same box: nothing
+  CHECK(pd::depth() == 4);
+  pd::set_slot(1, nullptr);   // the A4 left: its page closed, the rest kept in order
+  CHECK(pd::depth() == 3 && !pd::on_stack(1, B) && g_rec[1].closes == 1 && pd::top() == &g_cl[3]);
+  pd::set_slot(1, "A4");   // back: its pages are its own to open again
+  CHECK(pd::depth() == 3);
+  pd::push(1, B);
+  pd::set_slot(1, "Digitakt");   // another box took the slot
+  CHECK(!pd::on_stack(1, B) && pd::depth() == 3);
+  CHECK(pd::close_slot(0) == 2 && pd::depth() == 1 && pd::top() == C);   // slot 0's two; the Pi's own stays
+  CHECK(pd::close_slot(0) == 0);
+  pd::set_slot(7, "X");   // no such slot: ignored
+  CHECK(!strcmp(pd::slot_name(7), ""));
+
   // ---- the address on the idle frame
   fresh();
   pd::set_address("192.168.1.20");

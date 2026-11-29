@@ -67,6 +67,13 @@ void clear();                                    // every entry closed (opened (
 int depth();
 const screen::Client* top(int* slot = nullptr);  // null: empty
 bool on_stack(int slot, const screen::Client* c);
+// Per box (S2's slots): close_slot closes that slot's entries (how many). set_slot names the box in a slot ("Rytm", "A4";
+// null or "": empty) for the idle frame; when a slot's box leaves or another box takes it, its entries are closed, since
+// its clients answer to that box's keys and link (a box coming back opens its pages again).
+constexpr int kSlots = 2;
+int close_slot(int slot);
+void set_slot(int slot, const char* name);
+const char* slot_name(int slot);   // upper case, "" empty
 void redraw();                                   // the top's frame changed: drawn at the next tick (also polled, kPollMs)
 
 // ---- Pi-wide popups (the pairing code): over the top entry, every touch ends them. hold_ms 0 = 0.8 s, at most 30 s.

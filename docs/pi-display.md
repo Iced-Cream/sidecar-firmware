@@ -13,7 +13,8 @@ clients of both boxes push onto. There are no LVGL pages any more (the old `pi/u
 - **Top of the stack:** the top client's frame (`core/screen`'s `Client::draw`), text items drawn with the CC0 small font
   (`ui::preview`), scaled by the largest whole number that leaves room for the soft-key bar: 6 on 800x480, 8 on
   1024x600, 10 on 1280x720. Only the 8x8 tiles that changed go to the panel.
-- **Empty stack:** an idle frame (SIDECAR, NO PAGE OPEN, the network's address, the engine version).
+- **Empty stack:** an idle frame (SIDECAR, NO PAGE OPEN, the box in each slot as `1 RYTM  2 A4`, the network's address,
+  the engine version).
 - **Soft-key bar:** CLOSE LEFT UP DOWN RIGHT NO YES. A touch on a key sends that key, down and up, to the top client
   only (Rytm codes 0x40..0x45 until S8h's per-box key tables; `pidisplay::set_keymap`). CLOSE closes the top entry. A
   touch on the page itself does nothing. No encoders.
@@ -32,6 +33,9 @@ The rules are the box stacks' (the S8h screen stack design, section 2), held on 
 - Callbacks as S8h's Pi side gives them: `opened (true)` when an entry is new, `opened (false)` when it leaves; S8h's
   `Client::shown` (covered / shown again) is called here once S8h is on `generic-two-box`.
 - Any client may open itself (S8h Q3); opening from the box is recommended.
+- Per box (S2's slots): when a box leaves its slot, or another box takes it, that slot's pages are closed on the display
+  (its clients answer to that box's keys and link); the Pi's own pages stay. Slot 0 is named while a Rytm is there (its
+  stream or its USB MIDI as the host link), slot 1 by the box that said hello (`bridge::rytm_present`, core/device).
 - An entry is (slot, client). As S8h decided, a client uses one `Client` struct per slot or target (a client for both
   boxes, or for a box and this display, registers two), so its callbacks know which one is meant.
 

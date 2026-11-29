@@ -129,7 +129,17 @@ struct PanelMsg { int w, h; PanelPut put; void* ctx; TouchTake take; };
 Spsc<PanelMsg, 2> g_panel_q;
 core::pidisplay::Panel g_panel;
 TouchTake g_touch_take = nullptr;
+volatile bool g_rytm_present = false;
+// each slot's box for the display: a box that said hello by its short name, slot 0 the Rytm while one is there
+void pidisplay_slots() {
+  for (int k = 0; k < core::device::kLinks && k < core::pidisplay::kSlots; ++k) {
+    const core::device::Profile* p = __atomic_load_n(&core::device::g_links[k].box, __ATOMIC_RELAXED);
+    const char* nm = p ? core::device::short_name(*p) : k == 0 && g_rytm_present ? "Rytm" : nullptr;
+    core::pidisplay::set_slot(k, nm);
+  }
+}
 void pidisplay_tick() {
+  pidisplay_slots();
   PanelMsg pm;
   if (g_panel_q.pop(&pm)) {
     g_panel = core::pidisplay::Panel{pm.w, pm.h, pm.put, pm.ctx};
@@ -142,6 +152,7 @@ void pidisplay_tick() {
   core::pidisplay::tick(core::now_ms());
 }
 }  // namespace
+void rytm_present(bool on) { g_rytm_present = on; }
 void pidisplay_attach(int w, int h, PanelPut put, void* ctx, TouchTake take) { g_panel_q.push(PanelMsg{w, h, put, ctx, take}); }
 
 void tick() {

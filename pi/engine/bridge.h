@@ -40,6 +40,9 @@ void rytm_resync();                        // records for the Rytm were lost: th
 using PanelPut = void (*)(void* ctx, int x, int y, int w, int h, const uint16_t* px, int stride);
 using TouchTake = bool (*)(int* x, int* y, bool* down);   // the next touch event, false: none
 void pidisplay_attach(int w, int h, PanelPut put, void* ctx, TouchTake take);
+// core 0 (the stats tick): a Rytm is in slot 0 (its stream or its USB MIDI as the host link). tick() names the slots on
+// the display from it and the slots' boxes (core/device), and a box leaving its slot closes its pages there.
+void rytm_present(bool on);
 
 // The card queue (core/msamp/cardq.h): card_worker(true) at boot (cmdline cardq=1, the default): core 0's loop runs the
 // card requests (card_service, at most n a call: the count run; 51 STORE's ops and the card browse's reads too) while

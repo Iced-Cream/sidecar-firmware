@@ -63,6 +63,16 @@ int main() {
   run(50);
   CHECK(g_keys == 1 && g_last == 0x44 && g_q.empty());
 
+  // slot 0 named while a Rytm is there (core 0's stats tick says so); its pages close when it goes
+  bridge::rytm_present(true);
+  run(50);
+  CHECK(!strcmp(core::pidisplay::slot_name(0), "RYTM") && !strcmp(core::pidisplay::slot_name(1), ""));
+  CHECK(core::pidisplay::depth() == 1);
+  bridge::rytm_present(false);
+  run(50);
+  CHECK(!strcmp(core::pidisplay::slot_name(0), "") && core::pidisplay::depth() == 0);
+  CHECK(core::pidisplay::push(0, &c));
+
   // the pairing code on the display too (the Rytm has said no hello: bridge::pair_popup is false for the box)
   CHECK(!bridge::pair_popup("1234 5678"));
   CHECK(core::pidisplay::popup_up());

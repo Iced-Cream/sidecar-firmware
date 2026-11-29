@@ -41,6 +41,7 @@ struct S {
   const screen::Client* press_c;   // the client that took its press, and the code it got
   int press_slot, press_code;
   char ip[20];
+  char slot_name[kSlots][12];   // each box slot's word for the user ("RYTM", "A4"), "": empty
   KeyMap map;
   Stats st;
 };
@@ -115,7 +116,10 @@ void draw_bar() {
 void idle_draw(Canvas& c) {
   c.put_text(0, kRSmall, 2, 1, "SIDECAR");
   c.hline(0, kW - 1, 8);
-  c.put_text(1, kRSmall, 64, 24, "NO PAGE OPEN", kAlignCentre);
+  c.put_text(1, kRSmall, 64, 14, "NO PAGE OPEN", kAlignCentre);
+  char sl[kTextLen + 1];   // the boxes in the slots, as the web page's /status names them
+  sniprintf(sl, sizeof sl, "1 %s  2 %s", s.slot_name[0][0] ? s.slot_name[0] : "-", s.slot_name[1][0] ? s.slot_name[1] : "-");
+  c.put_text(4, kRSmall, 64, 25, sl, kAlignCentre);
   if (s.ip[0]) c.put_text(2, kRSmall, 64, 36, s.ip, kAlignCentre);
   char b[kTextLen + 1];
   sniprintf(b, sizeof b, "ENGINE %s", SIDECAR_VERSION);
@@ -239,6 +243,29 @@ const screen::Client* top(int* slot) {
   return s.n ? s.e[s.n - 1].c : nullptr;
 }
 bool on_stack(int slot, const screen::Client* c) { return find(slot, c) >= 0; }
+int close_slot(int slot) {
+  int n = 0;
+  for (;;) {   // from the top each time: a client's opened (false) may change the stack
+    int i = s.n - 1;
+    while (i >= 0 && s.e[i].slot != slot) --i;
+    if (i < 0) return n;
+    close(slot, s.e[i].c);
+    ++n;
+  }
+}
+const char* slot_name(int slot) { return slot >= 0 && slot < kSlots ? s.slot_name[slot] : ""; }
+void set_slot(int slot, const char* name) {
+  if (slot < 0 || slot >= kSlots) return;
+  char nm[sizeof s.slot_name[0]];
+  int k = 0;
+  for (; name && name[k] && k < (int)sizeof nm - 1; ++k) nm[k] = name[k] >= 'a' && name[k] <= 'z' ? (char)(name[k] - 32) : name[k];
+  nm[k] = 0;
+  if (!strcmp(nm, s.slot_name[slot])) return;
+  bool had = s.slot_name[slot][0] != 0;
+  memcpy(s.slot_name[slot], nm, sizeof nm);
+  if (!s.n) s.dirty = true;
+  if (had) close_slot(slot);   // the box left its slot (or another took it): its pages leave the display
+}
 void redraw() { s.dirty = true; }
 
 bool popup(const char* l1, const char* l2, uint32_t hold_ms) {
