@@ -164,7 +164,11 @@ static bool s_dir_made[kLinks];
 CORE_COLD bool step(bool settled) {   // (each idle pass: the USB devices that came or went; a slot whose box left freed in time)
   usb_take();   // (core 0's)
   for (Link& l : g_links)
-    if (l.held && !l.presumed && !s_dir_made[l.index]) Fs().mkdir(l.state ? l.state : "/.rytm"), s_dir_made[l.index] = true;
+    if (l.held && !l.presumed && !s_dir_made[l.index]) {
+      Scope sc(l);   // (in its own Scope: "/.rytm" in the base's would be the base box's folder)
+      Fs().mkdir(l.state ? l.state : "/.rytm");
+      s_dir_made[l.index] = true;
+    }
   if (settled)
     for (Link& l : g_links)
       if (l.parting) {

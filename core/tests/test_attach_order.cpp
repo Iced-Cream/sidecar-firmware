@@ -7,6 +7,7 @@
 // slothold= keeps a slot for its box a while. The USB enumeration (usb_attach / usb_detach) and the hellos agree. A
 // transport that goes nowhere answers only a real hello.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <sys/stat.h>
@@ -148,6 +149,7 @@ int main() {
 
   // ---- USB first, an A4 before any hello: its enumeration takes slot 0 from the presumed Rytm; the Rytm's USB after it slot 1
   fresh();
+  CHECK(system(("rm -rf '" + g_card + "/.rytm' '" + g_card + "/.a4'").c_str()) == 0 && !on_card("/.rytm"));
   CHECK(device::usb_attach(&device::kA4) == 0);
   idle(1);
   CHECK(held(0) == &device::kA4 && !device::g_links[0].presumed);
