@@ -20,6 +20,7 @@
 #include "kv/link.h"
 #include "locks/locks.h"
 #include "msamp/cardq.h"
+#include "pistatus/pistatus.h"
 #include "platform.h"
 #include "proc/proc.h"
 #include "route/route.h"
@@ -40,6 +41,7 @@ extern "C" int rytm_render_core() __attribute__((weak));   // platform_pi.cpp: t
 static bool control_core() { return !rytm_render_core || rytm_render_core() == 3; }   // (core/device/device.h path_link)
 
 static void name_changed(const char* name, uint32_t id);
+static void pi_status_items(core::pistatus::Tlv& t);
 static bool s_card;
 static const core::code::Board* s_code_board;
 void set_code_board(const core::code::Board* b) { s_code_board = b; }
@@ -50,6 +52,9 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   s_card = core::gen::begin();
   core::kv::link::attach_generic();   // 51 STORE records (the card core) and the Pi-side locks (core/kv, core/locks)
   core::kv::link::on_name(name_changed);
+  core::screen::attach();     // the screen stack's 51 ops 18..1B (S8h)
+  core::pistatus::attach();   // the status reply, 51 1C (S8h)
+  core::pistatus::set_provider(core::pistatus::kPi, pi_status_items);
   // the DSP library's slots (core/dsp): one arena from the heap at boot, a fixed MB per slot, so PLACE never allocates
   const size_t n = (size_t)core::dsp::kSlots * core::dsp::kSlotBytes;
   uint8_t* a = new uint8_t[n + 64];
@@ -100,8 +105,30 @@ void screen_address(const char* ip) {
   g_addr_q.push(a);
 }
 
+// The Pi-wide status items (core 0's, once a second): the newest kept on the control core for core/pistatus
+namespace {
+Spsc<PiStatus, 2> g_pistatus_q;
+PiStatus g_pistatus;
+bool g_pistatus_have;
+}  // namespace
+void status_pi(const PiStatus& s) { g_pistatus_q.push(s); }
+// Pi-wide: Wi-Fi, address, uptime, temperature. Paired devices, USB-C mode, power and card free space: not yet handed
+// over by the kernel (S8h gap; their tags are in sim/protocol.py)
+static void pi_status_items(core::pistatus::Tlv& t) {
+  if (g_pistatus_have) {
+    t.num(core::pistatus::kWifi, g_pistatus.wifi);
+    if (g_pistatus.ip[0]) t.text(core::pistatus::kAddress, g_pistatus.ip);
+    if (g_pistatus.temp_c) t.num(core::pistatus::kTemp, g_pistatus.temp_c);
+  }
+  t.num(core::pistatus::kUptime, core::now_ms() / 1000);
+}
+
 void tick() {
   PopupMsg m;
+  {
+    PiStatus ps;
+    while (g_pistatus_q.pop(&ps)) g_pistatus = ps, g_pistatus_have = true;
+  }
   while (g_popup_q.pop(&m)) core::screen::popup(m.l1, m.l2[0] ? m.l2 : nullptr);
   AddrMsg a;
   bool have = false;

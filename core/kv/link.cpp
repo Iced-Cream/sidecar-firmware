@@ -86,6 +86,16 @@ bool on_name(NameFn f) {
   return false;
 }
 
+namespace {
+struct OpHandler { uint8_t first, last; OpFn fn; };
+OpHandler s_ops[4];
+}  // namespace
+bool on_ops(uint8_t first, uint8_t last, OpFn fn) {
+  for (OpHandler& h : s_ops)
+    if (!h.fn || (h.first == first && h.last == last)) { h = OpHandler{first, last, fn}; return true; }
+  return false;
+}
+
 bool from_host(const uint8_t* m, int n) {
   if (n < 8 || m[4] != kCmd) return false;
   ++s_st.in;
@@ -98,6 +108,8 @@ bool from_host(const uint8_t* m, int n) {
     if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
     return true;
   }
+  for (const OpHandler& h : s_ops)                           // services that registered ops (the screen stack, the
+    if (h.fn && m[6] >= h.first && m[6] <= h.last) return h.fn(m, n);   // status: S8h), the control core's too
   if (m[6] == kOpName) return name(m, n);                    // the control core's too: nothing on the card
   // the companion's HELLO starts its session: the sets it declared before are gone with it (it declares them again
   // once answered). Here and not at the screen's 35, which may come after the HELLO and would wipe the new sets.
@@ -164,6 +176,7 @@ bool attach_generic() {
 }
 #else
 bool from_host(const uint8_t*, int) { return false; }
+bool on_ops(uint8_t, uint8_t, OpFn) { return false; }
 int card_step(int) { return 0; }
 int host_step(int) { return 0; }
 void hello() {}

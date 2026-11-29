@@ -868,6 +868,17 @@ void CKernel::LogStats (void)
 			bridge::screen_address ((const char *) a);
 		}
 	}
+	{	// the status reply's Pi-wide items (core/pistatus, S8h)
+		bridge::PiStatus ps = {};
+		boolean bUp = m_bNetOK && m_Net.IsRunning ();
+		boolean bWifi = m_pWifi && m_pWifi->Mode () == CWifi::ModeNet;
+		ps.wifi = !bWifi ? 0 : bUp ? 2 : 1;
+		ps.temp_c = (u8) (nTemp < 127 ? nTemp : 127);
+		u8 IP[4] = {0, 0, 0, 0};
+		if (bUp) m_Net.GetConfig ()->GetIPAddress ()->CopyTo (IP);
+		if (IP[0]) { CString a; a.Format ("%u.%u.%u.%u", IP[0], IP[1], IP[2], IP[3]); strncpy (ps.ip, (const char *) a, sizeof ps.ip - 1); }
+		bridge::status_pi (ps);
+	}
 	m_Logger.Write (From, LogNotice,
 		"engine: generic | cpu c3 %u.%u %% | pass max %u us | midi %u B (lost %u) sysex %u notes %u | to-host sent %u B %u msgs fail %u dropped %u | %u C",
 		c3 / 10, c3 % 10, s.nMaxPassUs, s.nMidiBytes, s_nMidiInLost, s.nSysEx, s.nNotes,

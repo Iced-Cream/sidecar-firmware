@@ -553,6 +553,190 @@ def decode_note_route(payload):
         return {"op": "DEVICES", "seq": b[0], "devices": devs} if i == len(b) else None
     return None
 
+# 51 ops 18-1C / 58-5C: the screen stack and the Pi status (S8h, decided 2026-11-28; the design is
+# design-s8h-screen-stack-status-2026-11-28.md). The box (sidecar-core) holds a stack of open pages per box, box-drawn
+# and Pi-drawn together: the latest request on top, covered pages keep their state without drawing or keys, closing
+# returns to the page below. The Pi draws only the Pi client the box says is on top. A box that says caps bit 4 in its
+# hello (35) runs the stack; without it the Pi keeps the single-client screen (30 / 3A) as before. With bit 4 the Pi
+# takes the top client from 19 only: the box's 30 reports are counted and ignored, and the Pi never sends 3A.
+#   box -> Pi  18 SCRLIST <seq>                  list this box's Pi clients (answer 58 with the same seq)
+#              19 SCRTOP <id | 7F> [<flags>]     the Pi client on top now; 7F: a box-drawn page or none (the Pi draws
+#                                                nothing). A new top gets its whole frame and its 37 mask again.
+#              1A SCRCLOSED <id> [<flags>]       the client's entry left the stack (covered is not closed)
+#                                                flags (optional, 0 when left out): bit 0 SCR_ON_PI_DISPLAY: not this
+#                                                box's screen but the Pi display (S8k): open the client's page there /
+#                                                close it, the box's own stack untouched (decided 2026-11-28; the Pi
+#                                                side is S8k's; until then the Pi counts and ignores it)
+#              1B SCRKEYS <box type> <table ver> once per hello: the box's key-code table (1 Rytm MKII, 2 A4 MKII)
+#              1C STATUS <seq> <groups>          ask for the Pi status; groups bit 0 this box, 1 the other box, 2 Pi-wide
+#   Pi -> box  58 SCRCLIENTS <seq | 7F> <n> {<id 0..15> <name 8, space padded>} x n   the list; 7F unsolicited: at once
+#                                                after a hello with bit 4 (the box sends nothing of 18..1C before
+#                                                it: an older Pi's store would answer 7F STATUS) and when it changes
+#              5A SCRWANT <id> <1 open | 0 close>   a Pi client opens its own page (pushed on top; allowed, the docs
+#                                                recommend that the box opens pages) or closes itself
+#              5C STATUS <seq> <part 0..> <nparts> <TLV ...>   the status, at most SCR_STATUS_PART TLV bytes a part; an
+#                                                entry is never split. TLV: <tag> <len> <len bytes>, all 7-bit; a reader
+#                                                skips tags it does not know. Numbers are 7-bit groups, high first.
+SCRLIST, SCRTOP, SCRCLOSED, SCRKEYS, STATUS_ASK = 0x18, 0x19, 0x1A, 0x1B, 0x1C
+SCRCLIENTS, SCRWANT, STATUS_REPLY = 0x58, 0x5A, 0x5C
+SCR_BOX_OPS, SCR_PI_OPS = range(0x18, 0x1D), range(0x58, 0x5D)   # the reserved block (59 and 5B unused)
+SCR_NONE, SCR_UNSOLICITED = 0x7F, 0x7F
+SCR_ON_PI_DISPLAY = 1   # 19 / 1A flags bit 0
+SCR_MAX_CLIENTS, SCR_NAME_LEN, SCR_STATUS_PART = 16, 8, 100
+CAPS_SCREEN_STACK = 1 << 4   # the hello's (35) caps bit 4
+SCR_KEYS_RYTM, SCR_KEYS_A4 = 1, 2
+STATUS_THIS, STATUS_OTHER, STATUS_PI = 1, 2, 4
+# TLV tags: 01-1F this box, 20-3F the other box, 40-5F Pi-wide. (kind: n = a number of len 7-bit groups, t = ASCII
+# text, b = bytes)
+STATUS_TAGS = {
+    0x01: ("slot", "n"),         # the box's slot 0..1
+    0x02: ("link", "n"),         # 0 USB-C, 1 relay, 2 USB-A, 3 TCP
+    0x03: ("box_type", "n"),     # SCR_KEYS_* numbering: 1 Rytm MKII, 2 A4 MKII, 3 Digitakt
+    0x04: ("uid", "t"),          # the DeviceUID as hex
+    0x05: ("project", "t"),      # the project's name (51 04 NAME)
+    0x06: ("project_id", "n"),   # 32 bits
+    0x07: ("clock", "b"),        # <playing 0/1> <bpm x 10, 2 groups> <pattern 0..127>
+    0x08: ("records", "n"),      # store records in this project
+    0x09: ("lock_sets", "n"),
+    0x0A: ("route_points", "n"),
+    0x0B: ("proc_slots", "n"),
+    0x0C: ("code_blobs", "n"),
+    0x20: ("other_type", "n"),
+    0x21: ("other_uid", "t"),    # its tail
+    0x22: ("other_link", "n"),   # 0 down, 1 up
+    0x23: ("other_project", "t"),
+    0x24: ("other_playing", "n"),
+    0x40: ("wifi", "n"),         # 0 off, 1 joining, 2 up, 3 own access point
+    0x41: ("address", "t"),
+    0x42: ("paired", "n"),
+    0x43: ("usbc", "b"),         # <mode> <computer attached 0/1>
+    0x44: ("uptime_s", "n"),
+    0x45: ("temp_c", "n"),
+    0x46: ("power", "n"),        # bit 0 under-voltage now, bit 1 throttled now, bit 2 under-voltage since boot
+    0x47: ("card_free_mb", "n"),
+}
+STATUS_TAG_OF = {name: tag for tag, (name, _) in STATUS_TAGS.items()}
+
+
+def _store_op(op, body):
+    return _msg(STORE, [op] + [b & 0x7F for b in body])
+
+
+def scr_list(seq):
+    return _store_op(SCRLIST, [seq])
+
+
+def scr_top(client=SCR_NONE, flags=0):
+    return _store_op(SCRTOP, [client] + ([flags] if flags else []))
+
+
+def scr_closed(client, flags=0):
+    return _store_op(SCRCLOSED, [client] + ([flags] if flags else []))
+
+
+def scr_keys(box_type, version=1):
+    return _store_op(SCRKEYS, [box_type, version])
+
+
+def status_ask(seq, groups=STATUS_THIS | STATUS_OTHER | STATUS_PI):
+    return _store_op(STATUS_ASK, [seq, groups])
+
+
+def scr_clients(clients, seq=SCR_UNSOLICITED):
+    """clients: [(id, name)] -> 58"""
+    body = [seq, len(clients)]
+    for cid, name in clients:
+        body += [cid] + list(name.upper().encode("ascii", "replace")[:SCR_NAME_LEN].ljust(SCR_NAME_LEN, b" "))
+    return _store_op(SCRCLIENTS, body)
+
+
+def scr_want(client, open_):
+    return _store_op(SCRWANT, [client, 1 if open_ else 0])
+
+
+def _groups7(v, n):
+    return [(v >> (7 * (n - 1 - i))) & 0x7F for i in range(n)]
+
+
+def status_tlv(values):
+    """values: {name: value} -> TLV bytes (numbers in as few 7-bit groups as hold them, text as ASCII, bytes as given)"""
+    out = []
+    for name, v in values.items():
+        tag = STATUS_TAG_OF[name]
+        kind = STATUS_TAGS[tag][1]
+        if kind == "n":
+            n = 1
+            while v >> (7 * n):
+                n += 1
+            b = _groups7(v, n)
+        elif kind == "t":
+            b = list(v.encode("ascii", "replace")[:32])
+        else:
+            b = [x & 0x7F for x in v]
+        out += [tag, len(b)] + b
+    return out
+
+
+def status_parts(seq, tlv):
+    """TLV bytes -> the 5C messages, entries never split across parts"""
+    parts, cur, i = [], [], 0
+    while i < len(tlv):
+        n = 2 + tlv[i + 1]
+        if cur and len(cur) + n > SCR_STATUS_PART:
+            parts.append(cur)
+            cur = []
+        cur += tlv[i:i + n]
+        i += n
+    parts.append(cur)
+    return [_store_op(STATUS_REPLY, [seq, k, len(parts)] + p) for k, p in enumerate(parts)]
+
+
+def decode_status_tlv(tlv):
+    """TLV bytes -> {name: value}; unknown tags kept as their number"""
+    out, i = {}, 0
+    while i + 1 < len(tlv):
+        tag, n = tlv[i], tlv[i + 1]
+        b = list(tlv[i + 2:i + 2 + n])
+        if len(b) < n:
+            break
+        name, kind = STATUS_TAGS.get(tag, (tag, "b"))
+        if kind == "n":
+            v = 0
+            for x in b:
+                v = v << 7 | x
+        elif kind == "t":
+            v = bytes(b).decode("ascii", "replace")
+        else:
+            v = b
+        out[name] = v
+        i += 2 + n
+    return out
+
+
+def decode_scr(payload):
+    """a 51 message's payload (<ver> <op> ...) with an op of the screen stack's block -> dict, else None"""
+    if len(payload) < 2 or payload[0] != PROTO_VER:
+        return None
+    op, b = payload[1], list(payload[2:])
+    if op == SCRLIST and len(b) == 1:
+        return dict(op="list", seq=b[0])
+    if op == SCRTOP and len(b) in (1, 2) and (b[0] < SCR_MAX_CLIENTS or b[0] == SCR_NONE):
+        return dict(op="top", client=b[0], flags=b[1] if len(b) == 2 else 0)
+    if op == SCRCLOSED and len(b) in (1, 2) and b[0] < SCR_MAX_CLIENTS:
+        return dict(op="closed", client=b[0], flags=b[1] if len(b) == 2 else 0)
+    if op == SCRKEYS and len(b) == 2:
+        return dict(op="keys", box_type=b[0], version=b[1])
+    if op == STATUS_ASK and len(b) == 2:
+        return dict(op="status_ask", seq=b[0], groups=b[1])
+    if op == SCRCLIENTS and len(b) >= 2 and len(b) == 2 + b[1] * (1 + SCR_NAME_LEN):
+        cl = [(b[2 + k * 9], bytes(b[3 + k * 9:11 + k * 9]).decode("ascii").rstrip()) for k in range(b[1])]
+        return dict(op="clients", seq=b[0], clients=cl)
+    if op == SCRWANT and len(b) == 2 and b[0] < SCR_MAX_CLIENTS and b[1] <= 1:
+        return dict(op="want", client=b[0], open=b[1])
+    if op == STATUS_REPLY and len(b) >= 3 and b[1] < b[2]:
+        return dict(op="status", seq=b[0], part=b[1], nparts=b[2], tlv=b[3:])
+    return None
+
 
 def mix_report(pans, route):
     return _msg(MIX_REPORT, list(pans) + [(route >> 7) & 1, route & 0x7F])
