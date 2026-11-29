@@ -62,6 +62,13 @@ opens on its box's screen only.
 `make -C core test`: `test_pidisplay` (layouts, pixels, the stack rules, keys, popups; screenshots in
 `core/build/pidisplay_*.ppm`) and `test_touch_cal`.
 
+The box screens' stack (S8h, one screen a box slot) has its QEMU gate: `tools/emu/s8h_screen_gate.py KERNEL OUT --pair
+rytm-a4|a4-rytm|rytm-rytm2 --emu <sidecar-emu>`. It boots with `scrtest=1` (cmdline; QEMU gates only), which registers a test
+Pi client, SCRTEST, on each slot (`bridge::screen_test`: a block on the left half for slot 0, the right half for slot 1;
+keys counted in `/status` `boxes[].screen.testKeys`). It judges each box's 58 list, 1B panel, 18 and 1C answers on its own
+link, the client's frame on top of each box (by its pixels), keys to the right client, a box page over it (19 7F), the
+pairing popup on both screens and the second box leaving and coming back.
+
 ## Gaps
 
 - No hardware: neither panel nor touch has run on this line. The Circle side compiles and links into the kernel.
