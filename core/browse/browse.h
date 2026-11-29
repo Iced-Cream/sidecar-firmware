@@ -16,8 +16,13 @@
 //
 // Threads: sysex() on the control side (the Pi's core 3); card_step() on the card core (core 0, the card queue's),
 // which reads the folder kStepEntries at a time; host_step() on the control side again, which sends the answer. With
-// no card core (cardq::worker() off: the Mac's tests) host_step runs card_step itself. A newer ask drops the answer
-// still being read or sent. Portable.
+// no card core (cardq::worker() off: the Mac's tests) host_step runs card_step itself. Portable.
+//
+// Two boxes (S8 gap 3, 2026-11-29): each box slot has its own ask and its own answer, and each answer goes back on the
+// asking box's link. A box's newer ask drops that box's answer still being read or sent; the other box's ask never
+// does. The card core reads one listing at a time, the boxes taking turns, so a box's ask waits one listing at most;
+// host_step shares its messages between the boxes' answers, taking turns. A box that leaves its slot (slot_left) has
+// its ask dropped, unanswered, so the next box in that slot never gets it.
 #pragma once
 #include <stdint.h>
 
@@ -31,13 +36,14 @@ constexpr int kName = 23;
 constexpr int kPathName = 96;       // a folder's own name, kept to find it again
 constexpr int kPerMessage = 6;
 constexpr int kStepEntries = 32;
+constexpr int kBoxes = 2;           // one ask and one answer a box slot (device::kLinks)
 
 void begin(bool card);                     // at boot: false answers every ask with an empty folder
 void set_root(const char* path);           // before the first ask (default "/Samples")
 bool sysex(const uint8_t* d, int len);     // 0D taken (true); anything else false
 int card_step();                           // card core: entries read this call
-int host_step(int max_msgs);               // control: messages sent, to the box that asked (S8: either box; a newer ask
-                                           // from the other box supersedes the first box's, as one box's newer ask does)
+int host_step(int max_msgs);               // control: messages sent, each answer to the box that asked
+void slot_left(int slot);                  // control: that slot's box left; its ask is dropped unanswered
 // card core: the full card path of a listing's file (folder number, file id as the listing gave them), its name read
 // again from the card whole (a listing cuts names to kName); false: an unknown folder, no such file, or a path longer
 // than cap - 1. The ids are the listing's: the folder is read and sorted as a listing is, so a folder that has not
