@@ -119,13 +119,13 @@ void close_file(Stream& s, bool ok_so_far, Stats& st) {
 bool new_path(Stream& s) {
   Fs fs;
   char dir[64];
-  snprintf(dir, sizeof dir, "/.rytm/rec/%s", s.name);
+  sniprintf(dir, sizeof dir, "/.rytm/rec/%s", s.name);
   char* slash = strrchr(dir, '/');
   *slash = 0;
   if (!fs.exists(dir) && !fs.mkdir(dir)) return false;
   for (int k = 1; k < 100; ++k) {
-    if (k == 1) snprintf(s.path, sizeof s.path, "/.rytm/rec/%s.wav", s.name);
-    else snprintf(s.path, sizeof s.path, "/.rytm/rec/%s_%d.wav", s.name, k);
+    if (k == 1) sniprintf(s.path, sizeof s.path, "/.rytm/rec/%s.wav", s.name);
+    else sniprintf(s.path, sizeof s.path, "/.rytm/rec/%s_%d.wav", s.name, k);
     if (fs.lookup(s.path) == 0) return true;
   }
   return false;
