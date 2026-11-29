@@ -477,7 +477,8 @@ NOTE_FULL, NOTE_BAD = 3, 5
 NOTE_ROUTES, NOTE_SLOTS, NOTE_NAME_LEN = 8, PROC_SLOTS, 24
 # The 51 op space as used and reserved across the generic line (box -> Pi low, Pi -> box high): kv 00-04 / 40-43 7F,
 # locks 10-15, S8h screen stack 18-1C / 58-5C (reserved, design-s8h), route 20-24 / 60-61, note routes 28-2B / 68-6B,
-# dsp 30-32 37-39 / 70-72, code 33-36 / 73-75, samples 3A-3D / 76-77.
+# dsp 30-32 37-39 / 70-72, code 33-36 / 73-75, samples 3A-3D / 76-77, bulk 2C-2F / 6C-6F,
+# bundles 25 3E 3F / 79 7A.
 STORE_OPS = {
     "kv": (list(range(0x00, 0x05)) + list(range(0x40, 0x44)) + [0x7F]),
     "locks": list(range(0x10, 0x16)),
@@ -487,7 +488,98 @@ STORE_OPS = {
     "dsp": [0x30, 0x31, 0x32, 0x37, 0x38, 0x39, 0x70, 0x71, 0x72],
     "code": [0x33, 0x34, 0x35, 0x36, 0x73, 0x74, 0x75],
     "samples": [0x3A, 0x3B, 0x3C, 0x3D, 0x76, 0x77],
+    "bulk": [0x2C, 0x2D, 0x2E, 0x2F, 0x6C, 0x6D, 0x6E, 0x6F],
+    "bundles": [0x25, 0x3E, 0x3F, 0x79, 0x7A],
 }
+
+# 51 bundles (2026-11-29, generic-two-box S8n; core/bundle/service.h): one bundle per box project, packed and unpacked
+# on the Pi's card core; the box project travels over BULK kind 0. One job a Pi; seq is the EXPORT / IMPORT's.
+#   box -> Pi  3E EXPORT <seq> <owner> <len> <project name 1..16>: 79 PROGRESS phase 1, then BULK up kind 0; 7A DONE
+#              3F IMPORT <seq> <owner> <len> <file name in /Bundles 1..100>: phases 3 / 4, then 7A DONE (the project ID
+#              to use, the box stream's size); then BULK down kind 0 "PROJECT"
+#              25 CANCEL <seq> <owner>: 7A DONE 1
+#   Pi -> box  79 PROGRESS <seq> <owner> <phase: 1 waiting for the box project, 2 packing, 3 checking, 4 restoring>
+#              <done 5> <total 5>
+#              7A DONE <seq> <owner> <code> <project 5> <size 5> <len> <text>: 0 ok, 1 cancelled, 3 full, 5 bad,
+#              6 no such bundle, 7 no project open, 8 busy, 10 damaged, 11 a format this Sidecar does not read
+BUNDLE_EXPORT, BUNDLE_IMPORT, BUNDLE_CANCEL, BUNDLE_PROGRESS, BUNDLE_DONE = 0x3E, 0x3F, 0x25, 0x79, 0x7A
+BUNDLE_WAIT_BOX, BUNDLE_PACKING, BUNDLE_CHECKING, BUNDLE_RESTORING = 1, 2, 3, 4
+
+
+def bundle_export(seq, owner, name) -> bytes:
+    t = [ord(c) for c in name]
+    assert 1 <= len(t) <= 16 and all(0x20 <= c <= 0x7E for c in t)
+    return _store(BUNDLE_EXPORT, [seq, owner, len(t)] + t)
+
+
+def bundle_import(seq, owner, file_name) -> bytes:
+    t = [ord(c) for c in file_name]
+    assert 1 <= len(t) <= 100 and all(0x20 <= c <= 0x7E for c in t)
+    return _store(BUNDLE_IMPORT, [seq, owner, len(t)] + t)
+
+
+def bundle_cancel(seq, owner) -> bytes:
+    return _store(BUNDLE_CANCEL, [seq, owner])
+
+
+def decode_bundle_done(payload):
+    """A 7A DONE's payload after the command byte (<ver> <op> ...) -> dict, or None."""
+    if len(payload) < 16 or payload[0] != PROTO_VER or payload[1] != BUNDLE_DONE:
+        return None
+    b = list(payload[2:])
+    n = b[13]
+    if len(b) != 14 + n:
+        return None
+    u32 = lambda x: x[0] << 28 | x[1] << 21 | x[2] << 14 | x[3] << 7 | x[4]
+    return {"seq": b[0], "owner": b[1], "code": b[2], "project": u32(b[3:8]), "size": u32(b[8:13]),
+            "text": bytes(b[14:]).decode("ascii")}
+
+# 51 bulk transfer (2026-11-29, generic-two-box S8n; core/bulk/bulk.h): a box's mod moves a whole blob of bytes to the
+# Pi (up) or takes one back (down) in chunks, resumable; a kind names who takes them (0: the box project, the bundle
+# service). One transfer at a time; 32-bit values as 5 bytes; names upper case A-Z 0-9 _ - ., NUL padded to 8.
+#   box -> Pi  2C OPEN <seq> <owner> <dir 0 up / 1 down> <kind> <size 5> <name 8> [<sha256 37, 7-in-8>]   answer 6C / 6F
+#              2D CHUNK <seq> <owner> <offset 5> <data <= 112 bytes 7-in-8> (up, no answer) | <seq> <owner> <offset 5> (down: a pull)
+#              2E COMMIT <seq> <owner> (up: answer 6E, or 6C while short, or 6F) | 2F CLOSE <seq> <owner> (no answer)
+#   Pi -> box  6C WANT <seq> <owner> <offset 5> <size 5> | 6D CHUNK <seq> <owner> <offset 5> <data> (down)
+#              6E DONE <seq> <owner> <result> | 6F REFUSED <seq> <owner> <code>: 3 full / busy, 5 bad, 6 no such kind or
+#              name, 10 hash mismatch
+BULK_OPEN, BULK_CHUNK, BULK_COMMIT, BULK_CLOSE = 0x2C, 0x2D, 0x2E, 0x2F
+BULK_WANT, BULK_DATA, BULK_DONE, BULK_REFUSED = 0x6C, 0x6D, 0x6E, 0x6F
+BULK_UP, BULK_DOWN, BULK_KIND_BOX_PROJECT = 0, 1, 0
+BULK_FULL, BULK_BAD, BULK_UNKNOWN, BULK_HASH_BAD = 3, 5, 6, 10
+
+
+def _u32_5(v):
+    return [(v >> 28) & 0x0F, (v >> 21) & 0x7F, (v >> 14) & 0x7F, (v >> 7) & 0x7F, v & 0x7F]
+
+
+def _name8(name):
+    b = [ord(c) & 0x7F for c in name[:8]]
+    return b + [0] * (8 - len(b))
+
+
+def bulk_open(seq, owner, direction, kind, size, name, sha256=None) -> bytes:
+    body = [seq, owner, direction, kind] + _u32_5(size) + _name8(name)
+    if sha256 is not None:
+        body += pack7(list(sha256))
+    return _store(BULK_OPEN, body)
+
+
+def bulk_chunk(seq, owner, offset, data=None) -> bytes:
+    """data: the bytes of an upload chunk (<= 112); None: a download's pull."""
+    body = [seq, owner] + _u32_5(offset)
+    if data is not None:
+        assert 0 < len(data) <= 112
+        body += pack7(list(data))
+    return _store(BULK_CHUNK, body)
+
+
+def bulk_commit(seq, owner) -> bytes:
+    return _store(BULK_COMMIT, [seq, owner])
+
+
+def bulk_close(seq, owner) -> bytes:
+    return _store(BULK_CLOSE, [seq, owner])
 
 
 def _store(op, body):
