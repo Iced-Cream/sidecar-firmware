@@ -5,7 +5,9 @@
 //
 // One Clock per slot (kSlots, the two boxes of a two-box Pi), each fed by its own box's 2C / 2D and nothing else: two boxes
 // run on their own clocks (decided 2026-11-28), so nothing here is shared between slots - state, block unwrap, stats and
-// listeners are each slot's own. slot(i) is slot i's; the free functions below are slot 0's, as the one-box engine has it.
+// listeners are each slot's own. A slot is core/device's (Link::index: 0 the Rytm's, 1 another box's): core::gen feeds each
+// box's 2C / 2D to its own slot (S8a part 2). slot(i) is slot i's; the free functions below are the base slot's
+// (device::g_base: the box the single-instance services serve - the Pi-side locks, /status's "clock"), whichever slot that is.
 //
 // Wire (sim/protocol.py "The Sidecar sequencer", unchanged):
 //   2C 01 <blk4> <n> {<track> <step> <len> <speed>} x n    step ticks fired in one 32-frame audio block (blk4: 28 bits)
@@ -102,8 +104,11 @@ class Clock {
 };
 
 Clock& slot(int s);           // slot s's clock (0..kSlots-1; anything else is slot 0's)
+int base_slot();              // device::g_base's slot
+Clock& base();                // its clock
 
-// Slot 0's, as the one-box engine calls them
+// The base slot's, as the single-instance services call them. on_tick / on_state: the base slot's ticks and states,
+// following the base when it moves (kListeners each, beside each slot's own)
 bool on_tick(TickFn f);
 bool on_state(StateFn f);
 bool sysex(const uint8_t* d, int len);

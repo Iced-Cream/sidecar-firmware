@@ -90,7 +90,7 @@ int main() {
   in({0x51, 1, 0x10, 9, 0, 0, 0, 1});   // refused: set 9
   CHECK(bridge::generic_command("kv", out, sizeof out));
   CHECK(strstr(out, "kv: project 00000082, 0 records, hellos 1 ") && strstr(out, "locks: 1 sets, ops 1 bad 1"));
-  CHECK(bridge::generic_command("clock", out, sizeof out) && strstr(out, "transport 1"));
+  CHECK(bridge::generic_command("clock", out, sizeof out) && strstr(out, "clock 0 (base): 13 tracks, transport 1") && strstr(out, "; clock 1: 6 tracks, transport 0"));   // slot 1's clock: the A4's tracks from its hello above (kept until another box)
   CHECK(!bridge::generic_command("notemach=0:juno", out, sizeof out));
 
   // ---- /status's members: one JSON object's members, no client on the screen, no slot filled
@@ -103,6 +103,11 @@ int main() {
   CHECK(strstr(js, ",\"kv\":{\"project\":130,\"records\":0,\"hellos\":1,\"reads\":0,\"writes\":0,"));
   CHECK(strstr(js, ",\"locks\":{\"sets\":1,\"ops\":1,\"bad\":1,\"values\":"));
   CHECK(strstr(js, ",\"queued\":-1,\"bpm10\":"));
+  // each slot's step clock (S8a): the base slot's in "clock", both in "clocks"
+  CHECK(strstr(js, "\"clock\":{\"slot\":0,\"transport\":1,"));
+  CHECK(strstr(js, "\"clocks\":[{\"slot\":0,\"tracks\":13,\"transport\":1,") && strstr(js, "{\"slot\":1,\"tracks\":6,\"transport\":0,"));
+  CHECK(n < (int)sizeof js - 1024);   // room left in the kernel's buffer (64 route points open add ~1.5 KB below)
+  printf("test_generic_pi: /status generic members %d bytes\n", n);
   CHECK(strstr(js, ",\"code\":{\"offers\":0,") && strstr(js, "\"blobs\":[]}"));   // shipped code: none yet
   CHECK(bridge::generic_command("code", out, sizeof out) && strstr(out, "code: 0 loaded"));
 

@@ -7,6 +7,8 @@ namespace core {
 namespace clock {
 namespace {
 Clock g_slots[kSlots];
+TickFn g_base_tick[kListeners];
+StateFn g_base_state[kListeners];
 
 template <class F> bool add(F* tab, F f) {
   for (int i = 0; i < kListeners; ++i) if (tab[i] == f) return true;
@@ -21,6 +23,11 @@ int tracks_for(const device::Profile* p) {
 }
 
 Clock& slot(int s) { return g_slots[s >= 0 && s < kSlots ? s : 0]; }
+int base_slot() {
+  int b = device::g_base ? device::g_base->index : 0;
+  return b < kSlots ? b : 0;
+}
+Clock& base() { return g_slots[base_slot()]; }
 int Clock::slot() const { return (int)(this - g_slots); }
 
 bool Clock::on_tick(TickFn f) { return f && add(tick_fn_, f); }
@@ -60,6 +67,7 @@ void Clock::ticks(const uint8_t* b, int n) {
     if (t.track >= n_tracks_) { ++st_.off_track; continue; }
     last_[t.track] = {true, t.step, t.len, t.speed};
     for (TickFn f : tick_fn_) if (f) f(t);
+    if (t.slot == base_slot()) for (TickFn f : g_base_tick) if (f) f(t);
   }
 }
 
@@ -92,6 +100,7 @@ void Clock::state(const uint8_t* a, int n) {
       break;
   }
   for (StateFn f : state_fn_) if (f) f(s);
+  if (s.slot == base_slot()) for (StateFn f : g_base_state) if (f) f(s);
 }
 
 bool Clock::sysex(const uint8_t* d, int len) {
@@ -115,17 +124,17 @@ bool Clock::step_of(int track, int* step, int* len, int* speed) const {
   return true;
 }
 
-// Slot 0's
-bool on_tick(TickFn f) { return g_slots[0].on_tick(f); }
-bool on_state(StateFn f) { return g_slots[0].on_state(f); }
-bool sysex(const uint8_t* d, int len) { return g_slots[0].sysex(d, len); }
-void reset() { g_slots[0].reset(); }
-uint8_t transport() { return g_slots[0].transport(); }
-int pattern() { return g_slots[0].pattern(); }
-int queued() { return g_slots[0].queued(); }
-double bpm() { return g_slots[0].bpm(); }
-bool step_of(int track, int* step, int* len, int* speed) { return g_slots[0].step_of(track, step, len, speed); }
-int tracks() { return g_slots[0].tracks(); }
-Stats stats() { return g_slots[0].stats(); }
+// The base slot's
+bool on_tick(TickFn f) { return f && add(g_base_tick, f); }
+bool on_state(StateFn f) { return f && add(g_base_state, f); }
+bool sysex(const uint8_t* d, int len) { return base().sysex(d, len); }
+void reset() { base().reset(); }
+uint8_t transport() { return base().transport(); }
+int pattern() { return base().pattern(); }
+int queued() { return base().queued(); }
+double bpm() { return base().bpm(); }
+bool step_of(int track, int* step, int* len, int* speed) { return base().step_of(track, step, len, speed); }
+int tracks() { return base().tracks(); }
+Stats stats() { return base().stats(); }
 }  // namespace clock
 }  // namespace core
