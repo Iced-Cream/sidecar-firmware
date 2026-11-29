@@ -58,7 +58,7 @@ public:
 	void MirrorPipeOutDone (u8 uchAddr) override;
 	boolean MirrorOutExtra (u8 *pBlock, u16 nCounter) override;
 	void FromBoxBlock (const u8 *pBlock) override;
-	void ToBox (s32 (*pFrames)[12], const s16 (*pVoices)[8], unsigned nFrames) override;
+	void ToBox (s32 (*pFrames)[12], unsigned nFrames) override;
 	void MirrorPoll (void) override;
 	void MirrorMoved (void) override;
 
@@ -212,7 +212,7 @@ private:
 	struct TStats {
 		unsigned nEvents, nSetups, nAborts, nAnswers, nStalls, nLate, nAudioOutDrop, nChanInDrop, nChanInMidi;
 		unsigned nPipeOut, nPipeIn, nPipeInDrop, nCredits, nVendorFail, nConnects;
-		unsigned nMidiToBox, nMidiToBoxFull, nMidiToPc, nMidiToPcDrop, nMidiToKeys;
+		unsigned nMidiToBox, nMidiToBoxFull, nMidiToPc, nMidiToPcDrop;
 		// link 0x02 (IN blocks to the Teensy, TR2: the link carried ~18 %): each URB's submit -> completion time
 		unsigned nLinkErr, nLinkDone, nLinkMaxUs, nLinkHist[8];	// < 125, 250, 500 us, 1, 2, 4, 8 ms, more
 		unsigned nDropRun, nDropRunMax, nBusyMax, nLinkErrStatus;	// drops in a row; most URBs busy at a submit

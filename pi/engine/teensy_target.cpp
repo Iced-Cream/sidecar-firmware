@@ -664,7 +664,7 @@ void CTeensyTarget::SendBoxBlock (const u8 *pBlock)
 	if (!GetHost ()->SubmitAsyncRequest (pURB)) { m_bAudioOutBusy[k] = FALSE; m_Stats.nAudioOutDrop++; }
 }
 
-void CTeensyTarget::ToBox (s32 (*pFrames)[12], const s16 (*)[8], unsigned nFrames)
+void CTeensyTarget::ToBox (s32 (*pFrames)[12], unsigned nFrames)
 {
 	if (m_bTest) return;
 	if (!MirrorShown ()) return;
@@ -840,8 +840,6 @@ void CTeensyTarget::ChanInStub (CUSBRequest *pURB, void *pParam, void *pContext)
 			{
 				if (q[0] == 0) continue;			// padding
 				p->RebootFeed (q);
-				// the keys tap first, as MIDIFromHost on USB-C (the gadget's tap is off then: USB-C shows the A4 or nothing)
-				if (g_pSidecarKeysTap != 0 && (*g_pSidecarKeysTap) (q)) { p->m_Stats.nMidiToKeys++; continue; }
 				if (p->m_ToRytmPath.FromHost (q)) p->m_Stats.nMidiToBox++;
 				else p->m_Stats.nMidiToBoxFull++;
 			}
@@ -1343,13 +1341,13 @@ void CTeensyTarget::LogStats (CLogger *pLogger)
 				p->m_nTestEchoDrop);
 	pLogger->Write (From, LogNotice, "relay %s box %s pc %s | in ch %u blocks %u sent %u drop %u | out ch %u blocks %u bad %u "
 			"under %u over %u extra %u lost %u late %u anchor %u | ctl %u answered %u stall %u abort %u late %u | "
-			"pipe in %u drop %u out %u drop %u credits %u | midi to-box %u full %u filtered %u to-pc %u drop %u keys %u nobox %u | ev %u silent %u reshow %u vendor fail %u connects %u pipe zlp %u",
+			"pipe in %u drop %u out %u drop %u credits %u | midi to-box %u full %u filtered %u to-pc %u drop %u nobox %u | ev %u silent %u reshow %u vendor fail %u connects %u pipe zlp %u",
 			p->m_bConnected ? "shown" : "off", p->m_bBoxUp ? "up" : "none", p->m_bPcConfigured ? "configured" : "-",
 			p->m_Stream.in_ch, a.in_blocks, a.in_sent, s.nAudioOutDrop, p->m_Stream.out_ch, a.out_blocks, a.out_bad,
 			a.out_under, a.out_over, a.out_extra, p->m_Stream.extra.dropped, p->m_Stream.extra.late, a.anchor,
 			s.nSetups, s.nAnswers, s.nStalls, s.nAborts, s.nLate, s.nPipeIn, s.nPipeInDrop, s.nPipeOut, s.nChanInDrop,
 			s.nCredits, s.nMidiToBox, s.nMidiToBoxFull, (unsigned) (p->m_ToBoxFilter.DroppedPackets () + p->m_ToRytmPath.Filter ().DroppedPackets ()),
-			s.nMidiToPc, s.nMidiToPcDrop, s.nMidiToKeys, s.nChanInMidi, s.nEvents, p->m_nEvSilent, p->m_nEvReshows, s.nVendorFail, s.nConnects, p->m_nPipeInZlp);
+			s.nMidiToPc, s.nMidiToPcDrop, s.nChanInMidi, s.nEvents, p->m_nEvSilent, p->m_nEvReshows, s.nVendorFail, s.nConnects, p->m_nPipeInZlp);
 	if (p->m_nInfoLines < 12)		// the first ~2 minutes: what the link shares the bus with (the log ring holds ~1 min)
 	{
 		p->m_nInfoLines++;
