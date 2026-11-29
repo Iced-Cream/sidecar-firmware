@@ -1,0 +1,7 @@
+# testbuild-ls3-03a1959-ramdisk (2026-11-29): test build for the LS3 SIDECHAIN re-listen. Not a default.
+# = testbuild-ls2-cb89a80-ramdisk with only kernel8-rpi4.img and boot.img's engine.img replaced.
+- sidecar-firmware fork branch test-drone-hold @ 03a1959 = cb89a80 (PR 79 head 03e8b51 + drone=V:hold / all:hold) + test machine wtplain (core/notes.cpp: WAVETABLE held plain, no warp, one oscillator, no ENV onto POS). Clean tree, cloud build (xpack gcc 13.3.1), image string "0.5.2 (03a1959)".
+- kernel sha256 7e8214f0e6da018a7f438a5fbde75e326cef256a1c7dfb9de43eb27759940b0b (6211840 B)
+- engine.img = sdboot wrap (tools/make_update.py wrap) sha256 71176e1921fe016065ebc88ce76b1e57ca75e5f491a0bb4ae683a001457a076d, written into LS2's boot.img (92aaa786) with mcopy -o; every other file unchanged.
+- boot.img sha256 6d8014f1446ac06afb524389d3158c789714d1c1a3280c35bc51385448210faa
+- cmdline (unchanged): sdport=0 usbmidi=os:on usbreboot=1 usb=mirror mirror=a4 mirrorhold=60 relaydelay=10 oboutlead=4 socmaxtemp=78 paircode=0
