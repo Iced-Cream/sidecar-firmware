@@ -460,6 +460,9 @@ selector, `POST /midibridge/set` `box=`, behind the pairing code; `rytm2` the se
 first of two) until it comes back. A switch waits for a half-sent SysEx of the client's to finish, then drops what was
 still queued for the old box and resumes the copy from the new one. `/status` `midibridge` adds `box` (the pick),
 `slot`, `named` (the picked box is the one served) and `switching`.
+QEMU gate: `tools/emu/s8_bridge_gate.py KERNEL OUT --pair rytm-a4|a4-rytm|rytm-rytm2 --emu <sidecar-emu>` (a client on 7330
+through run-sidecar.sh's `BRIDGE_PORT` hostfwd: auto, the page's pick, the hello line's pick, a bad pick, the picked box away
+and back; markers both ways judged on each box's link).
 
 **The stream.** Raw MIDI bytes both ways, no framing. Everything the Rytm sends is copied to the client, and the Sidecar
 keeps getting all of it. A newer authenticated client replaces the older one on the Pi; the Mac relay lets one tool at a

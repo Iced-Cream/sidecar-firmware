@@ -239,6 +239,29 @@ uint32_t rytm_hellos() { return core::screen::hellos(); }
 bool rytm_greeted() { return core::screen::greeted(); }
 
 void rytm_resync() { core::screen::resync(); }
+
+// scrtest=1 (cmdline.txt; QEMU gates only): one test Pi client a box slot, "SCRTEST", for the S8h screen-stack gate
+// (tools/emu/s8h_screen_gate.py): a box lists it (58), puts it on top (19) and gets its frame on its own link; the frame
+// is a filled block whose place says the slot (slot 0 the left half, slot 1 the right), so a frame on the wrong link
+// shows. Keys and encoders are counted (scrtest_keys). Off by default: no client is registered without it.
+namespace {
+uint32_t s_scrtest_keys[2];
+template <int S> void scrtest_draw(core::ui::Canvas& c, uint32_t) {
+  c.clear();
+  c.fill(core::ui::Rect{(int16_t)(S * 64), 8, 64, 48});
+}
+template <int S> void scrtest_key(int, bool down) { if (down) ++s_scrtest_keys[S]; }
+template <int S> void scrtest_enc(int, int, bool) { ++s_scrtest_keys[S]; }
+const core::screen::Client k_scrtest[2] = {
+    {"SCRTEST", scrtest_draw<0>, scrtest_key<0>, scrtest_enc<0>, nullptr, nullptr, nullptr},
+    {"SCRTEST", scrtest_draw<1>, scrtest_key<1>, scrtest_enc<1>, nullptr, nullptr, nullptr},
+};
+}  // namespace
+void screen_test() {
+  for (int s = 0; s < 2; ++s)
+    core::log("scrtest: slot %d client id %d", s, core::screen::register_client_at(s, &k_scrtest[s]));
+}
+uint32_t scrtest_keys(int slot) { return slot == 0 || slot == 1 ? s_scrtest_keys[slot] : 0; }
 void rytm_gone() {
   core::device::transport_gone(0);   // the host link's box (a lone A4, kernel.cpp UpdateMIDI): its slot released (attach order)
   core::link_reset("the Rytm's USB MIDI removed");
@@ -636,7 +659,7 @@ int box_json(int k, char* out, int cap, const char* stream, bool rytm, int bridg
                     "\"stream\":%s%s%s,\"base\":%s,\"presumed\":%s,\"transport\":%d,\"midibridge\":%s,"
                     "\"clock\":{\"tracks\":%d,\"transport\":%d,\"pattern\":%d,\"bpm10\":%d,\"ticks\":%lu},"
                     "\"screen\":{\"open\":%s,\"client\":%s%s%s,\"stack\":%s,\"top\":%d,\"registered\":%d,\"caps\":%d,"
-                    "\"keys\":%u,\"panel\":\"%s\",\"encoders\":%d,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu},"
+                    "\"keys\":%u,\"panel\":\"%s\",\"encoders\":%d,\"hellos\":%lu,\"frames\":%lu,\"popups\":%lu,\"testKeys\":%lu},"
                     "\"kv\":{\"project\":%lu,\"name\":%s%s%s,\"records\":%d,\"hellos\":%lu},\"locks\":{\"sets\":%d},"
                     "\"route\":{\"open\":%d},\"dsp\":{\"used\":%d},\"proc\":{\"used\":%d}}",
                     k, qs(word), vs(word ? b : nullptr), qs(word), qs(p ? q : nullptr), vs(p ? q : nullptr),
@@ -648,7 +671,7 @@ int box_json(int k, char* out, int cap, const char* stream, bool rytm, int bridg
                     qs(cl), vs(cl), qs(cl), sv.stack ? "true" : "false", sv.top == core::screen::kNone ? -1 : (int)sv.top,
                     sv.registered, sv.caps, (unsigned)sv.keys_table, core::screen::panel_of(k).name,
                     (int)core::screen::panel_of(k).encoders, (unsigned long)sv.hellos, (unsigned long)sv.frames,
-                    (unsigned long)sv.popups, (unsigned long)ks.project, qs(pn), vs(pn), qs(pn), ks.records,
+                    (unsigned long)sv.popups, (unsigned long)scrtest_keys(k), (unsigned long)ks.project, qs(pn), vs(pn), qs(pn), ks.records,
                     (unsigned long)ks.hellos, lk.sets, rs.open, ds.used, procs);
   return w > 0 && w < cap ? w : 0;
 }

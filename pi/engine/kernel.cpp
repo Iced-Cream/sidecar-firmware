@@ -244,6 +244,7 @@ boolean CKernel::Initialize (void)
 	unsigned t0 = m_Timer.GetClockTicks ();
 	bridge::set_code_board (code_mmu_board ());	// shipped code (core/code): the code arena's pages
 	boolean bCard = bridge::begin (ToHost);	// the generic engine's core (core/generic): the card's state, the Rytm's profile
+	if (m_Options.GetAppOptionDecimal ("scrtest", 0) != 0) bridge::screen_test ();	// a test Pi client a slot (QEMU gates)
 	// the UID's MIDI ask (S6, device::ask_uid) never goes to a frozen box's stream, nor to any box while usbmidi=os may pass
 	// an OS upgrade (a box in its updater must hear nothing of ours): with it on, a box's UID comes from its USB only
 	bridge::on_slot_left ([] (int nSlot) { stor_pi::Transport (nSlot, 0xFC); });	// a box gone: its PLAY holds no wait (S6)

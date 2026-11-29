@@ -35,6 +35,8 @@ uint32_t rytm_hellos();                    // the Rytm's hellos so far (a new on
 bool rytm_greeted();
 void rytm_gone();                          // the Rytm's USB MIDI removed: the link reset
 void rytm_resync();                        // records for the Rytm were lost: the screen sends what it owes again
+void screen_test();                        // scrtest=1: a test Pi client "SCRTEST" a box slot (QEMU gates only)
+uint32_t scrtest_keys(int slot);           // its keys and turns so far (/status boxes[].screen.testKeys)
 
 // The Pi-attached display (core/pidisplay, S8k; pi_display.h): the panel and its touch source from core 0 at boot, taken
 // over by tick() on the control core, which then reads the touches (at most a few a pass) and draws. The pairing code's

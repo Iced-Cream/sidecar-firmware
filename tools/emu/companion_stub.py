@@ -11,8 +11,13 @@ firmware here.
 With --web NAME --web-file FILE (S8j): after the script, the companion offers FILE as its mod NAME's web bundle (51 26
 WEB OFFER, owner --web-owner); on 7C WEB SEND it uploads it over BULK kind 2 (2C OPEN with the hash, 2D CHUNKs, 2E COMMIT).
 
-  companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] --project HEX --name NAME --record TEXT [--blk0 N]
-                    [--web NAME --web-file FILE [--web-owner N]]
+--caps sets the caps byte of that 35 hello (default 3: 36 understood, 16 send FX tables; 19 adds bit 4, the S8h screen
+stack); --screen36 sends that hello as 36, as a box other than the Rytm does (core/device translate: a non-Rytm box's
+35 is dropped, its 36 becomes its screen's 35). --cmd FILE: each line appended to FILE (hex bytes, one whole MIDI message) is sent to the Pi as it comes, from
+the moment the host link is up (the S8h and MIDI bridge gates drive a box so).
+
+  companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] [--caps N] [--screen36] [--cmd FILE] --project HEX --name NAME
+      --record TEXT [--blk0 N] [--web NAME --web-file FILE [--web-owner N]]
 """
 import argparse, hashlib, math, os, socket, struct, sys, threading, time
 
@@ -25,6 +30,9 @@ P.add_argument("--project", required=True)
 P.add_argument("--name", required=True)
 P.add_argument("--record", required=True)
 P.add_argument("--blk0", type=int, default=0)
+P.add_argument("--caps", type=int, default=3)
+P.add_argument("--screen36", action="store_true")
+P.add_argument("--cmd")
 P.add_argument("--web", default="")
 P.add_argument("--web-file", default="")
 P.add_argument("--web-owner", type=int, default=5)
@@ -53,7 +61,7 @@ def pack7(d):
 
 
 REC = A.record.encode()
-SCRIPT = ([sx(0x35, 1, 0, 100, 3)] if A.rytm35 else []) + [
+SCRIPT = ([sx(0x36 if A.screen36 else 0x35, 1, 0, 100, A.caps & 0x7F)] if A.rytm35 else []) + [
     sx(0x51, 1, 0x00, p5(PROJECT)),                                                  # HELLO <project>
     sx(0x51, 1, 0x04, p5(PROJECT), len(A.name), list(A.name.encode())),              # NAME
     sx(0x51, 1, 0x02, 1, 3, 0, len(REC), 0, 0, pack7(REC)),                          # WRITE seq 1 scope 3
@@ -126,6 +134,7 @@ while True:
     with lock:
         c.sendall(b"N" + struct.pack("<I", 512))
     t0, sent, said_hello, script_at, nxt_tick, step, blk = time.time(), 0, False, None, None, 0, A.blk0
+    cmd_at = os.path.getsize(A.cmd) if A.cmd and os.path.exists(A.cmd) else 0   # only lines written from now on
     try:
         while True:
             time.sleep(0.005)
@@ -151,6 +160,14 @@ while True:
                     name8 = list(A.web.encode()[:8]) + [0] * (8 - len(A.web[:8]))
                     send_midi(c, sx(0x51, 1, 0x26, 21, A.web_owner, pack7(h), p5(len(WEB)), name8))
                     print("TX web offer", A.web, len(WEB), flush=True)
+            if A.cmd and os.path.exists(A.cmd) and os.path.getsize(A.cmd) > cmd_at:
+                with open(A.cmd) as f:
+                    f.seek(cmd_at); new = f.read()
+                done = new.rfind("\n") + 1   # whole lines only
+                cmd_at += done
+                for line in new[:done].split("\n"):
+                    if line.strip():
+                        m = bytes.fromhex(line.strip()); send_midi(c, m); print("TX", m.hex(), flush=True)
             if A.web and WEB_SEND.is_set():   # BULK kind 2: OPEN up with the hash, its 6C WANT, the CHUNKs, COMMIT
                 WEB_SEND.clear()
                 h = hashlib.sha256(WEB).digest()
