@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>   // mkdtemp
 #include <vector>
 
@@ -53,6 +54,9 @@ static void left_spy(int s) {
   g_left_real(s);
 }
 
+static std::string g_card;
+static bool on_card(const char* p) { struct stat st; return stat((g_card + p).c_str(), &st) == 0; }   // (the raw card: no slot's folder)
+
 static uint64_t g_us = 1000000;
 static void at_ms(uint64_t ms) { g_us = ms * 1000, host_fake_time(true, g_us); }
 
@@ -67,6 +71,7 @@ int main() {
   char tmpl[] = "/tmp/core-attach-XXXXXX";
   CHECK(mkdtemp(tmpl));
   host_set_card(tmpl);
+  g_card = tmpl;
   at_ms(1000);
   hooks.to_rytm = out0;
   CHECK(gen::begin());
@@ -149,6 +154,8 @@ int main() {
   CHECK(device::usb_attach(kRytmP()) == 1);
   idle(1);
   CHECK(held(1) == kRytmP() && device::rytm_slot() == 1);
+  idle();
+  CHECK(on_card("/.a4") && on_card("/.rytm"));   // each holder's folder made, a stock Rytm's too (nothing else makes /.rytm)
   CHECK(hello(0, device::kIdA4) == device::kOk && device::route_of(0) == 0);   // the A4's hello on the host link: its slot 0
   rytm35(1);
   CHECK(device::route_of(1) == 1 && held(1) == kRytmP());   // the relay's Rytm: her 35 finds her slot 1

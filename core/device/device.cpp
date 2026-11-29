@@ -158,8 +158,13 @@ CORE_COLD bool leaving() {   // a box left and its slot's services are not reset
     if (l.parting) return true;
   return false;
 }
+// Each holder's folder made once it is sure (a box's at its hello / USB, the Rytm's once she is no longer only presumed): a
+// stock Rytm writes nothing, and since /.sidecar holds the Pi's own files nothing else would make /.rytm (S4)
+static bool s_dir_made[kLinks];
 CORE_COLD bool step(bool settled) {   // (each idle pass: the USB devices that came or went; a slot whose box left freed in time)
   usb_take();   // (core 0's)
+  for (Link& l : g_links)
+    if (l.held && !l.presumed && !s_dir_made[l.index]) Fs().mkdir(l.state ? l.state : "/.rytm"), s_dir_made[l.index] = true;
   if (settled)
     for (Link& l : g_links)
       if (l.parting) {
@@ -183,6 +188,7 @@ static CORE_COLD void select(Link& l, const Profile* h) {
   __atomic_store_n(&l.held, h, __ATOMIC_RELAXED);
   __atomic_store_n(&l.box, p, __ATOMIC_RELAXED);
   l.presumed = false;
+  s_dir_made[l.index] = false;   // (step makes the new holder's folder)
   const char* was = l.state;
   if (h) l.state = p ? p->state_dir : nullptr, l.was = h, l.parting = l.holding = false;
   if (l.state && l.state != was) Fs().mkdir(l.state);
