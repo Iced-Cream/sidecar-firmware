@@ -38,6 +38,8 @@ constexpr int kSlots = 2;
 enum : uint8_t { kTransport = 1, kPattern = 2, kSwitch = 3, kTempo = 7, kEdit = 10, kDirty = 11 };
 enum : uint8_t { kStop = 0, kPlay = 1, kPause = 2 };
 constexpr uint8_t kNone = 0x7F;
+constexpr float kWrap = 2304.0f;      // the MIDI clock position's wrap: 2^8 x 9 ticks, every synced cycle divides it
+constexpr float kTickUs120 = 20833.3f;   // a 24 ppqn tick at 120 BPM
 
 struct Tick {
   uint8_t track, step, len, speed;
@@ -84,6 +86,16 @@ class Clock {
   Stats stats() const { return st_; }
   int slot() const;
 
+  // The box's MIDI clock (2026-11-10 for the Rytm, per slot since S8f: clock-synced blocks, core/dsp's CLFO; upstream's
+  // lfo.cpp clock, as is): the realtime bytes F8 / FA / FB / FC and F2 (spp in 16ths) as the platform reads them from this
+  // slot's box, with the time (us). Control side. position(): the song position in 24 ppqn ticks mod kWrap while the box
+  // plays and its clock ticks (the latest tick's position plus the time since, at the measured tick length, under one
+  // tick); false otherwise (stopped, no clock for 250 ms), when a reader runs on at tick_us() (the last tempo; 120 BPM
+  // until one is measured). Any core (racy reads of words: a block late at worst). reset() stops it (the link went).
+  void realtime(uint8_t status, uint16_t spp, uint32_t us);
+  bool position(uint32_t us, float* ticks) const;
+  float tick_us() const { return mtick_us_ > 1.0f ? mtick_us_ : kTickUs120; }
+
  private:
   int64_t unwrap(const uint8_t* b);
   void ticks(const uint8_t* b, int n);
@@ -99,6 +111,10 @@ class Clock {
   Stats st_ = {};
   int n_tracks_ = kTracks;
   bool have_blk_ = false;
+  volatile bool mrun_ = false, mticking_ = false;
+  volatile int32_t mpos_ = -1;        // the latest tick's song position (24 ppqn) since Start, -1 none yet
+  volatile uint32_t mlast_us_ = 0;    // when the latest tick came
+  volatile float mtick_us_ = 0.0f;    // the measured tick length, 0 none yet
   uint32_t last_blk_ = 0;
   int64_t blk_hi_ = 0;
 };

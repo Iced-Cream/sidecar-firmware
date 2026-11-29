@@ -61,6 +61,13 @@ static void render(int box, int n) {
   g_b[box].fill(box, n);
   route::process(box, g_b[box].ip, g_b[box].op, n);
 }
+// a block with the box's processor slots too, as the engine runs one (its queue drained: a FREE waits for its
+// reset_slot, S8f)
+static void render_proc(int box, int n) {
+  proc::begin(box);
+  render(box, n);
+  proc::end(box);
+}
 static bool near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
 static bool silent(int box, int n) {
   for (int c = 0; c < 12; ++c)
@@ -236,13 +243,13 @@ static void test_dsp() {
   CHECK(rt(1, 1, 9, 3, route::slot_chan(2, 0)) == 0);
   auto f = msg({0x31, 9, 0x7F});
   CHECK(dsp::sysex(0, f.data(), (int)f.size()));
-  for (int i = 0; i < 3; ++i) render(0, 64), dsp::poll();
+  for (int i = 0; i < 3; ++i) render_proc(0, 64), dsp::poll();
   CHECK(dsp::stats(0).used == 0 && dsp::stats(1).used == 4 && route::point(1, 0).open);
   // the HELLO of box 1 (reset(1)): its slots go after its point fades
   route::reset(1);
   dsp::reset(1);
   CHECK(dsp::slot(1, 2).state == dsp::kFading);
-  for (int i = 0; i < 4; ++i) render(1, route::kRamp), dsp::poll();
+  for (int i = 0; i < 4; ++i) render_proc(1, route::kRamp), dsp::poll();
   CHECK(dsp::stats(1).used == 0 && !proc::any(0) && !proc::any(1) && !route::any(1));
   std::free(arena);
 }

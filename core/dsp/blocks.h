@@ -32,6 +32,14 @@ inline int zone(int v, int n) {
   int z = (int)(unit(v) * (float)n);
   return z >= n ? n - 1 : z;
 }
+// a voice block's param (the Rytm knob's value x 64, 0..8191) in n zones: upstream's eng_zone (core/machines.h), the
+// value's integer part v, zone (v n) >> 7
+inline int vzone(int word, int n) {
+  int v = word / 64;
+  v = v < 0 ? 0 : v > 127 ? 127 : v;
+  int z = (v * n) >> 7;
+  return z >= n ? n - 1 : z;
+}
 // keeps a feedback path out of denormals (a tail decaying for minutes would otherwise slow the core)
 inline float undenormal(float x) { return fabsf(x) < 1e-20f ? 0.0f : x; }
 // a soft clip that is the identity near 0 and saturates at +-1
@@ -60,7 +68,7 @@ struct OnePole {
 // the base of every block: the param store and the stereo I/O
 class Block : public proc::Proc {
  public:
-  static constexpr int kMaxParams = 8;
+  static constexpr int kMaxParams = 16;   // 8 until 2026-11-10 (SAMPLE's slices)
   void set_param(int param, int value14) override {
     if (param >= 0 && param < kMaxParams) p_[param] = (uint16_t)(value14 < 0 ? 0 : value14 > 16383 ? 16383 : value14);
   }
@@ -237,12 +245,15 @@ class Modulator : public Block {
         float x = in(b, c, f);
         float y = mode == 0 ? x * (1.0f - depth + depth * o) : x * (1.0f - depth * (0.5f - 0.5f * o));
         out(b, c, f, y);
+        last_[c] = o;
       }
     }
   }
+  // ctl(0) / ctl(1): the left / right oscillator (-1..1) at the end of the block: an LFO for mod points (2026-11-10)
+  float ctl(int k) const override { return k == 0 || k == 1 ? last_[k] : 0.0f; }
 
  private:
-  float phase_ = 0.0f;
+  float phase_ = 0.0f, last_[2] = {};
   static float osc(float ph, float shape) {
     float s = sinf(2.0f * kPi * ph);
     float t = ph < 0.25f ? 4.0f * ph : ph < 0.75f ? 2.0f - 4.0f * ph : 4.0f * ph - 4.0f;

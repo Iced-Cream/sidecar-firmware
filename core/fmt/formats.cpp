@@ -4,8 +4,8 @@
 //
 // Entries (port step S8m, decided 2026-11-28; the mechanism from 3a8bf7d): STORE records, the per-box folder layout
 // with the old-layout move, a box folder's name.txt and a type folder's last; the Sidecar device's remembered pair (S8c).
-// The code cache and index (S8e), the sample pool and instruments (S8f) and the mods' web bundles (S8j) add theirs when
-// they land.
+// The sample pool's list (S8f) is in; the code cache and index (S8e) and the mods' web bundles (S8j) add theirs when they
+// land. (An instrument, .sfz / .elmulti, is a card file the user brings, read by core/msamp: not a Sidecar format.)
 #include <string.h>
 
 #include "../device/usbpair.h"
@@ -220,6 +220,31 @@ bool rd_usbpair(const Bytes& in, const Sniffed& s, char* why, int cap) {
   return true;
 }
 
+// ---- a box project's sample pool list (core/samples, port step S8f): one line an entry, "<index 0..127> <card path>",
+// the path from the root, at most 96 characters; today's file has no header (v1)
+bool sn_samplepool(const Bytes& in, Sniffed* o) { return sniff_text(in, "samplepool", o); }
+bool rd_samplepool(const Bytes& in, const Sniffed& s, char* why, int cap) {
+  uint32_t i = s.body;
+  while (i < in.n) {
+    uint32_t e = i;
+    while (e < in.n && in.p[e] != 10) ++e;   // (LF)
+    uint32_t le = e;
+    if (le > i && in.p[le - 1] == '\r') --le;
+    if (le > i) {
+      uint32_t k = i;
+      int idx = 0;
+      while (k < le && in.p[k] >= '0' && in.p[k] <= '9' && k - i < 4) idx = idx * 10 + (in.p[k++] - '0');
+      if (k == i || k >= le || in.p[k] != ' ' || idx > 127) return say(why, cap, "a line without its index (0..127)");
+      ++k;
+      if (k >= le || in.p[k] != '/') return say(why, cap, "a path not from the card's root");
+      if (le - k > 96) return say(why, cap, "a path longer than 96 characters");
+      if (!printable(in.p + k, le - k)) return say(why, cap, "a control character");
+    }
+    i = e + 1;
+  }
+  return true;
+}
+
 const Format kFormats[] = {
     // name, class, shape, current, oldest, native, sniff, read, chain, nchain, min_reader_of, where, max bytes
     {"store", kProject, kBinary, 1, 1, 1, sn_store, rd_store, nullptr, 0, nullptr,
@@ -231,6 +256,8 @@ const Format kFormats[] = {
     {"bundle", kExchange, kJson, 2, 2, 2, sn_bundle, rd_bundle, nullptr, 0, nullptr,
      "/Bundles/*.sidecar.zip: manifest.json, the first entry", 1u << 20},
     {"usbpair", kSetting, kText, 1, 1, 1, sn_usbpair, rd_usbpair, nullptr, 0, nullptr, "/.sidecar/usbpair.txt", 64},
+    {"samplepool", kProject, kText, 1, 1, 1, sn_samplepool, rd_samplepool, nullptr, 0, nullptr,
+     "<box folder>/samples/<project, 8 hex>.lst (/.rytm/samples/..., /.a4/samples/...)", 128 * 104},
 };
 }  // namespace
 

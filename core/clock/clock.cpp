@@ -42,6 +42,37 @@ void Clock::reset() {
   transport_ = kStop, pattern_ = -1, queued_ = -1, bpm_ = 0;
   for (Last& l : last_) l.on = false;
   have_blk_ = false, blk_hi_ = 0;
+  mrun_ = mticking_ = false, mpos_ = -1;
+}
+
+void Clock::realtime(uint8_t status, uint16_t spp, uint32_t now) {
+  switch (status) {
+    case 0xF8: {
+      if (mticking_) {
+        uint32_t d = now - mlast_us_;
+        float t = mtick_us_;
+        if (d > 1000 && d < 250000) mtick_us_ = t > 0 ? t + ((float)d - t) * 0.25f : (float)d;
+      }
+      mticking_ = true;
+      mlast_us_ = now;
+      if (mrun_) mpos_ = mpos_ + 1;
+      break;
+    }
+    case 0xFA: mrun_ = true, mpos_ = -1; break;
+    case 0xFB: mrun_ = true; break;
+    case 0xFC: mrun_ = false; break;
+    case 0xF2: mpos_ = (int32_t)spp * 6 - 1; break;
+    default: break;
+  }
+}
+bool Clock::position(uint32_t us, float* ticks) const {
+  uint32_t since = us - mlast_us_;
+  if (!(mrun_ && mticking_ && since < 250000)) return false;
+  int32_t pos = mpos_;
+  if (pos < 0) { *ticks = 0.0f; return true; }
+  float f = (float)since / tick_us();
+  *ticks = (float)(pos % (int32_t)kWrap) + (f < 0.0f ? 0.0f : f > 0.999f ? 0.999f : f);
+  return true;
 }
 
 int64_t Clock::unwrap(const uint8_t* b) {
