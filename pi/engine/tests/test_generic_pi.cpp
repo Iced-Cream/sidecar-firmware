@@ -98,6 +98,15 @@ int main() {
     CHECK(bridge::slots_json(js, sizeof js, st, true) > 0);
     CHECK(strstr(js, "{\"slot\":1,\"box\":\"A4\",\"name\":\"Analog Four MKII\",\"hello\":true,\"folder\":\"/.a4\",\"stream\":\"Analog Four MKII\""));
     CHECK(strstr(js, "\"transport\":1,"));
+    // scrtest=1 (QEMU gates): one test client a slot, each box's list and /status boxes[].screen
+    bridge::screen_test();
+    char bj[4096];
+    CHECK(bridge::boxes_json(bj, sizeof bj, st, true, -1) > 0);
+    const char* s0 = strstr(bj, "{\"slot\":0,");
+    const char* s1 = strstr(bj, "{\"slot\":1,");
+    CHECK(s0 && s1 && strstr(s0, "\"registered\":1,") && strstr(s1, "\"registered\":1,"));
+    CHECK(strstr(s0, "\"testKeys\":0}") && strstr(s1, "\"testKeys\":0}"));
+    CHECK(bridge::scrtest_keys(0) == 0 && bridge::scrtest_keys(2) == 0);
     core::device::set_out(1, nullptr);   // its USB MIDI gone: slot 1 left (the Rytm stays slot 0)
     const char* st2[2] = {nullptr, "Analog Four MKII"};
     CHECK(bridge::slots_json(js, sizeof js, st2, false) > 0);

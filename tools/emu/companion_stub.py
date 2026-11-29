@@ -9,7 +9,12 @@ every 125 ms (120 BPM 16ths) on track 1, steps 0..15, trig flag set, blocks on t
 Every SysEx the Pi sends back is logged as "RX <hex>" (the gate reads the log). Port 7 bits only; nothing of a box's
 firmware here.
 
-  companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] --project HEX --name NAME --record TEXT [--blk0 N]
+--caps sets the caps byte of that 35 hello (default 3: 36 understood, 16 send FX tables; 19 adds bit 4, the S8h screen
+stack). --cmd FILE: each line appended to FILE (hex bytes, one whole MIDI message) is sent to the Pi as it comes, from
+the moment the host link is up (the S8h and MIDI bridge gates drive a box so).
+
+  companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] [--caps N] [--cmd FILE] --project HEX --name NAME
+      --record TEXT [--blk0 N]
 """
 import argparse, math, os, socket, struct, sys, threading, time
 
@@ -22,6 +27,8 @@ P.add_argument("--project", required=True)
 P.add_argument("--name", required=True)
 P.add_argument("--record", required=True)
 P.add_argument("--blk0", type=int, default=0)
+P.add_argument("--caps", type=int, default=3)
+P.add_argument("--cmd")
 A = P.parse_args()
 PROJECT = int(A.project, 16)
 
@@ -44,7 +51,7 @@ def pack7(d):
 
 
 REC = A.record.encode()
-SCRIPT = ([sx(0x35, 1, 0, 100, 3)] if A.rytm35 else []) + [
+SCRIPT = ([sx(0x35, 1, 0, 100, A.caps & 0x7F)] if A.rytm35 else []) + [
     sx(0x51, 1, 0x00, p5(PROJECT)),                                                  # HELLO <project>
     sx(0x51, 1, 0x04, p5(PROJECT), len(A.name), list(A.name.encode())),              # NAME
     sx(0x51, 1, 0x02, 1, 3, 0, len(REC), 0, 0, pack7(REC)),                          # WRITE seq 1 scope 3
@@ -112,6 +119,7 @@ while True:
     with lock:
         c.sendall(b"N" + struct.pack("<I", 512))
     t0, sent, said_hello, script_at, nxt_tick, step, blk = time.time(), 0, False, None, None, 0, A.blk0
+    cmd_at = os.path.getsize(A.cmd) if A.cmd and os.path.exists(A.cmd) else 0   # only lines written from now on
     try:
         while True:
             time.sleep(0.005)
@@ -132,6 +140,14 @@ while True:
                 for m in SCRIPT:
                     send_midi(c, m); print("TX", m.hex(), flush=True); time.sleep(0.3)
                 nxt_tick = time.time() + 1.0
+            if A.cmd and os.path.exists(A.cmd) and os.path.getsize(A.cmd) > cmd_at:
+                with open(A.cmd) as f:
+                    f.seek(cmd_at); new = f.read()
+                done = new.rfind("\n") + 1   # whole lines only
+                cmd_at += done
+                for line in new[:done].split("\n"):
+                    if line.strip():
+                        m = bytes.fromhex(line.strip()); send_midi(c, m); print("TX", m.hex(), flush=True)
             if nxt_tick is not None and now >= nxt_tick:   # 2C: one tick, 5-byte record with the trig flag
                 b4 = [blk >> 21 & 0x7F, blk >> 14 & 0x7F, blk >> 7 & 0x7F, blk & 0x7F]
                 send_midi(c, sx(0x2C, 1, b4, 1, 1, step, 16, 2, 1))
