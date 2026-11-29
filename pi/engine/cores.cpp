@@ -204,6 +204,10 @@ static void ToSlot0 (const u8 *pData, int nLength) { bridge::sysex_self_slot (0,
 static void ToSlot1 (const u8 *pData, int nLength) { bridge::sysex_self_slot (1, pData, nLength); }
 static core::NoteAdapter s_SlotNotes[2] = {core::NoteAdapter (ToSlot0), core::NoteAdapter (ToSlot1)};
 static int s_nSlotDrone[2] = {-1, -1};
+// drone=V:hold (a test hook, for listening under a sidechain): one note-on and held, no 0.5 s retrigger, until drone=off.
+// [0..1] each transport's drone, [2..3] each slot's (slot=S:drone=); s_bDroneHeld: its note is on already
+static boolean s_bDroneHold[4] = {FALSE, FALSE, FALSE, FALSE};
+static volatile boolean s_bDroneHeld[4] = {FALSE, FALSE, FALSE, FALSE};
 static int s_nCmdSlot = -1;			// the slot= prefix's slot while its command runs, else -1
 // A Rytm running the mods (any F0 7D 52 54 from it) reports its voices itself (0021's 03 / 04, 0026's 33): the note
 // adapter (a stock Rytm's notes on channels 1..8 as PLAITS reports) then steps aside, or each MIDI note the Rytm
@@ -743,19 +747,27 @@ static void Drone (void)
 	if ((s_nDrone[0] < 0 && s_nDrone[1] < 0 && s_nSlotDrone[0] < 0 && s_nSlotDrone[1] < 0) || now - s_nDroneAt < TickRate () / 2) return;
 	s_nDroneAt = now;
 	for (int t = 0; t < 2; t++)
+	{
+		if (s_nDrone[t] < 0 || (s_bDroneHold[t] && s_bDroneHeld[t])) continue;	// (held: its one note is on)
 		for (int v = 0; v < 8; v++)
 		{
-			if (s_nDrone[t] < 0 || (s_nDrone[t] != 8 && s_nDrone[t] != v)) continue;
-			s_Notes[t].Channel (0x80 | v, 48 + 2 * v, 0);
+			if (s_nDrone[t] != 8 && s_nDrone[t] != v) continue;
+			if (!s_bDroneHold[t]) s_Notes[t].Channel (0x80 | v, 48 + 2 * v, 0);
 			s_Notes[t].Channel (0x90 | v, 48 + 2 * v, 100);
 		}
+		s_bDroneHeld[t] = s_bDroneHold[t];
+	}
 	for (int s = 0; s < 2; s++)		// the load test's, per slot (slot=S:drone=; a voice past its box's admitted count: dropped)
+	{
+		if (s_nSlotDrone[s] < 0 || (s_bDroneHold[2 + s] && s_bDroneHeld[2 + s])) continue;
 		for (int v = 0; v < 8; v++)
 		{
 			if (s_nSlotDrone[s] != 8 && s_nSlotDrone[s] != v) continue;
-			s_SlotNotes[s].Channel (0x80 | v, 48 + 2 * v, 0);
+			if (!s_bDroneHold[2 + s]) s_SlotNotes[s].Channel (0x80 | v, 48 + 2 * v, 0);
 			s_SlotNotes[s].Channel (0x90 | v, 48 + 2 * v, 100);
 		}
+		s_bDroneHeld[2 + s] = s_bDroneHold[2 + s];
+	}
 }
 
 void CEngineCores::Control (void)
@@ -978,10 +990,15 @@ void CEngineCores::Command (const char *p)
 	}
 	else if (strncmp (p, "drone=", 6) == 0)
 	{
-		int d = strcmp (p + 6, "all") == 0 ? 8 : strcmp (p + 6, "off") == 0 ? -1 : atoi (p + 6);
+		const char *pHold = strstr (p + 6, ":hold");	// drone=V:hold / all:hold: one note, held (no retrigger)
+		const boolean bHold = pHold != 0 && pHold[5] == 0;
+		int d = strncmp (p + 6, "all", 3) == 0 && (p[9] == 0 || bHold) ? 8 : strcmp (p + 6, "off") == 0 ? -1 : atoi (p + 6);
 		if (d > 8) d = -1;
 		if (s_nCmdSlot >= 0)	// the load test's slot=S: (its own adapter and drone)
 		{
+			if (s_bDroneHold[2 + s_nCmdSlot] && s_bDroneHeld[2 + s_nCmdSlot] && s_nSlotDrone[s_nCmdSlot] >= 0)	// a held note ends first
+				for (int v = 0; v < 8; v++) if (s_nSlotDrone[s_nCmdSlot] == 8 || s_nSlotDrone[s_nCmdSlot] == v) Notes.Channel (0x80 | v, 48 + 2 * v, 0);
+			s_bDroneHold[2 + s_nCmdSlot] = bHold && d >= 0, s_bDroneHeld[2 + s_nCmdSlot] = FALSE;
 			s_nSlotDrone[s_nCmdSlot] = d;
 			if (d < 0)	// its voices' notes closed (the drone's last notes)
 				for (int v = 0; v < 8; v++) Notes.Channel (0xB0 | v, 123, 0);
@@ -990,8 +1007,9 @@ void CEngineCores::Command (const char *p)
 		else
 		{
 			const int t = TransportInHand ();
-			if (d < 0)		// off: its sounding notes ended
+			if (d < 0 || (s_bDroneHold[t] && s_bDroneHeld[t]))	// off, or a held note replaced: its sounding notes ended
 				for (int v = 0; v < 8; v++) if (s_nDrone[t] == 8 || s_nDrone[t] == v) s_Notes[t].Channel (0x80 | v, 48 + 2 * v, 0);
+			s_bDroneHold[t] = bHold && d >= 0, s_bDroneHeld[t] = FALSE;
 			s_nDrone[t] = d;
 			L->Write (From, LogNotice, "drone %s (transport %d, slot %d)", p + 6, t, bridge::transport_slot (t));
 		}
