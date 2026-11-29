@@ -46,7 +46,8 @@ streams. That follows S8f's MIDIOUT rule: placing the block is the mod's ask.
 ## Shipped-code imports (scx.h, ABI 1 unchanged)
 
 `scx_rec_open(name, channels, bits)`, `scx_rec_write(h, planes, frames)`, `scx_rec_close(h)`, `scx_rec_state(h)`
-(`SCX_REC_*`), `scx_in_mask()`. These exports are new. A blob built before them does not import them, so `SCX_ABI` stays 1.
+(`SCX_REC_*`), `scx_in_mask()`, `scx_transport()` (`SCX_STOP` / `SCX_PLAY` / `SCX_PAUSE` and the start count; the Pi
+wiring below). These exports are new. A blob built before them does not import them, so `SCX_ABI` stays 1.
 Called outside `process()`, they refuse.
 
 ## Tests
@@ -71,16 +72,42 @@ Then it checks:
 - **Closed before opening:** a stream closed before its file opened still leaves a header-only WAV.
 - **Card errors:** a file that cannot be made, and a short write (failed, with the header patched).
 
-## Not done here (after S6)
+## Pi wiring (S8g follow-up, 2026-11-29)
 
-- **Pi wiring:**
-  - `recstream::begin` per box with board memory;
-  - `recstream::card_poll` in the card core's loop beside `samples::card_poll`;
-  - `/status` and console lines (`recstream::stream`, `stats`).
-- **QEMU gate:** write a WAV from each box (needs the wiring above).
+- **Rings:** `bridge::begin` gives each box `recstream::kPiBytes` (8 MB: 1 MB a stream, about 3.6 s of a stereo 24-bit
+  file's card wait) from the heap at boot. The log says `rec: 2 boxes x 8 streams x 1024 KB ready`.
+- **Card core:** `recstream::card_poll` runs in core 0's loop with the card queue (`bridge::card_service`, under
+  `card_pass`) when no other card request ran (before the sample pools' loads, so a load never holds a take back): one open, one write of at most 64 KB or one finish a loop pass. It is not
+  counted as a request, so the pass ends after it and the loop's other work (the web task, USB) runs between pieces: in the
+  emulator, whose card writes about 150 KB/s, eight pieces a pass held `/status` for 13 s. Two boxes' stereo 24-bit takes
+  are about 9 pieces a second.
+- **Arming on the box's own transport:** `scx_transport()` (shipped code; `recstream::transport(box)` inside the engine)
+  gives the block its own box's transport: bits 0-7 STOP / PLAY / PAUSE, bits 8-31 the box's starts so far, so a block
+  that missed a STOP and a START between two `process()` calls still opens a new take. It reads `core/clock`'s slot for
+  the box (`Clock::play_state`, `Clock::starts`): a stock box's MIDI START / CONTINUE / STOP (the Rytm's SYNC TRANSPORT
+  SEND), or a box's 2D TRANSPORT when it sends no realtime. Each box's realtime reaches its own slot's clock
+  (`cores.cpp RealtimeIn` -> `bridge::box_realtime`, S8f's feed, transport 0 and link1); nothing is shared, so one box's STOP never
+  ends the other box's take. A take starts on the first block the render side runs after the START reached the control
+  core: within a block or two of the MIDI byte, not on its sample.
+- **/status `rec`:** one object a box: `ready`, `transport`, `starts`, the counts (`opened`, `refused`, `done`, `failed`,
+  `endedGone`, `endedFull`, `writes`, `bytes`, `lost`) and `streams`, each stream that is not free as
+  `["path", state, slot, channels, bits, frames, lost]` (state: `recstream::State`).
+- **Console:** `rec` (each box's counts and streams). `rectest=<box>` places the gate's recorder block
+  (`core/recstream/rectest.h`, `RECTEST`) in the box's last processor slot, `rectest=<box>:off` takes it out. It records
+  the box's MAIN (IN 0-1) as `/rec/GATE/MAIN.wav` in the box's folder from each START to the STOP, through the same
+  `scx_*` imports a blob calls. It is for the gate only: not a library block, and a slot `core/dsp` holds is refused.
+- **Tests:** `test_recstream` "arming on each box's own transport": both boxes' gate blocks, box 0 STARTed and STOPped
+  while box 1 records on, each WAV START-to-STOP block exact and sample-exact from its own folder; a STOP and a START
+  between two blocks give a new take (`_2`); a box with 2D TRANSPORT and no realtime arms by that.
+- **QEMU gate:** sidecar-emu `sidecar/tools/rec-gate.py`: a Rytm and an A4 on one Pi, `rectest` on each box, each stub's
+  START / STOP on its own USB MIDI at different times, then a WAV from each box read back from the card.
+
+## Not done here
+
 - **Client mod and blob:** the client mod (sidecar-main or its own) and its recorder blob in sidecar-core. The blob's
   import calls run only on aarch64; the host test drives the same imports from a test block.
 - **Takes listing:** a host-link listing of a box's takes for its client mod. Its op numbers are picked with the client
   mod.
 - **Power cut:** repair of a file a power cut left open. Its header keeps the placeholder sizes, and most readers read
   such a file to its end.
+- **Sample-exact arming:** the MIDI START's own sample (its USB frame time) is not carried to the render side.

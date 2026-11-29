@@ -78,7 +78,8 @@ uint32_t to_host_dropped();
 const char* machine_name(int voice);
 uint32_t machine_gen(int voice);
 // /status's generic members ("generic", "clock", "proc", "screen", "devmidi", "browse", "dsp", "code"); the console's
-// gen, clock, proc, dsp, dsp?, code, samples, rui, rui=on|off, usba, usba=thru|off, browse (the control core; false: not one of them)
+// gen, clock, proc, dsp, dsp?, code, samples, rec, rectest=<box>[:off], rui, rui=on|off, usba, usba=thru|off, browse
+// (the control core; false: not one of them)
 int generic_json(char* out, int cap);
 // /status "slots" (core/device/device.h, port plan S2): the two box slots as [{"slot","box","name","hello","folder","stream",
 // "base","dropped"}]. box / name: the box's short and full name (its hello's profile; slot 0 with no hello: the Rytm when it
@@ -91,6 +92,9 @@ bool generic_command(const char* p, char* out, int cap);
 // no box attached is logged and taken. The control core (CEngineCores::Command).
 bool box_command(const char* p, void (*run)(void* ctx, const char* cmd), void* ctx);
 int transport_slot(int t);   // the slot transport t's box is (core::device::route_of), -1 none; any core (two loads)
+// /status "rec" (core/recstream, S8g): each box's streams [{"ready","transport","starts", counts, "streams":[["path",
+// state, slot, channels, bits, frames, lost]]}]; plain reads (core 0, a web task). 0: no room
+int rec_json(char* out, int cap);
 // A Pi hook for a box leaving its slot (core::device::g_slot_left), run after the generic services' own reset, in that slot's
 // Scope on the control core: its PLAY no longer holds the card's waits (S6, #48). Once, after begin()
 void on_slot_left(void (*f)(int slot));

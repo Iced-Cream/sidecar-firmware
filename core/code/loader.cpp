@@ -60,7 +60,7 @@ const Export kExports[] = {
     X("__cxa_pure_virtual", x_pure_virtual), X("__cxa_atexit", x_atexit),
     // the card-stream import and the box's incoming channels (S8g, core/recstream): render side, the calling block's box
     X("scx_rec_open", scx_rec_open), X("scx_rec_write", scx_rec_write), X("scx_rec_close", scx_rec_close),
-    X("scx_rec_state", scx_rec_state), X("scx_in_mask", scx_in_mask),
+    X("scx_rec_state", scx_rec_state), X("scx_in_mask", scx_in_mask), X("scx_transport", scx_transport),
 };
 #undef X
 constexpr int kExportCount = (int)(sizeof kExports / sizeof kExports[0]);

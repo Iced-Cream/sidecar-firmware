@@ -34,8 +34,9 @@
 // stream from any core (a snapshot). No allocation, no lock, no log on the render side. Portable C++17 (core::File,
 // core::Fs: core/platform.h).
 //
-// Not here (named gaps until S6 wires the Pi): the Pi's ring memory and card_poll call; a host-link listing of a box's
-// takes for its client mod; the repair of a file a power cut left open (its header keeps the placeholder sizes, which
+// The Pi (pi/engine/bridge.cpp, S8g Pi wiring 2026-11-29): begin() per box with kPiBytes from the heap at boot, card_poll
+// as one of the card queue's requests (core 0's card_pass), /status "rec", console rec. Not here: a host-link listing of a
+// box's takes for its client mod; the repair of a file a power cut left open (its header keeps the placeholder sizes, which
 // most readers read to the file's end).
 #pragma once
 #include <stddef.h>
@@ -57,6 +58,7 @@ enum State : uint8_t { kFree = 0, kOpening, kRecording, kClosing, kDone, kFailed
 // Box's ring memory: kStreams rings of bytes / kStreams each (the Pi: the board's, as samples::begin). Before any
 // stream of the box. False: box out of range, or less than kMinBytes. A box without begin() refuses every open.
 constexpr size_t kMinBytes = (size_t)kStreams * 4096;
+constexpr size_t kPiBytes = (size_t)8 << 20;   // the Pi's a box: 1 MB a stream, 3.6 s of a stereo 24-bit file's card wait
 bool begin(int box, void* mem, size_t bytes);
 bool ready(int box);
 
@@ -68,6 +70,12 @@ int open(int box, int slot, const char* name, int channels, int bits);
 int write(int box, int slot, int h, const float* const* planes, int frames);
 bool close(int box, int slot, int h);     // false: not the slot's open stream
 int state(int box, int slot, int h);      // a State; kGone for another slot's or a reused handle
+
+// The box's transport for a block that arms on it (S8g Pi wiring, 2026-11-29): bits 0-7 its state (core/clock's
+// play_state: 0 STOP, 1 PLAY, 2 PAUSE), bits 8-31 its starts so far (mod 2^24: a block that sees the count move opens a
+// new take even when it missed the STOP between). Each box's own clock (core/clock slot `box`), never the other box's.
+// Any core; shipped code's scx_transport().
+unsigned transport(int box);
 
 // ---- card core ----
 // one step: a stream's file opened, one write of at most kPiece, or a stream finished, the boxes and streams in turn.
@@ -98,4 +106,5 @@ int scx_rec_write(int h, const float* const* planes, int frames);
 int scx_rec_close(int h);   // 1 closed, 0 not the block's open stream
 int scx_rec_state(int h);
 unsigned scx_in_mask(void);
+unsigned scx_transport(void);   // recstream::transport of the block's own box
 }

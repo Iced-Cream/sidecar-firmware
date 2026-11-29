@@ -27,6 +27,8 @@
 #include "pidisplay/pidisplay.h"
 #include "platform.h"
 #include "proc/proc.h"
+#include "recstream/recstream.h"
+#include "recstream/rectest.h"
 #include "route/route.h"
 #include "samples/samples.h"
 #include "screen/screen.h"
@@ -103,6 +105,14 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   // USB-A out (S8b's rules, S8f's MIDIOUT): channel messages from both boxes' render sides into devmidi's out queue, which
   // kernel.cpp's USB-A loop sends (DevMidiSend); the realtime bytes go where usba_realtime_out says (cores.cpp)
   core::usbaout::set_channel_out(core::devmidi::out);
+  // the card-stream import (core/recstream, S8g): each box's stream rings, from the heap at boot, before any block runs
+  int rec_ok = 0;
+  for (int b = 0; b < core::recstream::kBoxes; ++b) {
+    uint8_t* r = new uint8_t[core::recstream::kPiBytes];
+    rec_ok += r && core::recstream::begin(b, r, core::recstream::kPiBytes);
+  }
+  core::log("rec: %d boxes x %u streams x %u KB %s", rec_ok, (unsigned)core::recstream::kStreams,
+            (unsigned)(core::recstream::kPiBytes / core::recstream::kStreams >> 10), rec_ok == core::recstream::kBoxes ? "ready" : "NOT ready");
   return s_card;
 }
 void sysex(const uint8_t* d, int len) { core::gen::sysex(d, len); }
@@ -230,6 +240,12 @@ int card_service(int n) {
   while (k < n && core::cardq::service()) ++k;
   if (k < n) k += core::kv::link::card_step(n - k);   // 51 STORE ops on the card (core/kv, this core's own)
   if (k < n) k += core::browse::card_step();           // a folder's listing for the Rytm (core/browse)
+  // the boxes' streams (core/recstream, S8g): one open, one write of at most 64 KB or one finish a turn, when no card
+  // request above ran. Not counted: alone, card_pass stops after it, so a take behind on a slow card writes one piece a
+  // loop pass and the loop's other work (the web task, USB) still runs between pieces (the emulator's card, at about
+  // 150 KB/s, held /status for 13 s when each pass wrote 8 pieces). A Pi's loop passes come far more often than a take's
+  // 9 pieces a second. Before the sample pools: a pool's load (counted) never holds a take's pieces back.
+  if (k == 0) core::recstream::card_poll();
   // the sample pools' loads (S8f): card_step above gave them one step; a pool still loading counts as a request, so the
   // card pass gives it its next chunk with the MIDI between (card_pass.h), not one chunk a loop
   if (k < n && core::cardq::worker() && core::samples::card_poll()) ++k;
@@ -563,6 +579,100 @@ int slots_json(char* out, int cap, const char* const stream[2], bool rytm) {
 }
 
 int transport_slot(int t) { return core::device::route_of(t); }
+// /status "rec" (core/recstream, S8g): per box its counts, its transport and each stream not free as
+// ["path", state, slot, channels, bits, frames, lost]; a stream still opening has no path yet ("")
+int rec_json(char* out, int cap) {
+  int n = sniprintf(out, cap, "\"rec\":[");
+  for (int b = 0; b < core::recstream::kBoxes && n > 0 && n < cap; ++b) {
+    const core::recstream::Stats s = core::recstream::stats(b);
+    const unsigned t = core::recstream::transport(b);
+    int m = sniprintf(out + n, cap - n, "%s{\"ready\":%s,\"transport\":%u,\"starts\":%u,\"opened\":%lu,\"refused\":%lu,"
+                      "\"done\":%lu,\"failed\":%lu,\"endedGone\":%lu,\"endedFull\":%lu,\"writes\":%lu,\"bytes\":%lu,"
+                      "\"lost\":%lu,\"streams\":[", b ? "," : "", core::recstream::ready(b) ? "true" : "false", t & 0xFF, t >> 8,
+                      (unsigned long)s.opened, (unsigned long)s.refused, (unsigned long)s.done, (unsigned long)s.failed,
+                      (unsigned long)s.ended_gone, (unsigned long)s.ended_full, (unsigned long)s.writes,
+                      (unsigned long)s.bytes, (unsigned long)s.lost);
+    if (m <= 0 || m >= cap - n) return 0;
+    n += m;
+    int k = 0;
+    for (int i = 0; i < core::recstream::kStreams; ++i) {
+      core::recstream::View v;
+      if (!core::recstream::stream(b, i, &v) || v.state == core::recstream::kFree) continue;
+      char path[sizeof v.path];
+      json_name(path, sizeof path, v.path);
+      m = sniprintf(out + n, cap - n, "%s[\"%s\",%u,%u,%u,%u,%lu,%lu]", k++ ? "," : "", path, (unsigned)v.state,
+                    (unsigned)v.slot, (unsigned)v.channels, (unsigned)v.bits, (unsigned long)v.frames, (unsigned long)v.lost);
+      if (m <= 0 || m >= cap - n) return 0;
+      n += m;
+    }
+    m = sniprintf(out + n, cap - n, "]}");
+    if (m <= 0 || m >= cap - n) return 0;
+    n += m;
+  }
+  int m = sniprintf(out + n, cap - n, "]");
+  return n > 0 && m > 0 && m < cap - n ? n + m : 0;
+}
+
+// The gate's recorder (core/recstream/rectest.h): rectest=<box> places it in the box's last processor slot, rectest=<box>:off
+// takes it out. Gate only (docs/recorder.md "Pi wiring"); a slot core/dsp holds is refused.
+namespace {
+core::recstream::TransportRec g_rectest[core::recstream::kBoxes];
+}
+static bool rec_command(const char* p, char* out, int cap) {
+  static const char* const kState[] = {"free", "opening", "recording", "closing", "done", "failed"};
+  if (!strcmp(p, "rec")) {
+    int n = 0;
+    for (int b = 0; b < core::recstream::kBoxes && n >= 0 && n < cap; ++b) {
+      const core::recstream::Stats s = core::recstream::stats(b);
+      const unsigned t = core::recstream::transport(b);
+      int w = sniprintf(out + n, cap - n, "%srec: box %d %s, transport %u (starts %u), opened %lu refused %lu done %lu failed %lu, "
+                        "%lu KB, lost %lu", b ? " | " : "", b, core::recstream::ready(b) ? "ready" : "NOT ready", t & 0xFF,
+                        t >> 8, (unsigned long)s.opened, (unsigned long)s.refused, (unsigned long)s.done,
+                        (unsigned long)s.failed, (unsigned long)(s.bytes >> 10), (unsigned long)s.lost);
+      if (w < 0) break;
+      n += w;
+      for (int i = 0; i < core::recstream::kStreams && n < cap; ++i) {
+        core::recstream::View v;
+        if (!core::recstream::stream(b, i, &v) || v.state == core::recstream::kFree) continue;
+        w = sniprintf(out + n, cap - n, "; %s %s (slot %u, %lu frames, lost %lu)", v.path[0] ? v.path : "-",
+                      v.state <= core::recstream::kFailed ? kState[v.state] : "?", (unsigned)v.slot,
+                      (unsigned long)v.frames, (unsigned long)v.lost);
+        if (w < 0) break;
+        n += w;
+      }
+    }
+    return true;
+  }
+  if (strncmp(p, "rectest=", 8)) return false;
+  const int b = p[8] - '0';
+  const bool off = !strcmp(p + 9, ":off");
+  const int sl = core::proc::kSlots - 1;
+  if (b < 0 || b >= core::recstream::kBoxes || (p[9] && !off)) {
+    sniprintf(out, cap, "rectest: rectest=<box 0|1> or rectest=<box>:off");
+    return true;
+  }
+  core::recstream::TransportRec& r = g_rectest[b];
+  core::proc::Proc* held = core::proc::slot(b, sl);
+  if (off) {
+    if (held == &r) core::proc::clear_slot(b, sl);
+    sniprintf(out, cap, "rectest: box %d slot %d %s (takes %u, refused %u)", b, sl, held == &r ? "cleared" : "not ours",
+              r.takes(), r.refused());
+    return true;
+  }
+  if (held == &r) {
+    sniprintf(out, cap, "rectest: box %d slot %d already placed (takes %u)", b, sl, r.takes());
+    return true;
+  }
+  if (held || !core::proc::released(b, sl)) {
+    sniprintf(out, cap, "rectest: box %d slot %d is taken (%s)", b, sl, held ? held->name() : "being freed");
+    return true;
+  }
+  r.reset("GATE");
+  const bool ok = core::proc::register_slot(b, sl, &r);
+  sniprintf(out, cap, "rectest: box %d slot %d %s: a take /rec/GATE/MAIN.wav in the box's folder on each START", b, sl,
+            ok ? "placed" : "refused");
+  return true;
+}
 namespace {
 void (*s_left_gen)(int) = nullptr;   // core/generic's slot_left (gen::begin set it)
 void (*s_left_pi)(int) = nullptr;
@@ -716,6 +826,7 @@ bool generic_command(const char* p, char* out, int cap) {
     }
     return true;
   }
+  if (rec_command(p, out, cap)) return true;   // rec, rectest=<box>[:off] (core/recstream, S8g)
   if (!strcmp(p, "usba=thru") || !strcmp(p, "usba=off")) {
     core::devmidi::set_thru(p[5] == 't');
     sniprintf(out, cap, "usba: thru %s", core::devmidi::thru() ? "on" : "off");

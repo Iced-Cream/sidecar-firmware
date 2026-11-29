@@ -96,6 +96,15 @@ class Clock {
   bool position(uint32_t us, float* ticks) const;
   float tick_us() const { return mtick_us_ > 1.0f ? mtick_us_ : kTickUs120; }
 
+  // Where the box's transport is, for a block that arms on it (S8g Pi wiring, 2026-11-29: shipped code's scx_transport,
+  // core/recstream). A stock box tells it with its MIDI realtime (the Rytm's SYNC TRANSPORT SEND: FA / FB play, FC stop;
+  // MIDI cannot tell a pause from a stop); a box that sends 2D TRANSPORT and no FA / FB / FC, by that. Once one of those
+  // came since reset() the realtime decides, so a box that sends both is counted once. starts(): the starts so far (FA,
+  // or 2D STOP -> PLAY without realtime), never reset, so a reader that missed a STOP and a START between two looks
+  // still sees a new take. Any core (racy reads of words).
+  uint8_t play_state() const { return mseen_ ? (uint8_t)(mrun_ ? kPlay : kStop) : transport_; }
+  uint32_t starts() const { return starts_; }
+
  private:
   int64_t unwrap(const uint8_t* b);
   void ticks(const uint8_t* b, int n);
@@ -112,6 +121,8 @@ class Clock {
   int n_tracks_ = kTracks;
   bool have_blk_ = false;
   volatile bool mrun_ = false, mticking_ = false;
+  volatile bool mseen_ = false;       // FA / FB / FC came since reset(): play_state follows the realtime
+  volatile uint32_t starts_ = 0;      // FA's, and 2D STOP -> PLAY's while no realtime decides (never reset)
   volatile int32_t mpos_ = -1;        // the latest tick's song position (24 ppqn) since Start, -1 none yet
   volatile uint32_t mlast_us_ = 0;    // when the latest tick came
   volatile float mtick_us_ = 0.0f;    // the measured tick length, 0 none yet

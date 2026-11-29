@@ -6,6 +6,7 @@
 
 #include <atomic>
 
+#include "../clock/clock.h"
 #include "../device/device.h"
 #include "../platform.h"
 #include "../rec/rec_wav.h"
@@ -342,6 +343,12 @@ int state(int box, int slot, int h) {
   return sp ? (int)sp->st.load(std::memory_order_acquire) : (int)kGone;
 }
 
+unsigned transport(int box) {
+  if (box < 0 || box >= clock::kSlots) return 0;
+  const clock::Clock& c = clock::slot(box);   // the box's own clock (core/clock: one per link slot, never shared)
+  return (unsigned)c.play_state() | (c.starts() & 0xFFFFFFu) << 8;
+}
+
 bool card_poll() {
   constexpr int kAll = kBoxes * kStreams;
   for (int k = 0; k < kAll; ++k) {
@@ -406,5 +413,9 @@ int scx_rec_state(int h) {
 unsigned scx_in_mask(void) {
   int b;
   return proc::current(&b, nullptr) ? route::in_mask(b) : 0u;
+}
+unsigned scx_transport(void) {
+  int b;
+  return proc::current(&b, nullptr) ? recstream::transport(b) : 0u;
 }
 }

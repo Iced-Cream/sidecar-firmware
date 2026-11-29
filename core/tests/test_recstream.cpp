@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "check.h"
+#include "clock/clock.h"
 #include "device/a4.h"
 #include "device/audio.h"
 #include "device/device.h"
@@ -23,6 +24,7 @@
 #include "proc/proc.h"
 #include "rec/rec_wav.h"
 #include "recstream/recstream.h"
+#include "recstream/rectest.h"
 #include "route/route.h"
 
 using namespace core;
@@ -347,6 +349,71 @@ int main() {
   host_short_write(-1);
 
   proc::clear_slot(0, 1), proc::clear_slot(0, 2), proc::clear_slot(0, 3), proc::clear_slot(1, 1);
+
+  // ---- arming on each box's own transport (the Pi wiring's gate block, rectest.h, through scx_transport) ----
+  recstream::reset_for_tests();
+  CHECK(recstream::begin(0, mem0, sizeof mem0) && recstream::begin(1, mem1, sizeof mem1));
+  clock::slot(0).reset(), clock::slot(1).reset();
+  CHECK(scx_transport() == 0);   // outside a block's process()
+  CHECK((recstream::transport(0) & 0xFF) == clock::kStop && (recstream::transport(1) & 0xFF) == clock::kStop);
+  static recstream::TransportRec g0, g1;
+  CHECK(proc::released(0, 3) && proc::released(1, 3));
+  CHECK(proc::register_slot(0, 3, &g0) && proc::register_slot(1, 3, &g1));
+  auto rt = [](int box, uint8_t st) { clock::slot(box).realtime(st, 0, (uint32_t)g_us); };
+  for (int k = 0; k < 4; ++k, at += 32) block(0, at), block(1, at);
+  CHECK(g0.handle() <= 0 && g1.handle() <= 0);   // both stopped: nothing armed
+  rt(0, 0xFA);   // box 0 START: box 0 only
+  CHECK((recstream::transport(0) & 0xFF) == clock::kPlay && (recstream::transport(1) & 0xFF) == clock::kStop);
+  const uint64_t a0 = at;
+  for (int k = 0; k < 10; ++k, at += 32) block(0, at), block(1, at);
+  CHECK(g0.handle() > 0 && g1.handle() <= 0);
+  rt(1, 0xFA);   // box 1 START
+  const uint64_t a1 = at;
+  for (int k = 0; k < 10; ++k, at += 32) block(0, at), block(1, at);
+  CHECK(g1.handle() > 0);
+  rt(0, 0xFC);   // box 0 STOP: box 1 records on
+  const uint64_t e0 = at;
+  for (int k = 0; k < 10; ++k, at += 32) block(0, at), block(1, at);
+  CHECK(g0.handle() <= 0 && g1.handle() > 0);
+  rt(1, 0xFC);
+  const uint64_t e1 = at;
+  block(0, at), block(1, at), at += 32;
+  CHECK(g1.handle() <= 0 && g0.takes() == 1 && g1.takes() == 1);
+  // a STOP and a START between two blocks: the start count tells, a new take (_2)
+  rt(1, 0xFA);
+  block(1, at), at += 32;
+  rt(1, 0xFC), rt(1, 0xFA);
+  const uint64_t a2 = at;
+  block(1, at), at += 32;
+  rt(1, 0xFC);
+  block(1, at), at += 32;
+  CHECK(g1.takes() == 3);
+  // a box that reports 2D TRANSPORT and no realtime: armed by that (box 0, its clock reset)
+  clock::slot(0).reset();
+  {
+    const uint8_t play[] = {0xF0, 0x7D, 0x52, 0x54, 0x2D, 0x01, 0x01, 0x01, 0, 0, 0, 0, 0xF7};
+    const uint8_t stop[] = {0xF0, 0x7D, 0x52, 0x54, 0x2D, 0x01, 0x01, 0x00, 0, 0, 0, 1, 0xF7};
+    CHECK(clock::slot(0).sysex(play, (int)sizeof play) && (recstream::transport(0) & 0xFF) == clock::kPlay);
+    block(0, at), at += 32;
+    CHECK(g0.handle() > 0 && g0.takes() == 2);
+    CHECK(clock::slot(0).sysex(stop, (int)sizeof stop));
+    block(0, at), at += 32;
+    CHECK(g0.handle() <= 0);
+  }
+  finish();
+  {
+    std::vector<uint8_t> m0 = file("/.rytm/rec/GATE/MAIN.wav"), m1 = file("/.a4/rec/GATE/MAIN.wav");
+    std::vector<uint8_t> m1b = file("/.a4/rec/GATE/MAIN_2.wav"), m1c = file("/.a4/rec/GATE/MAIN_3.wav");
+    CHECK(!exists("/.rytm/rec/GATE/MAIN_3.wav") && exists("/.rytm/rec/GATE/MAIN_2.wav"));   // box 0: its two takes only
+    CHECK(m0.size() == recwav::kHeader + (e0 - a0) * 6);   // START to STOP, block exact
+    CHECK(m1.size() == recwav::kHeader + (e1 - a1) * 6);
+    CHECK(m1b.size() == recwav::kHeader + 32 * 6 && m1c.size() == recwav::kHeader + 32 * 6);
+    CHECK(sample(m0, 24, 2, 0, 0) == q(in_value(0, 0, a0), 24) && sample(m0, 24, 2, 0, 1) == q(in_value(0, 1, a0), 24));
+    CHECK(sample(m1, 24, 2, 0, 0) == q(in_value(1, 0, a1), 24) && sample(m1c, 24, 2, 0, 0) == q(in_value(1, 0, a2), 24));
+    CHECK(sample(m1, 24, 2, e1 - a1 - 1, 1) == q(in_value(1, 1, e1 - 1), 24));
+  }
+  proc::clear_slot(0, 3), proc::clear_slot(1, 3);
+  clock::slot(0).reset(), clock::slot(1).reset();
   recstream::reset_for_tests();
   printf("test_recstream: OK\n");
   return 0;
