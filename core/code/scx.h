@@ -118,6 +118,7 @@ static inline uint32_t scx_hash(const char* s) {
  *   C++ runtime:               __cxa_pure_virtual __cxa_atexit (no-op: a blob is never torn down by its destructors)
  *   recording (process() only, S8g 2026-11-29; core/recstream/recstream.h):
  *                              scx_rec_open scx_rec_write scx_rec_close scx_rec_state scx_in_mask
+ *   transport (process() only, S8g Pi wiring 2026-11-29): scx_transport
  * Added exports keep SCX_ABI 1: a blob built before them does not import them.
  */
 void* scx_alloc(size_t n);
@@ -139,6 +140,13 @@ int scx_rec_write(int h, const float* const* planes, int frames);   /* frames ta
 int scx_rec_close(int h);                                           /* 1 closing, 0 not the block's open stream */
 int scx_rec_state(int h);                                           /* SCX_REC_* */
 unsigned scx_in_mask(void);   /* bit c: IN channel c carries the box's own audio (the Rytm 0xFFF, the A4 0xC3F) */
+/* The block's own box's transport, to arm on: bits 0-7 SCX_STOP / SCX_PLAY / SCX_PAUSE (a stock box's MIDI START /
+ * CONTINUE / STOP; MIDI tells no pause), bits 8-31 the box's starts so far (mod 2^24: a new value is a new START, even
+ * when the STOP between fell between two process() calls). 0 outside process(). */
+#define SCX_STOP 0
+#define SCX_PLAY 1
+#define SCX_PAUSE 2
+unsigned scx_transport(void);
 
 #ifdef __cplusplus
 }

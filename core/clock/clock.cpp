@@ -42,10 +42,11 @@ void Clock::reset() {
   transport_ = kStop, pattern_ = -1, queued_ = -1, bpm_ = 0;
   for (Last& l : last_) l.on = false;
   have_blk_ = false, blk_hi_ = 0;
-  mrun_ = mticking_ = false, mpos_ = -1;
+  mrun_ = mticking_ = mseen_ = false, mpos_ = -1;
 }
 
 void Clock::realtime(uint8_t status, uint16_t spp, uint32_t now) {
+  if (status == 0xFA || status == 0xFB || status == 0xFC) mseen_ = true;   // transport bytes (a clock alone says nothing)
   switch (status) {
     case 0xF8: {
       if (mticking_) {
@@ -58,7 +59,7 @@ void Clock::realtime(uint8_t status, uint16_t spp, uint32_t now) {
       if (mrun_) mpos_ = mpos_ + 1;
       break;
     }
-    case 0xFA: mrun_ = true, mpos_ = -1; break;
+    case 0xFA: mrun_ = true, mpos_ = -1, starts_ = starts_ + 1; break;
     case 0xFB: mrun_ = true; break;
     case 0xFC: mrun_ = false; break;
     case 0xF2: mpos_ = (int32_t)spp * 6 - 1; break;
@@ -110,6 +111,7 @@ void Clock::state(const uint8_t* a, int n) {
     case kTransport:
       if (n < 6 || a[1] > kPause) { ++st_.bad; return; }
       s.block = unwrap(a + 2);
+      if (a[1] == kPlay && transport_ == kStop && !mseen_) starts_ = starts_ + 1;
       transport_ = a[1];
       break;
     case kPattern:

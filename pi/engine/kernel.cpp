@@ -538,6 +538,9 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 	{
 		static char Gen[4096];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points a box), the slots, dsp, the remote screen
 		if (bridge::generic_json (Gen, sizeof Gen) > 0) { pOut->Append (","); pOut->Append (Gen); }
+		// each box's streams (core/recstream, S8g): counts, its transport, the streams that are not free (16 at most)
+		static char Rec[2048];
+		if (bridge::rec_json (Rec, sizeof Rec) > 0) { pOut->Append (","); pOut->Append (Rec); }
 		// the box slots (core/device/device.h, port plan S2 / S4): by attach order, each slot's holder and stream
 		char Slots[1024];
 		const char *Stream[2];
