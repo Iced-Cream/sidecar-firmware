@@ -197,6 +197,11 @@ void CEngineCores::Control (void)
 			DevIn (nKey);
 			bWorked = TRUE;
 		}
+		while (g_UsbCNotes.pop (&nKey))		// the computer's notes per USB-C port, to that box's note routes (S8l)
+		{
+			bridge::usbc_note ((int) (nKey >> 24), (u8) (nKey >> 16), (u8) (nKey >> 8), (u8) nKey);
+			bWorked = TRUE;
+		}
 		Mark (1);
 		TCmd Cmd;
 		while (g_Cmds.pop (&Cmd))

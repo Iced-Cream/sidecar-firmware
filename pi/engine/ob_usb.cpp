@@ -340,8 +340,37 @@ CObUsb *GadgetBox (void)
 }
 }
 
+// The two-box device on USB-C (sidecar_gadget.h, port step S8c): each slot's box reaches its own function, whichever
+// box is primary; a box of no function (none of the pair's) is left out by the gadget. Not in OVERBRIDGE mode.
+namespace {
+class CGadgetSlotTarget : public IMirrorTarget
+{
+public:
+	unsigned m_nSlot = 0;
+	void SetBox (CObUsb *) override {}
+	boolean Mirror (void) const override			{ return FALSE; }
+	boolean MirrorShown (void) const override		{ return FALSE; }
+	boolean MirrorSetDescriptors (const u8 *, const u8 *, unsigned) override	{ return FALSE; }
+	void MirrorSetString (u8, const u8 *, unsigned) override	{}
+	void MirrorBoxUp (boolean) override			{}
+	void MirrorControlDone (unsigned, const u8 *, int) override	{}
+	boolean MirrorPipeIn (u8, const u8 *, unsigned) override	{ return FALSE; }
+	void MirrorPipeOutDone (u8) override			{}
+	boolean MirrorOutExtra (u8 *, u16) override		{ return FALSE; }
+	void FromBoxBlock (const u8 *pBlock) override		{ CSidecarGadget::Get ()->FromSlotBlock (m_nSlot, pBlock); }
+	void ToBox (s32 (*pF)[12], unsigned n) override	{ CSidecarGadget::Get ()->ToSlot (m_nSlot, pF, n); }
+};
+CGadgetSlotTarget s_GadgetSlot[CObUsb::Slots];
+}
+
 IMirrorTarget *CObUsb::Target (void)
 {
+	CSidecarGadget *g = CSidecarGadget::Get ();
+	if (g != 0 && g->TwoBox () && !g->Mirror () && m_nSlot < Slots)
+	{
+		s_GadgetSlot[m_nSlot].m_nSlot = m_nSlot;
+		return &s_GadgetSlot[m_nSlot];
+	}
 	if (this == GadgetBox ()) return &s_Gadget;
 	return s_pRelay != 0 && this == RelayBox () ? s_pRelay : 0;
 }
@@ -456,6 +485,21 @@ static CUSBStandardHub *BuiltInHub (CUSBDevice *pDevice)
 	return pHub;
 }
 
+// The box's DeviceUID by the vendor request Overbridge sends (IOCTL_OB_PROPERTIES_GET_UID: bmRequestType 0xC0, bRequest 0,
+// 8 bytes, a word 1 then the UID, both big-endian as the box stores them; the units answer 00 00 00 01 then the UID MSB
+// first, step 0 2026-11-26), on EP0 before anything else: the same 32-bit value as the MIDI RPC 0x03. 0: no answer.
+// Forward-ported early from pi-default-sidecar-dir 39f6f7cc (port plan S6) for the two-box device's pair (S8c part 2);
+// S6 adds the MIDI RPC fallback and the same-type slots on top.
+u32 ObReadUid (CUSBFunction *pParent)
+{
+	static u8 *Buf = 0;			// (DMA: a heap block, not the kernel image - the xHCI asserts so; once, 64 B
+	if (Buf == 0) Buf = AllocDmaBuf ();	// aligned; the factory runs on core 0, one device at a time)
+	memset (Buf, 0, 64);
+	CUSBHostController *pHost = pParent->GetHost ();
+	const int n = pHost != 0 ? pHost->ControlMessage (pParent->GetEndpoint0 (), 0xC0, 0, 0, 0, Buf, 8) : -1;
+	return n == 8 ? (u32) Buf[4] << 24 | (u32) Buf[5] << 16 | (u32) Buf[6] << 8 | (u32) Buf[7] : 0;
+}
+
 CUSBFunction *RytmObDeviceCreate (CUSBFunction *pParent)
 {
 	CUSBFunction *pFollow = CObFollow::Create (pParent);		// a4=1: an A4's stream beside the Rytm's (ob_follow.h)
@@ -481,7 +525,10 @@ CUSBFunction *RytmObDeviceCreate (CUSBFunction *pParent)
 					(unsigned) pAudio->in_channels, (unsigned) pAudio->channels);
 		return 0;
 	}
-	return new CObUsb (pParent, pAudio, (unsigned) nSlot);
+	const u32 nUid = ObReadUid (pParent);		// which box this is (the two-box device's pair, S8c)
+	CObUsb *pBox = new CObUsb (pParent, pAudio, (unsigned) nSlot);
+	pBox->SetUid (nUid);
+	return pBox;
 }
 
 void CObUsb::PollReEnum (void)

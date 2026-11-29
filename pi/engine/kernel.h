@@ -50,6 +50,8 @@ private:
 	static const unsigned FifoTcp = 288;
 
 	void UpdateMIDI (void);
+	void UpdateUsbPair (void);			// the two-box device (S8c): the boxes in the slots, the transports' boxes, the pair file
+	boolean			m_bUsbPair = TRUE;		// usbpair= (1): the pair kept and followed; 0 the one-box device
 	static void MIDIPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength);
 	static void MIDIRemoved (CDevice *pDevice, void *pContext);
 	static boolean Core0Command (const char *pCmd, void *pParam);	// the console's, for the Sidecar

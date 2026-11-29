@@ -83,6 +83,17 @@ public:
 	void UpdatePlugAndPlay (void)			{}
 	void SetPair (const core::usbpair::Pair &)	{}
 	boolean TwoBox (void) const			{ return FALSE; }
+	void FromSlotBlock (unsigned, const u8 *)	{}
+	void ToSlot (unsigned, s32 (*)[12], unsigned)	{}
+	void UpdateBoxes (const core::usbpair::Box *, const int *)	{}
+	boolean TakePairSave (core::usbpair::Pair *)	{ return FALSE; }
+	boolean ForTransport (unsigned, u32 *)		{ return FALSE; }
+	void FromBoxMIDI (unsigned, const u8 *)		{}
+	void SetUsbCNote (void (*) (int, u8, u8, u8))	{}
+	int SlotOfFunction (unsigned) const		{ return -1; }
+	const core::usbpair::Pair &Remembered (void) const	{ static core::usbpair::Pair p; return p; }
+	unsigned Replugs (void) const			{ return 0; }
+	const char *Serial (void) const			{ return "PI5"; }
 };
 #else
 #include <circle/usb/gadget/dwusbgadget.h>
@@ -105,6 +116,8 @@ public:
 #include "ncm_ntb.h"
 #include "usbnet_ring.h"
 #include "sidecar_desc.h"
+#include "uac2_fn.h"
+#include "usbmidi_cables.h"
 
 #if __has_include("hosted/sidecar_config.h")
 #include "hosted/sidecar_config.h"			// pi/engine/build.sh: SIDECAR_NAME
@@ -298,15 +311,38 @@ public:
 	boolean MirrorBoxThere (void) const;		// the box has been read and is up (it is shown, or will be)
 	boolean MirrorSwitching (void) const;		// off the bus between the two
 
-	// The two-box device (port step S8c, design-s8c-two-box-usbc-device-2026-11-28.md; core/device/usbpair.h): task
-	// level, before Start. A pair remembered in /.sidecar/usbpair.txt gives the device two audio functions (box 2 at
-	// interfaces 5-7, endpoints 0x02 / 0x84 / 0x81) and a MIDI cable per box, under the pair's own serial. Until the
-	// per-slot links (S2) feed it, box 2's function is silent on the generic timer (as an away box's is) and its cable
-	// reaches nothing; box 1's is today's (the Rytm's 12 / 12 layout, its source as now), so a pair is taken only with
-	// a Rytm first in canonical order. CLASS COMPLIANT only, and only with circle-gadget-twobox.patch (EP0's buffer for
-	// the larger descriptor: the Pi 4); otherwise the one-box device, as before.
+	// The two-box device (port step S8c, design-s8c-two-box-usbc-device-2026-11-28.md; core/device/usbpair.h). A pair
+	// gives the device two audio functions (box 2 at interfaces 5-7, endpoints 0x02 / 0x84 / 0x81) and a MIDI cable per
+	// box, under the pair's own serial. Each function is its box's: its IN, OUT and feedback from that box's stream
+	// (FromSlotBlock / ToSlot, by the slot the box has now), its cable to and from that box's MIDI transport. Box 1 of a
+	// pair with a Rytm first keeps today's Rytm path (12 / 12, uac2test, the stand-in); every other function runs on
+	// uac2_fn.h with its box type's channels. A box of the pair away: its function silent on the generic timer, its cable
+	// held. CLASS COMPLIANT only, and only with circle-gadget-twobox.patch (EP0's buffer for the larger descriptor: the
+	// Pi 4); otherwise the one-box device, as before.
+	//   SetPair: task level, before Start: the pair remembered in /.sidecar/usbpair.txt (kernel.cpp).
+	//   UpdateBoxes: core 0's loop: the box in each slot (type kNone: none; core/device/usbpair.h) and each MIDI transport's
+	//     slot (0 the host link, 1 link1; -1 none). usbpair::decide (Q1, keep the last pair) picks the device; when its
+	//     bytes change, USB-C leaves the bus and comes back as the new one (a replug, 300 ms); a pair to save is handed
+	//     to the kernel (TakePairSave).
 	void SetPair (const core::usbpair::Pair &rPair);
 	boolean TwoBox (void) const			{ return m_bTwo; }
+	void UpdateBoxes (const core::usbpair::Box *pSlotBox, const int *pTransportSlot);
+	boolean TakePairSave (core::usbpair::Pair *pPair);	// core 0's loop: TRUE once for each pair to write (set false: remove)
+	const core::usbpair::Pair &Remembered (void) const	{ return m_Remembered; }
+	int SlotOfFunction (unsigned k) const;		// the slot whose box function k carries now (-1: away, or one box)
+	unsigned Replugs (void) const			{ return m_nReplugs; }
+	const char *Serial (void) const			{ return m_Serial; }
+	// the boxes' streams (ob_usb.cpp's per-slot targets while the two-box device is up): xHCI IRQ
+	void FromSlotBlock (unsigned nSlot, const u8 *pBlock);	// one IN block (the 12-channel layout)
+	void ToSlot (unsigned nSlot, s32 (*pFrames)[12], unsigned nFrames);	// the box's OUT fill: its function's OUT added
+	// the boxes' MIDI on the two-box device: transport t's packets for the computer (xHCI IRQ; the host link's come through
+	// FromRytmMIDI), and what the computer sent to transport t's box (core 0's loop: 0 the merge's ForRytm, 1 link1)
+	void FromBoxMIDI (unsigned nTransport, const u8 *pPacket);
+	boolean ForTransport (unsigned nTransport, u32 *pPacket);
+	// The computer's channel messages on each port, for the note routes (core/noteroute, kUsbC; S8l): fn (box = the slot of
+	// the port's box, the message) from the gadget IRQ, never consuming the packet; status 0: that box's port went (its
+	// held notes released). Task level, before Start. 0: none.
+	void SetUsbCNote (void (*pFn) (int nBox, u8 uchStatus, u8 uchData1, u8 uchData2))	{ m_pUsbCNote = pFn; }
 
 	// the USB-C network (docs/usb-network.md): cmdline usbnet= (default on) puts its function in the device, CLASS
 	// COMPLIANT only (an OVERBRIDGE boot leaves it out). The network task's side (usbnet_pi.cpp, core 0, task level):
@@ -350,8 +386,8 @@ private:
 	void InSent (void);
 	void TakeOut (const u8 *pBuffer, size_t nLength);
 	unsigned Feedback (unsigned nFrame);
-	unsigned FillIn2 (u8 *pBuffer);			// box 2 of the two-box device: silence, paced by the generic timer
-	unsigned Feedback2 (unsigned nFrame);		// its feedback: the generic timer against the host's microframes
+	uac2fn::Clock Clk (void)			{ return {Now (), m_nCntFrq, TimerQ16 ()}; }
+	boolean OnFn (unsigned nFunc) const		{ return nFunc == 1 || m_bFn1; }	// function nFunc runs on m_Fn
 	void MIDIFromHost (const u8 *pBuffer, size_t nLength);
 	boolean ToRytmRoom (void) const;		// usbmidi=os: room in the Rytm-bound queue for one more OUT transfer
 							// (CSidecarMIDIEP::BufSize / 4 packets and what the filter holds)
@@ -439,20 +475,40 @@ private:
 	unsigned m_nConfig;
 	void BuildDescriptor (void);
 
-	// the two-box device (SetPair)
-	core::usbpair::Pair m_Pair;			// the pair asked for (set false: none)
+	// the two-box device (SetPair, UpdateBoxes)
+	core::usbpair::Pair m_Pair;			// the pair the device is built for (set false: none)
+	core::usbpair::Pair m_Remembered;		// the pair kept (Q1): from the card, or seen this boot
 	boolean m_bTwo;					// the device has two functions (BuildDescriptor)
+	boolean m_bFn1;					// function 1 runs on m_Fn[0] too (a pair without a Rytm first)
 	char m_Serial[24];				// "PI4", or the pair's
 	char m_BoxName[2][40];				// each function's name ("Analog Rytm MKII (Sidecar)")
-	sidecar_desc::Func m_Func2;
-	sidecar_desc::Channels m_Ch2;
-	u8 m_uchOutAlt2, m_uchInAlt2;
-	u64 m_nInPos2;					// device frames IN has sent (the generic timer's)
-	boolean m_bWin2Started;
-	unsigned m_nWin2UFrames, m_nLastFrameNo2, m_nFbBase2;
-	u64 m_nWin2Q16;
+	sidecar_desc::Func m_Func[2];			// each function's (from its box type)
+	sidecar_desc::Channels m_Ch[2];
+	uac2fn::Fn m_Fn[2];				// the functions that do not take the Rytm path (OnFn)
+	volatile int m_SlotFn[2];			// the function each slot's box is (-1: none of the pair's)
+	volatile int m_TransportSlot[2];		// each MIDI transport's slot (-1: none)
+	core::usbpair::Box m_SlotBox[2];		// the boxes UpdateBoxes saw last
+	boolean m_bSavePair;				// a pair to write (TakePairSave)
+	core::usbpair::Pair m_SavePair;
+	boolean m_bReplug;				// off the bus for a new device: back after 300 ms (Poll)
+	u64 m_nReplugAt;
+	core::usbpair::Pair m_NextPair;			// the device it comes back as (set false: one box)
+	unsigned m_nReplugs;
+	void Replug (const core::usbpair::Pair &rTo);	// task level: off the bus, the descriptor changes while off
+	void ApplyPair (const core::usbpair::Pair &rPair);	// m_Pair, the functions and the descriptor (off the bus or before Start)
+	void MapSlots (void);				// m_SlotFn from m_Pair and m_SlotBox (IRQs masked)
+	int CableSlot (unsigned k) const;		// the slot of cable k's box (-1: none)
 	RebootSysEx m_Reboot2;				// the reboot request on box 2's cable
-	struct TStats2 { unsigned nOutPkts, nOutFrames, nInPkts, nInFrames, nFbSent, nMidiNoBox; } m_Stats2;
+	struct TStats2 { unsigned nMidiNoBox, nMidiFromHost[2], nMidiToBox[2], nMidiToHost[2], nNoFn, nNotes; } m_Stats2;
+	// box 2's MIDI path (cable 1): its own filter, queue and SysEx state (usbmidi_os_path.h), beside the Rytm's
+	MidiFilter m_ToBox2Filter {true}, m_ToHostFilter2 {false};
+	Spsc<u32, MIDIQueue> m_ToBox2;
+	boolean m_bToBox2SysEx = FALSE;
+	ToRytmPath<MIDIQueue> m_ToBox2Path {m_ToBox2Filter, m_ToBox2, m_bToBox2SysEx};
+	ToRytmPath<MIDIQueue> *m_pPaths[2];
+	usbmidi_cables::ToBoxes<MIDIQueue> *m_pCables;	// cable k -> path k (made in the constructor)
+	void (*m_pUsbCNote) (int, u8, u8, u8);
+	void UsbCGone (int nSlot);			// the port of the box in nSlot went: its routes' held notes released
 
 	// the USB-C network
 	boolean m_bNetWanted, m_bNet;			// usbnet= on; and in the device (not an OVERBRIDGE boot)
