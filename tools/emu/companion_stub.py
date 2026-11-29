@@ -8,10 +8,13 @@ companion sends the Pi over its USB MIDI once the gate says go (the file GO exis
 every 125 ms (120 BPM 16ths) on track 1, steps 0..15, trig flag set, blocks on the box's own count (--blk0 apart per box).
 Every SysEx the Pi sends back is logged as "RX <hex>" (the gate reads the log). Port 7 bits only; nothing of a box's
 firmware here.
+With --web NAME --web-file FILE (S8j): after the script, the companion offers FILE as its mod NAME's web bundle (51 26
+WEB OFFER, owner --web-owner); on 7C WEB SEND it uploads it over BULK kind 2 (2C OPEN with the hash, 2D CHUNKs, 2E COMMIT).
 
   companion_stub.py unix:PATH --go FILE [--hello ID] [--rytm35] --project HEX --name NAME --record TEXT [--blk0 N]
+                    [--web NAME --web-file FILE [--web-owner N]]
 """
-import argparse, math, os, socket, struct, sys, threading, time
+import argparse, hashlib, math, os, socket, struct, sys, threading, time
 
 P = argparse.ArgumentParser()
 P.add_argument("where")
@@ -22,7 +25,12 @@ P.add_argument("--project", required=True)
 P.add_argument("--name", required=True)
 P.add_argument("--record", required=True)
 P.add_argument("--blk0", type=int, default=0)
+P.add_argument("--web", default="")
+P.add_argument("--web-file", default="")
+P.add_argument("--web-owner", type=int, default=5)
 A = P.parse_args()
+WEB = open(A.web_file, "rb").read() if A.web else b""
+WEB_SEND = threading.Event()   # the reader saw 7C WEB SEND
 PROJECT = int(A.project, 16)
 
 
@@ -99,7 +107,10 @@ def reader(c):
                     elif sysex is not None and b < 0xF8:
                         sysex.append(b)
                         if b == 0xF7:
-                            print("RX", bytes(sysex).hex(), flush=True); sysex = None
+                            print("RX", bytes(sysex).hex(), flush=True)
+                            if len(sysex) > 7 and sysex[4] == 0x51 and sysex[6] == 0x7C:
+                                WEB_SEND.set()
+                            sysex = None
             else:
                 print("bad", k, flush=True); return
     except (EOFError, OSError):
@@ -132,6 +143,22 @@ while True:
                 for m in SCRIPT:
                     send_midi(c, m); print("TX", m.hex(), flush=True); time.sleep(0.3)
                 nxt_tick = time.time() + 1.0
+                if A.web:   # the mod's web bundle: OFFER by hash (7B READY, or 7C SEND: then the upload below)
+                    h = hashlib.sha256(WEB).digest()
+                    name8 = list(A.web.encode()[:8]) + [0] * (8 - len(A.web[:8]))
+                    send_midi(c, sx(0x51, 1, 0x26, 21, A.web_owner, pack7(h), p5(len(WEB)), name8))
+                    print("TX web offer", A.web, len(WEB), flush=True)
+            if A.web and WEB_SEND.is_set():   # BULK kind 2: OPEN up with the hash, the CHUNKs, COMMIT
+                WEB_SEND.clear()
+                h = hashlib.sha256(WEB).digest()
+                name8 = list(A.web.encode()[:8]) + [0] * (8 - len(A.web[:8]))
+                send_midi(c, sx(0x51, 1, 0x2C, 22, A.web_owner, 0, 2, p5(len(WEB)), name8, pack7(h)))
+                time.sleep(0.3)
+                for off in range(0, len(WEB), 112):
+                    send_midi(c, sx(0x51, 1, 0x2D, 22, A.web_owner, p5(off), pack7(WEB[off:off + 112])))
+                    time.sleep(0.01)
+                send_midi(c, sx(0x51, 1, 0x2E, 22, A.web_owner))
+                print("TX web upload", len(WEB), flush=True)
             if nxt_tick is not None and now >= nxt_tick:   # 2C: one tick, 5-byte record with the trig flag
                 b4 = [blk >> 21 & 0x7F, blk >> 14 & 0x7F, blk >> 7 & 0x7F, blk & 0x7F]
                 send_midi(c, sx(0x2C, 1, b4, 1, 1, step, 16, 2, 1))
