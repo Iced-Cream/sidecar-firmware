@@ -11,6 +11,7 @@
 
 #include "bridge.h"
 #include "idlewait.h"
+#include "link1.h"
 #include "midi_in.h"
 #include "paircode_pi.h"
 #include "shared.h"
@@ -188,6 +189,7 @@ void CEngineCores::Control (void)
 			s_nMidiBytes++;
 			bWorked = TRUE;
 		}
+		link1::Poll ();		// the second box's messages, as the engine's slot 1 (link1.h)
 		Mark (0);
 		u32 nKey;
 		while (g_KeysIn.pop (&nKey))

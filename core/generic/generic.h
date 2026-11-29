@@ -18,7 +18,12 @@ namespace core {
 namespace gen {
 
 bool begin();                            // the card's state (false: no card)
-void sysex(const uint8_t* d, int len);   // a whole F0 .. F7 from the Rytm (or another box)
+void sysex(const uint8_t* d, int len);   // a whole F0 .. F7 from the host link (transport 0): sysex_link(0, ...)
+// A whole F0 .. F7 from transport t (core/device/device.h slot_of): 0 the platform's host link (the Rytm's USB MIDI, or
+// the emulator's TCP link), 1 a second Elektron box's USB MIDI (pi/engine/link1.h). Handled, and answered, as the box of
+// the slot the transport is on; a box's hello takes slot 1 (answered kWait while slot 1 is another box's).
+void sysex_link(int t, const uint8_t* d, int len);
+void sysex_slot(const uint8_t* d, int len);   // a message of the slot in hand (device::Scope)
 void tick(uint32_t ms);                  // every pass of the control loop
 bool idle_save();                        // one step of the card's writes (true: it did work)
 
@@ -30,8 +35,10 @@ using StoreFn = bool (*)(const uint8_t* d, int len);
 void set_store(StoreFn f);               // 51..53's handler (core/kv's attach_generic; null: dropped)
 
 // dropped: Sidecar messages (F0 7D 52 54) no service took; foreign: other SysEx the Rytm sent (its own replies to a
-// computer's requests, which the router passes on to the computer): not for the engine, so not dropped
-struct Stats { uint32_t messages, dropped, hellos; uint8_t last_dropped; uint32_t foreign; };
+// computer's requests, which the router passes on to the computer): not for the engine, so not dropped; other_slot: a box's
+// messages while its slot is not the base slot (core/device/device.h g_base), whose box alone the services serve until they
+// are per box (port plan S8)
+struct Stats { uint32_t messages, dropped, hellos; uint8_t last_dropped; uint32_t foreign, other_slot; };
 Stats stats();
 }  // namespace gen
 }  // namespace core

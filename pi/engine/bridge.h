@@ -11,6 +11,7 @@ namespace bridge {
 void set_code_board(const core::code::Board* b);
 bool begin(void (*to_host)(const uint8_t* m, int n));   // core::hooks.to_rytm = to_host; the card's state (false: no card)
 void sysex(const uint8_t* d, int len);                  // a whole F0 .. F7 from the Rytm (core::gen::sysex)
+void sysex_link(int t, const uint8_t* d, int len);      // from transport t: 1 the second box's USB MIDI (link1.h; core::gen::sysex_link)
 bool idle_save();                                       // one step of the card's writes and the answers owed (true: work)
 bool take_restart();                       // another box needs its state folder (core/device/device.h): reboot
 void tick();                               // the control core's loop, every pass: the queues below, then core::gen::tick
@@ -52,5 +53,10 @@ uint32_t machine_gen(int voice);
 // /status's generic members ("generic", "clock", "proc", "screen", "devmidi", "browse", "dsp", "code"); the console's
 // gen, clock, proc, dsp, dsp?, code, rui, rui=on|off, usba, usba=thru|off, browse (the control core; false: not one of them)
 int generic_json(char* out, int cap);
+// /status "slots" (core/device/device.h, port plan S2): the two box slots as [{"slot","box","name","hello","folder","stream",
+// "base","dropped"}]. box / name: the box's short and full name (its hello's profile; slot 0 with no hello: the Rytm when it
+// is there, rytm; a stock box that streams without a hello: the profile of its stream), null none; stream[k]: the name of slot k's Overbridge stream (CObUsb), null
+// none. Plain reads of the control core's state (core 0, a web task): a stale value at worst.
+int slots_json(char* out, int cap, const char* const stream[2], bool rytm);
 bool generic_command(const char* p, char* out, int cap);
 }  // namespace bridge

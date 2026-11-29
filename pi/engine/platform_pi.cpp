@@ -234,6 +234,9 @@ extern "C" int core_snprintf(char* out, size_t n, const char* fmt, ...) {
 }
 
 // memchr (wifi_conf.cpp's)
+// The calling core (0..3): core/device/device.h path_link asks whether this is the control core (core 3; bridge.cpp)
+extern "C" int rytm_render_core() { return (int)CMultiCoreSupport::ThisCore(); }
+
 extern "C" void* memchr(const void* p, int c, size_t n) {
   const unsigned char* s = (const unsigned char*)p;
   for (; n--; ++s)

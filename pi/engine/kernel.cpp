@@ -35,6 +35,7 @@ static boolean SdWriteWhole (const char *pPath, const char *pData, unsigned n)
 #include "shared.h"
 #include "usb_box.h"	// which USB MIDI device is the host link
 #include "hello_gate.h"	// an A4's hello before it is the host link
+#include "link1.h"	// the second box's USB MIDI: the engine's slot 1
 #include "usb_mode.h"	// the USB-C mode: CLASS COMPLIANT or OVERBRIDGE (usb=mirror)
 #include "ob_follow.h"	// CObFollow::HaltResets (/status "usbhalt")
 static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";	// a build without usb=mirror (CSidecarGadget::MirrorBuilt)
@@ -470,6 +471,18 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 	{
 		static char Gen[4096];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points), the slots, dsp, the remote screen
 		if (bridge::generic_json (Gen, sizeof Gen) > 0) { pOut->Append (","); pOut->Append (Gen); }
+		// the box slots (core/device/device.h, port plan S2): slot 0 the Rytm's, slot 1 another box's; each slot's stream
+		char Slots[512];
+		const char *Stream[2];
+		for (unsigned i = 0; i < 2; i++) Stream[i] = CObUsb::Box (i) != 0 && CObUsb::Box (i)->Audio () != 0 ? CObUsb::Box (i)->Audio ()->name : 0;
+		CDevice *pHost = k->m_pMIDI;		// the host link's USB MIDI: a Rytm's, or a lone A4's (UpdateMIDI)
+		const boolean bRytm = CObUsb::Box (0) != 0 || (pHost != 0 && usb_box (pHost->GetProperty (CDevice::PropertyVendor),
+								pHost->GetProperty (CDevice::PropertyProduct)) == UsbBoxHost);
+		if (bridge::slots_json (Slots, sizeof Slots, Stream, bRytm) > 0) { pOut->Append (","); pOut->Append (Slots); }
+		const link1::TStats &L1 = link1::Stats ();	// the second box's USB MIDI (link1.h)
+		s.Format (",\"link1\":{\"device\":%s,\"sysex\":%u,\"bad\":%u,\"sent\":%u,\"sendFail\":%u,\"inLost\":%u,\"outFull\":%u}",
+			  link1::Device () != 0 ? "true" : "false", L1.nSysEx, L1.nBadSysEx, L1.nSent, L1.nSendFail, L1.nInLost, L1.nOutFull);
+		pOut->Append (s);
 		char Store[240];		// the RAM store and the writes still on their way to the card
 		unsigned long nHeapFree = (unsigned long) CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_LOW);
 		if (bridge::store_json (Store, sizeof Store, nHeapFree) > 0) { pOut->Append (","); pOut->Append (Store); }
@@ -665,7 +678,9 @@ void CKernel::MIDIPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 	// event packet's MIDI bytes, its header byte is the one before them in the endpoint's buffer
 	// (usbmidi=os: on or emu: only while USB is the host; under link=tcp the emulator's MIDI goes to the computer, tcp_link.cpp)
 	CSidecarGadget *pSidecar = CSidecarGadget::Get ();
-	if (pSidecar != 0 && (!pSidecar->OsUpdate () || CObUsb::Active ())) pSidecar->FromRytmMIDI (pPacket - 1);
+	// (mirror=a4: the computer talks to the A4, through link 1's tap below; the Rytm has no computer then)
+	if (pSidecar != 0 && !(pSidecar->Mirror () && CObUsb::GadgetSlot () == 1) && (!pSidecar->OsUpdate () || CObUsb::Active ()))
+		pSidecar->FromRytmMIDI (pPacket - 1);
 	midibridge_pi::FromRytm (pPacket, nLength);	// and to the Rytm MIDI bridge's client, if one is connected
 	if (!CObUsb::Active ()) return;	// the TCP link is the host: a real Rytm's MIDI is not the engine's
 	if (nLength >= 3 && (pPacket[0] & 0xF0) == 0x90 && pPacket[2] != 0) CObUsb::CaptureMarkMIDI ();
@@ -674,27 +689,32 @@ void CKernel::MIDIPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 	asm volatile ("dsb sy; sev");
 }
 
-// An A4's USB MIDI before it is the box in use: its hello reaches the engine while no Rytm has the link, nothing else does, and nothing goes back (usb_box.h)
+// The second Elektron box's USB MIDI (an A4, or a second box with a profile beside the host link's): link1.h, transport 1. Its hello
+// takes the engine's slot 1 (core/device/device.h); everything it sends reaches the engine as that slot's, the replies go back to it.
 static CDevice *volatile s_pHelloBox;
-static volatile boolean s_bHelloHeard;				// it has the mod: its hello came, taken or not
-static volatile boolean s_bLinkUp;				// a host link is up
+static volatile boolean s_bHelloHeard;				// it has the mod: its hello came
 static HelloGate s_HelloGate;
+// usb=mirror with mirror=a4 (CObUsb::GadgetSlot 1): the box of slot 1 is the one on USB-C, its MIDI to the computer as the
+// Rytm's is otherwise (xHCI IRQ, through link1's tap); the computer's MIDI goes to it from core 0's loop (link1::FromComputer)
+static void GadgetTap (const uint8_t *pEventPacket)
+{
+	CSidecarGadget *pSidecar = CSidecarGadget::Get ();
+	if (pSidecar != 0 && pSidecar->Mirror () && (!pSidecar->OsUpdate () || CObUsb::Active ()))
+		pSidecar->FromRytmMIDI (pEventPacket);
+}
 static void HelloPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 {
+	link1::Tap (pPacket - 1);			// usb=mirror through a relay: the event packet to its computer too
 	for (unsigned i = 0; i < nLength; i++)
-	{
-		unsigned n = s_HelloGate.feed (pPacket[i]);
-		if (n != 0) s_bHelloHeard = TRUE;
-		if (n == 0 || s_bLinkUp || !CObUsb::Active ()) continue;
-		for (unsigned k = 0; k < n; k++)
-			if (!g_MidiIn.push (s_HelloGate.data ()[k])) s_nMidiInLost++;
-		asm volatile ("dsb sy; sev");
-	}
+		if (s_HelloGate.feed (pPacket[i]) != 0) s_bHelloHeard = TRUE;
+	if (!CObUsb::Active ()) return;			// the TCP link is the host: a real box's MIDI is not the engine's
+	link1::Packet (nCable, pPacket, nLength);
 }
 static void HelloRemoved (CDevice *pDevice, void *pContext)
 {
 	s_pHelloBox = 0;
 	s_bHelloHeard = FALSE;
+	link1::SetDevice (0);
 }
 
 void CKernel::MIDIRemoved (CDevice *pDevice, void *pContext)
@@ -744,7 +764,6 @@ void CKernel::UpdateMIDI (void)
 	unsigned nNow = m_Timer.GetClockTicks ();
 	if (m_pMIDI != 0 && nNow - s_nScanAt < 250000) return;
 	s_nScanAt = nNow;
-	s_bLinkUp = m_pMIDI != 0;
 	// umidiN in Circle's numbering: the gadget's own MIDI device (USB-C, gadget.h) takes a number too
 	for (unsigned n = 1; n <= 8; n++)
 	{
@@ -756,18 +775,20 @@ void CKernel::UpdateMIDI (void)
 		for (unsigned i = 0; i < MaxKeyboards; i++) bKnown |= s_pKeyboard[i] == p;
 		if (bKnown) continue;
 		TUsbBox Box = BoxOf (p);
-		if (Box == UsbBoxHello)
+		// a lone A4 (no host link, no Rytm streaming) is the host link, as on S0b: the computer's MIDI, usbmidi=os and the MIDI
+		// bridge reach it there; its hello still takes slot 1 (core/device/device.h slot_of). A Rytm after it is the second box's
+		// link, its 35 there slot 0. Routes that follow each box's MIDI come with port plan S4 (#40, #32).
+		if (Box == UsbBoxHello && m_pMIDI == 0 && s_pHelloBox == 0 && CObUsb::Box (0) == 0) Box = UsbBoxHost;
+		if (Box == UsbBoxHello || (Box == UsbBoxHost && m_pMIDI != 0))	// an A4, or a second box beside the host link's
 		{
-			if (core::device::active ().id == core::device::kIdA4) Box = UsbBoxHost;	// it chose this boot's folder: it is the box in use
-			else if (s_pHelloBox != 0) continue;		// one is heard at a time: a second A4 waits for that one to go
-			else
-			{
-				s_pHelloBox = p;
-				((CUSBMIDIDevice *) p)->RegisterRemovedHandler (HelloRemoved, this);
-				((CUSBMIDIDevice *) p)->RegisterPacketHandler (HelloPacketHandler);
-				m_Logger.Write (From, LogNotice, "midi: an Analog Four MKII (%s): nothing goes to it, listening for its mod's hello", (const char *) Name);
-				continue;
-			}
+			if (s_pHelloBox != 0) continue;			// one second box at a time: another waits for that one to go
+			s_pHelloBox = p;
+			((CUSBMIDIDevice *) p)->RegisterRemovedHandler (HelloRemoved, this);
+			((CUSBMIDIDevice *) p)->RegisterPacketHandler (HelloPacketHandler);
+			link1::SetDevice ((CUSBMIDIDevice *) p);
+			const char *pBox = p->GetProperty (CDevice::PropertyProduct);
+			m_Logger.Write (From, LogNotice, "midi: %s (%s): the second box's link, its hello takes slot 1", pBox != 0 && *pBox ? pBox : "an Elektron box", (const char *) Name);
+			continue;
 		}
 		if (Box == UsbBoxOther)
 		{
@@ -1125,6 +1146,16 @@ void CKernel::Run (void)
 		{ mbtrace::Scope Mb (11, 200); if (m_pGadget != 0) m_pGadget->Poll (); }
 		{ mbtrace::Scope Mb (12, 200); if (m_pSidecar != 0) m_pSidecar->Poll (); }
 		{ mbtrace::Scope Mb (13, 200); UpdateMIDI (); }
+		if (CObUsb::GadgetSlot () == 1)		// mirror=a4: the computer's MIDI to the A4, not the Rytm (GadgetTap above)
+		{
+			static boolean s_bTap;
+			if (!s_bTap) s_bTap = TRUE, link1::SetTap (GadgetTap);
+			u32 w;
+			if (m_pSidecar != 0 && m_pSidecar->Mirror ())
+				while (link1::FromComputerRoom () != 0 && m_pSidecar->ForRytm (&w)) link1::FromComputer ((const u8 *) &w);
+		}
+		link1::Send ();				// the engine's replies to the second box (link1.h)
+		CObUsb::PollTargets ();			// each box's own mirror target besides the gadget (mirror_target.h)
 		// (a capped clock is held: Update would raise it again when cool.) CCPUThrottle::Update acts once every 4 s
 		// and is a no-op in between; it is called on that cadence here (4 s + 10 ms since our last call, so its own
 		// 4 s gate is open every time) so that the clock it may just have changed is read back at once (FollowClock)

@@ -10,6 +10,7 @@ CORE := ../../core
 # Circle-side objects: Circle's flags and headers (Rules.mk's %.o: %.cpp)
 OBJS = main.o kernel.o platform_pi.o shared.o ob_usb.o ob_follow.o cores.o console.o guard.o tcp_link.o $(GADGET_OBJS) web.o sdfiles.o wifi.o
 OBJS += paircode_pi.o          # the pairing code's Pi side (paircode_pi.h; the portable paircode.cpp is in PORT_SRC)
+OBJS += link1.o                # the second box's USB MIDI, the engine's slot 1 (link1.h; the portable part is sysex_asm.h)
 OBJS += midibridge_pi.o        # the Rytm MIDI bridge (midibridge_pi.h; the portable part is the header midibridge.h)
 OBJS += usbnet_pi.o            # the USB-C network (usbnet_pi.h; the portable parts are ncm_ntb.h, dhcpd_lite.h, usbnet_cfg.h)
 # the volumes besides the card and the storage bench (docs/STORAGE.md): Circle's side; the logic is hosted (PORT_SRC)
