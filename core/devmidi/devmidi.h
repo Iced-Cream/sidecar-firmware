@@ -28,7 +28,7 @@ using ForwardFn = void (*)(uint8_t status, uint8_t d1, uint8_t d2);
 using ListenFn = void (*)(int src, uint8_t status, uint8_t d1, uint8_t d2);
 
 void set_forward(int box, ForwardFn f);   // the platform's way to box slot box (null: nothing goes to that box)
-void set_forward(ForwardFn f);            // box slot 0's (the Pi's one forward, to the Rytm, until the per-box wiring after S6)
+void set_forward(ForwardFn f);            // box slot 0's (tests; the Pi gives each slot its own: cores.cpp, S8b)
 bool on_midi(ListenFn f);        // 4 listeners; false: no room
 void set_thru(bool on);          // to the boxes or not (off: the held notes' note-offs sent to every box first)
 bool thru();

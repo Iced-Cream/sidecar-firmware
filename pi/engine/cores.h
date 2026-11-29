@@ -35,6 +35,10 @@ public:
 	// counts since boot of F8, FA / FB, FC, F2, and of bytes whose transport carried no slot (dropped); the slot last. Racy reads.
 	struct TRealtime { unsigned nClock, nStart, nStop, nSongPos, nNoSlot; int nSlot; };
 	static TRealtime Realtime (unsigned nTransport);
+	// the USB-A devices' messages each box slot was given (S8b, devfwd.h): queued to the transport carrying it (sent:
+	// link1's or the merge's own counts), lost to a full queue, dropped while no transport carried the slot
+	struct TDevFwd { unsigned nQueued, nFull, nNoTransport; int nTransport; };
+	static TDevFwd DevFwd (unsigned nSlot);
 	static const char *StallStep (void);		// that slowest step's name, "" none. Kept here, /log's 64 KB are gone in 30 s
 	// The last kGaps gaps over 2 ms since the Reset, oldest first: {gap us, frames pulled at its end, us of that pass spent
 	// in its wfe (gap minus it: the pass itself), cntkctl_el1 then (the event stream's bits), DAIF (interrupt masks),

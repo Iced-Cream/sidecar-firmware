@@ -54,7 +54,7 @@ bool card_busy();
 // The USB-A MIDI devices (core/devmidi.h), from the control core: a plug / unplug, a message, the way to the Rytm
 void devmidi_plugged(int src, bool on, const char* name);
 void devmidi(int src, uint8_t st, uint8_t d1, uint8_t d2);
-void devmidi_set_forward(void (*f)(uint8_t, uint8_t, uint8_t));
+void devmidi_set_forward(int box, void (*f)(uint8_t, uint8_t, uint8_t));   // box slot box's way out (S8b)
 // The computer's channel messages on the USB-C MIDI port of the box in slot `box` (S8c part 2), from the control core: to
 // that box's note routes (core/noteroute kUsbC); st 0: that port went (held notes released)
 void usbc_note(int box, uint8_t st, uint8_t d1, uint8_t d2);

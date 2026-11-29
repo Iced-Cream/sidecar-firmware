@@ -10,6 +10,7 @@
 #include <circle/util.h>
 
 #include "bridge.h"
+#include "devfwd.h"
 #include "idlewait.h"
 #include "link1.h"
 #include "midi_in.h"
@@ -117,14 +118,34 @@ static void RealtimeIn (int nTransport, uint8_t s, uint16_t nSpp)
 static void OnRealtime (uint8_t s, uint16_t spp) { RealtimeIn (0, s, spp); }
 static MidiIn s_Midi (FromRytm, OnChannel, OnRealtime);
 // The USB-A MIDI devices (core/devmidi.h): their messages from g_KeysIn (source, status, data; F4 a plug or unplug, its
-// name in g_KeyNames), what goes on to the Rytm one USB MIDI event packet each into g_KeysToRytm (core 0's transport
-// sends them between whole messages; a full queue drops it)
-static volatile unsigned s_nToRytmLost;
-static void DevToRytm (u8 s, u8 a, u8 b)
+// name in g_KeyNames), and what goes on to each box (S8b, devfwd.h): core/devmidi calls box slot n's forward, which
+// queues one USB MIDI event packet to the transport carrying that slot now - transport 0 (the host link) into
+// g_KeysToRytm (core 0's merge sends them between whole messages), transport 1 (the second box) into link1::Key (link1's
+// Send, the same way). A full queue drops it; a slot no transport carries gets nothing (both counted per slot)
+static volatile CEngineCores::TDevFwd s_DevFwd[devfwd::kTransports] = {{0, 0, 0, -1}, {0, 0, 0, -1}};
+CEngineCores::TDevFwd CEngineCores::DevFwd (unsigned nSlot)
 {
-	u32 w = (u32) (s >> 4) | (u32) s << 8 | (u32) a << 16 | (u32) b << 24;
-	if (!g_KeysToRytm.push (w)) s_nToRytmLost++;
+	TDevFwd r = {0, 0, 0, -1};
+	if (nSlot < devfwd::kTransports)
+	{
+		const volatile TDevFwd &v = s_DevFwd[nSlot];
+		r.nQueued = v.nQueued, r.nFull = v.nFull, r.nNoTransport = v.nNoTransport, r.nTransport = v.nTransport;
+	}
+	return r;
 }
+static void DevToSlot (int nSlot, u8 s, u8 a, u8 b)
+{
+	volatile CEngineCores::TDevFwd &c = s_DevFwd[nSlot];
+	const int t = devfwd::transport_of (nSlot, bridge::transport_slot);
+	c.nTransport = t;
+	if (t < 0) { c.nNoTransport++; return; }
+	const u32 w = devfwd::packet (s, a, b);
+	const bool ok = t == 0 ? g_KeysToRytm.push (w) : link1::Key (w);
+	if (ok) c.nQueued++;
+	else c.nFull++;
+}
+static void DevToSlot0 (u8 s, u8 a, u8 b) { DevToSlot (0, s, a, b); }
+static void DevToSlot1 (u8 s, u8 a, u8 b) { DevToSlot (1, s, a, b); }
 static void DevIn (u32 w)
 {
 	int src = (int) (w >> 24);
@@ -201,7 +222,8 @@ void CEngineCores::Control (void)
 {
 	EventStream ();		// the wfe below never sleeps longer than 152 us
 	CLogger::Get ()->Write (From, LogNotice, "core 3 up: control (the host link's generic services)");
-	bridge::devmidi_set_forward (DevToRytm);
+	bridge::devmidi_set_forward (0, DevToSlot0);	// every box slot its own forward (S8b): two boxes hear the same stream
+	bridge::devmidi_set_forward (1, DevToSlot1);
 	bridge::usba_realtime_out (UsbaRealtime);	// S8b rule 3's bytes, before the first box_realtime (this loop's)
 	u64 nPrevT0 = 0;
 	unsigned nSec[6] = {};
