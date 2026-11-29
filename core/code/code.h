@@ -5,19 +5,29 @@
 //
 // Host link (51 STORE, version 1, beside the DSP ops 30..32; all bytes 7-bit):
 //   Rytm -> Pi  33 OFFER  <seq> <owner> <sha256: 32 bytes 7-in-8 = 37> <size 5> <name 8>   answer 73, 74 or 75
-//               34 CHUNK  <seq> <owner> <offset 5> <data: up to 112 bytes 7-in-8>          no answer; a gap asks 73
-//               35 COMMIT <seq> <owner>                                                     answer 74 or 75 (or 73)
 //               36 DROP   <owner> <name 8>                                                  no answer
-//   Pi -> Rytm  73 WANT     <seq> <owner> <offset 5>   send CHUNKs from offset (0: from the start)
+//               (34 CHUNK / 35 COMMIT retired 2026-11-29: dropped and counted; the upload is BULK's, below)
+//   Pi -> Rytm  73 SEND     <seq> <owner> <offset 5: 0>   the Pi lacks the blob: upload it over core/bulk
 //               74 LOADED   <seq> <owner> <name 8>     PLACE <name> works for this owner now
 //               75 REFUSED  <seq> <owner> <code>       3 full, 5 bad, 9 abi, 10 hash mismatch, 11 import, 12 name clash,
 //                                                      13 crashed before
 // 32-bit values (size, offset) as 5 bytes (v >> 28, v >> 21 & 7F, v >> 14 & 7F, v >> 7 & 7F, v & 7F), as 51's project
 // ID. Names are upper case ASCII, NUL padded to 8.
 //
+// The upload (since 2026-11-29, design-s8n-bundle-pi-service Q1a): after 73 the box sends BULK 2C OPEN up, kind 1
+// (bulk::kKindCode), the OFFER's name and size and the SHA-256 (required for this kind), the bytes in 2D CHUNKs from the
+// 6C WANT's offset, then 2E COMMIT. BULK's 6E DONE then says whether code took the bytes: 0, they matched the OFFER
+// (owner, name, size, hash), checked, and are on the card, and the OFFER ends with one 74 or 75 (its seq) once the
+// control core has loaded them (always after the DONE); non-zero, the OFFER ends there (no 75 follows): 3 busy (the last blob is still being
+// handed to the control core: offer again), 5 no such OFFER, 9 abi, 10 not the OFFER's hash, 11 import.
+// A BULK 6F during the upload (busy, no hash, the OPEN's hash wrong at COMMIT) leaves the OFFER pending: OPEN again.
+// The pending OFFERs (kPending, one an owner) are forgotten at a HELLO; a stalled upload is BULK's (5 s), and an OFFER
+// again starts it over or resumes it. One BULK transfer at a time: a code upload and a bundle's box project wait for
+// each other (6F 3 busy).
+//
 // Fast path: an OFFER whose hash is loaded answers 74 at once (control core); one the card holds is read, checked and
-// loaded without a transfer. A transfer resumes from the WANT offset within one session; the companion's HELLO drops
-// a transfer under way and forgets which owner offered what (blobs stay loaded, and on the card).
+// loaded without a transfer. The companion's HELLO forgets which owner offered what (blobs stay loaded, and on the
+// card).
 //
 // Card (the card core's, through kv::Backend): /.rytm/code/<sha256 hex>.scx, written atomically once a transfer is
 // committed and its hash and format check; /.rytm/code/index.txt, one line a blob (hash size name last bad), rebuilt
@@ -42,7 +52,9 @@
 namespace core {
 namespace code {
 
-enum Op : uint8_t { kOffer = 0x33, kChunk = 0x34, kCommit = 0x35, kDrop = 0x36, kWant = 0x73, kLoaded = 0x74, kRefused = 0x75 };
+enum Op : uint8_t { kOffer = 0x33, kRetiredChunk = 0x34, kRetiredCommit = 0x35, kDrop = 0x36, kSend = 0x73, kLoaded = 0x74,
+                    kRefused = 0x75 };
+constexpr int kPending = 8;                    // OFFERs waiting for their upload (one an owner)
 constexpr uint32_t kUnit = 64u << 10;          // the arena's unit, the Pi's page size (64 KB granule)
 constexpr size_t kArenaBytes = 8u << 20;       // the Pi's code arena
 constexpr uint64_t kCacheCap = 16ull << 20;    // the card cache's default cap
@@ -59,7 +71,8 @@ struct Board {
 };
 
 // Boot, control core, before the first message: the arena (unit aligned, a multiple of kUnit), two blob buffers of
-// kMaxBlob each (the card core's transfer and load buffers), the board. False: refused (alignment, sizes).
+// kMaxBlob each (the card core's own and the load buffer), the board; registers BULK kind 1 (the upload: core/bulk's
+// buffer, bulk::begin, must hold kMaxBlob). False: refused (alignment, sizes).
 bool begin(void* arena, size_t arena_bytes, uint8_t* buf_a, uint8_t* buf_b, const Board* board,
            kv::Backend* card = nullptr);   // null: the board's card (kv::CardBackend)
 void set_cache_cap(uint64_t bytes);
@@ -83,7 +96,8 @@ struct BlobView { const char* name; const uint8_t* hash; int owner; int users; u
 int loaded();
 bool blob(int i, BlobView* v);
 struct Stats {
-  uint32_t offers, fast, from_card, chunks, commits, loaded, refused, drops, unloaded, wants, ops_bad;
+  // sends: 73s; uploads: BULK kind 1 taken; waited: of those, taken while the load buffer was still the control core's
+  uint32_t offers, fast, from_card, sends, uploads, waited, loaded, refused, drops, unloaded, ops_bad;
   int last_refused;
   uint32_t card_blobs;
   uint64_t card_bytes;

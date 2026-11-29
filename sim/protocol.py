@@ -477,8 +477,8 @@ NOTE_FULL, NOTE_BAD = 3, 5
 NOTE_ROUTES, NOTE_SLOTS, NOTE_NAME_LEN = 8, PROC_SLOTS, 24
 # The 51 op space as used and reserved across the generic line (box -> Pi low, Pi -> box high): kv 00-04 / 40-43 7F,
 # locks 10-15, S8h screen stack 18-1C / 58-5C (reserved, design-s8h), route 20-24 / 60-61, note routes 28-2B / 68-6B,
-# dsp 30-32 37-39 / 70-72, code 33-36 / 73-75, samples 3A-3D / 76-77, bulk 2C-2F / 6C-6F,
-# bundles 25 3E 3F / 79 7A.
+# dsp 30-32 37-39 / 70-72, code 33-36 / 73-75 (34 35 retired 2026-11-29: kept reserved, dropped by the Pi), samples
+# 3A-3D / 76-77, bulk 2C-2F / 6C-6F, bundles 25 3E 3F / 79 7A.
 STORE_OPS = {
     "kv": (list(range(0x00, 0x05)) + list(range(0x40, 0x44)) + [0x7F]),
     "locks": list(range(0x10, 0x16)),
@@ -545,7 +545,7 @@ def decode_bundle_done(payload):
 #              name, 10 hash mismatch
 BULK_OPEN, BULK_CHUNK, BULK_COMMIT, BULK_CLOSE = 0x2C, 0x2D, 0x2E, 0x2F
 BULK_WANT, BULK_DATA, BULK_DONE, BULK_REFUSED = 0x6C, 0x6D, 0x6E, 0x6F
-BULK_UP, BULK_DOWN, BULK_KIND_BOX_PROJECT = 0, 1, 0
+BULK_UP, BULK_DOWN, BULK_KIND_BOX_PROJECT, BULK_KIND_CODE = 0, 1, 0, 1
 BULK_FULL, BULK_BAD, BULK_UNKNOWN, BULK_HASH_BAD = 3, 5, 6, 10
 
 
@@ -580,6 +580,55 @@ def bulk_commit(seq, owner) -> bytes:
 
 def bulk_close(seq, owner) -> bytes:
     return _store(BULK_CLOSE, [seq, owner])
+
+
+# 51 shipped code (core/code/code.h; moved onto BULK 2026-11-29, design-s8n-bundle-pi-service Q1a): a box's mod offers
+# a native AArch64 blob (SCX) by its SHA-256; one the Pi lacks streams over BULK as kind 1 (code's own 34 CHUNK and
+# 35 COMMIT are retired: the Pi drops and counts them).
+#   box -> Pi  33 OFFER <seq> <owner> <sha256 37, 7-in-8> <size 5> <name 8>   answer 74, 75 or 73
+#              36 DROP <owner> <name 8>                                         no answer
+#   Pi -> box  73 SEND <seq> <owner> <offset 5, always 0>: the Pi lacks the blob: upload it with BULK OPEN up kind 1,
+#              the OFFER's name and size, and the SHA-256 (required for this kind), from the 6C WANT's offset (a resume)
+#              74 LOADED <seq> <owner> <name 8>: PLACE <name> works for this owner now
+#              75 REFUSED <seq> <owner> <code>: 3 full, 5 bad, 9 abi, 10 hash mismatch, 11 import, 12 name clash,
+#              13 crashed before
+# After the upload's COMMIT: BULK 6E DONE 0 = the Pi took the blob (it matched the OFFER and checks; on the card), and
+# the OFFER then ends with one 74 or 75 (its seq: the load's own result, 3 full or 12 clash). DONE non-zero ends the
+# OFFER instead (no 75 follows): 3 busy (the last blob still loading: offer again), 5 no OFFER from this owner by
+# that name or size, 9 abi, 10 not the OFFER's hash, 11 import. DONE always comes before the 74 / 75.
+# A BULK 6F during the upload (busy, no hash, the OPEN's hash wrong at COMMIT) leaves the OFFER pending: OPEN again.
+CODE_OFFER, CODE_DROP, CODE_SEND, CODE_LOADED, CODE_REFUSED = 0x33, 0x36, 0x73, 0x74, 0x75
+CODE_RETIRED = (0x34, 0x35)
+CODE_FULL, CODE_BAD, CODE_ABI, CODE_HASH_BAD, CODE_IMPORT, CODE_CLASH, CODE_CRASHED = 3, 5, 9, 10, 11, 12, 13
+
+
+def code_offer(seq, owner, sha256, size, name) -> bytes:
+    assert len(sha256) == 32
+    return _store(CODE_OFFER, [seq, owner] + pack7(list(sha256)) + _u32_5(size) + _name8(name))
+
+
+def code_drop(owner, name) -> bytes:
+    return _store(CODE_DROP, [owner] + _name8(name))
+
+
+def code_upload_open(seq, owner, size, name, sha256) -> bytes:
+    """The BULK OPEN that answers a 73 SEND: up, kind 1, the OFFER's name and size, the hash."""
+    return bulk_open(seq, owner, BULK_UP, BULK_KIND_CODE, size, name, sha256)
+
+
+def decode_code_answer(payload):
+    """A 73 / 74 / 75's payload after the command byte (<ver> <op> ...) -> dict, or None."""
+    if len(payload) < 5 or payload[0] != PROTO_VER:
+        return None
+    op, b = payload[1], list(payload[2:])
+    if op == CODE_SEND and len(b) == 7:
+        return {"op": "send", "seq": b[0], "owner": b[1],
+                "offset": b[2] << 28 | b[3] << 21 | b[4] << 14 | b[5] << 7 | b[6]}
+    if op == CODE_LOADED and len(b) == 10:
+        return {"op": "loaded", "seq": b[0], "owner": b[1], "name": bytes(b[2:]).split(b"\0")[0].decode("ascii")}
+    if op == CODE_REFUSED and len(b) == 3:
+        return {"op": "refused", "seq": b[0], "owner": b[1], "code": b[2]}
+    return None
 
 
 def _store(op, body):

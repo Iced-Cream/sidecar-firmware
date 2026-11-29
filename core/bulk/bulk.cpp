@@ -114,6 +114,7 @@ void open(const uint8_t* b, int bn) {
   if (s_tx.on && s_tx.owner != owner && now_ms() - s_tx.last_ms < kStallMs) return refuse(seq, owner, kFull);   // busy
   if (dir == kUp) {
     if (!size || size > s_kinds[kind].max || size > s_cap) return refuse(seq, owner, !size ? kBad : kFull);
+    if (s_kinds[kind].need_hash && !has_hash) return refuse(seq, owner, kBad);
     if (s_tx.on && s_tx.dir == kUp && s_tx.owner == owner && s_tx.kind == kind && s_tx.size == size && !strcmp(s_tx.name, name) &&
         s_tx.has_hash == has_hash && (!has_hash || !memcmp(s_tx.hash, hash, 32))) {   // the same upload again: resume
       s_tx.seq = (uint8_t)seq, s_tx.asks = 0, s_tx.last_ms = now_ms();

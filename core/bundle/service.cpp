@@ -761,7 +761,7 @@ bool begin(uint8_t* job, uint32_t bytes, Describe d) {
   if (!s_rows) s_rows = new PRow[kPool]();
   if (!s_ch) s_ch = new Chosen[kPaths]();
   s_m.alloc(kEntries, kPaths, kPool);
-  bulk::set_kind(0, bulk::Kind{kBoxMax, box_committed, box_source});
+  bulk::set_kind(bulk::kKindBoxProject, bulk::Kind{kBoxMax, box_committed, box_source, false});
   return job && bytes;
 }
 

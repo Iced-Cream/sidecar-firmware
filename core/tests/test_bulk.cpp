@@ -98,7 +98,7 @@ int main() {
   host_fake_time(true, 1000000);
   static uint8_t buf[64 * 1024];
   CHECK(bulk::begin(buf, sizeof buf));
-  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down}) && !bulk::set_kind(8, bulk::Kind{}));
+  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down, false}) && !bulk::set_kind(8, bulk::Kind{}));
   std::string d(5000, '\0');
   for (size_t i = 0; i < d.size(); ++i) d[i] = (char)(i * 7 + (i >> 5));
   uint8_t sha[32];
@@ -156,6 +156,10 @@ int main() {
   CHECK(refused(open(9, 4, 0, 0, 10, "proj"), bulk::kBad));        // a name in lower case
   CHECK(refused(open(9, 4, 2, 0, 10, "X"), bulk::kBad));           // no such direction
   CHECK(refused(open(9, 4, 1, 0, 0, "NONE"), bulk::kUnknown));     // nothing of that name to take
+  CHECK(bulk::set_kind(1, bulk::Kind{40000, up, nullptr, true}));  // a kind that needs the hash (core/code's)
+  CHECK(refused(open(9, 4, 0, 1, 10, "X"), bulk::kBad));           // ... refused without one
+  CHECK(send(open(9, 4, 0, 1, 10, "X", sha)) == 1 && answers()[0].op == bulk::kWant);   // ... taken with one
+  CHECK(send(two(bulk::kClose, 9, 4)) == 1 && !bulk::stats().on);
   CHECK(refused(two(bulk::kCommit, 9, 4), bulk::kBad));            // nothing under way
   CHECK(send(open(9, 4, 0, 0, 10, "X")) == 1);                     // busy: another owner is refused 3 ...
   answers();
@@ -198,7 +202,7 @@ int main() {
 
   // ---- through kv::link as the Pi runs it (no card core here: host_step runs the card side)
   bulk::reset_for_tests();
-  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down}));
+  CHECK(bulk::set_kind(0, bulk::Kind{40000, up, down, false}));
   hooks.to_rytm = capture;
   g_out.clear();
   auto m = open(30, 2, 0, 0, 300, "LINK", nullptr);

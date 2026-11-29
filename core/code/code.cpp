@@ -6,6 +6,7 @@
 
 #include <new>
 
+#include "../bulk/bulk.h"
 #include "../dsp/dsp.h"
 #include "../kv/kv_card.h"
 #include "../lib/sha256.h"
@@ -328,17 +329,21 @@ bool s_card_up, s_idx_dirty;
 uint8_t s_armed[kBlobs][32];
 int s_narmed;
 
-struct Transfer {
+// an OFFER answered 73 SEND, waiting for its upload over BULK kind 1 (one an owner)
+struct Pending {
   bool on;
   uint8_t seq, owner;
   uint8_t hash[32];
-  uint32_t size, got;
+  uint32_t size;
   char name[SCX_NAME_MAX + 1];
-  uint32_t last_ms, asked_at;
-  int asks;
+  uint32_t at;
 };
-Transfer s_tx;
-int s_txbuf = 0;   // which buffer the transfer writes (the other is the load buffer)
+Pending s_pend[kPending];
+// an upload taken: handed over from card_poll (after BULK's DONE is queued; later still while the load buffer is the
+// control core's)
+struct Hold { bool on; uint8_t seq, owner; uint8_t hash[32]; uint32_t size; };
+Hold s_hold;
+int s_txbuf = 0;   // the card core's own buffer (the other is the load buffer)
 char s_text[kIndexMax * 100 + 64];
 
 void path_of(const uint8_t* hash, char* out, int cap) {
@@ -458,7 +463,7 @@ void card_up() {
   }
   if (n >= 0) s_card->remove(kArmed);
   s_narmed = 0;
-  s_tx = Transfer{};
+  for (Pending& p : s_pend) p = Pending{};
 }
 
 void arm(const uint8_t* hash) {
@@ -499,12 +504,26 @@ void card_refuse(int seq, int owner, int code) {
   ++s_st.refused;
   s_st.last_refused = code;
 }
-void want(uint32_t off) {
-  uint8_t b[8] = {kWant, s_tx.seq, s_tx.owner};
-  put32(b + 3, off);
+// 73 SEND: the Pi lacks the blob; the box uploads it over BULK kind 1 (the offset field stays, always 0)
+void send_it(int seq, int owner) {
+  uint8_t b[8] = {kSend, (uint8_t)seq, (uint8_t)owner};
+  put32(b + 3, 0);
   s_ans_card.push(make_answer(b, 8));
-  s_tx.asked_at = now_ms();
-  ++s_st.wants;
+  ++s_st.sends;
+}
+Pending* pend_of(int owner) {
+  for (Pending& p : s_pend) if (p.on && p.owner == owner) return &p;
+  return nullptr;
+}
+Pending* pend_new(int owner) {
+  Pending* p = pend_of(owner);
+  if (p) return p;
+  Pending* old = &s_pend[0];
+  for (Pending& q : s_pend) {
+    if (!q.on) return &q;
+    if (q.at - old->at > 0x80000000u) old = &q;   // the oldest (now_ms wraps)
+  }
+  return old;
 }
 // a checked blob in the load buffer: armed, then handed to the control core
 void hand_over(int seq, int owner, const uint8_t* hash, uint32_t size, int buf) {
@@ -544,77 +563,70 @@ void card_offer(const uint8_t* b, int bn) {
     s_card->remove(path);
     idx_remove(i);
   }
-  if (s_tx.on && !memcmp(s_tx.hash, hash, 32) && s_tx.size == size) {   // the same blob again: resume
-    s_tx.seq = (uint8_t)seq, s_tx.owner = (uint8_t)owner;
-    s_tx.asks = 0;
-    want(s_tx.got);
-    return;
-  }
-  s_tx = Transfer{};
-  s_tx.on = true;
-  s_tx.seq = (uint8_t)seq, s_tx.owner = (uint8_t)owner;
-  memcpy(s_tx.hash, hash, 32);
-  s_tx.size = size;
-  memcpy(s_tx.name, name, sizeof name);
-  s_tx.last_ms = now_ms();
-  want(0);
+  // not held: the box uploads it over BULK kind 1 (an OFFER again, as after a stall, says 73 again: the box's OPEN
+  // then resumes BULK's transfer when it is the same one)
+  Pending* p = pend_new(owner);
+  *p = Pending{};
+  p->on = true;
+  p->seq = (uint8_t)seq, p->owner = (uint8_t)owner;
+  memcpy(p->hash, hash, 32);
+  p->size = size;
+  memcpy(p->name, name, sizeof name);
+  p->at = now_ms();
+  send_it(seq, owner);
 }
 
-void card_chunk(const uint8_t* b, int bn) {
-  if (!s_tx.on || b[1] != s_tx.owner) { ++s_st.ops_bad; return; }
-  uint32_t off = get32(b + 2);
-  uint8_t raw[kv::kChunk + 8];
-  int rn = bn > 7 ? kv::unpack7(b + 7, bn - 7, raw) : -1;
-  if (rn <= 0 || rn > kv::kChunk) { ++s_st.ops_bad; return; }
-  ++s_st.chunks;
-  s_tx.last_ms = now_ms();
-  if (off < s_tx.got) return;   // a repeat
-  if (off > s_tx.got) {         // a gap: ask once from where it is, again only after a second
-    if (now_ms() - s_tx.asked_at > 1000 || s_tx.asks == 0) { ++s_tx.asks; want(s_tx.got); }
-    return;
-  }
-  if ((uint64_t)off + (uint32_t)rn > s_tx.size) { ++s_st.ops_bad; return; }
-  memcpy(s_buf[s_txbuf] + off, raw, (size_t)rn);
-  s_tx.got += (uint32_t)rn;
-  s_tx.asks = 0;
+// the upload's bytes in the card core's own buffer, handed over: the control core loads them and answers the OFFER
+void hold_to_load() {
+  const int buf = s_txbuf;
+  s_txbuf = 1 - s_txbuf;   // the received buffer becomes the load buffer
+  s_hold.on = false;
+  hand_over(s_hold.seq, s_hold.owner, s_hold.hash, s_hold.size, buf);
 }
 
-void card_commit(const uint8_t* b) {
-  int seq = b[0], owner = b[1];
-  if (!s_tx.on || owner != s_tx.owner) { card_refuse(seq, owner, kBad); return; }
-  ++s_st.commits;
-  if (s_tx.got < s_tx.size) { s_tx.seq = (uint8_t)seq; want(s_tx.got); return; }
-  s_tx.on = false;
-  const uint8_t* f = s_buf[s_txbuf];
+// BULK kind 1 committed (card core, core/bulk's buffer valid only during the call): the bytes of an OFFER answered 73.
+// 0: taken (the OFFER ends with 74 or 75 once loaded); else BULK's DONE result, which ends the OFFER.
+int bulk_committed(int owner, const char* name, const uint8_t* d, uint32_t n) {
+  card_up();
+  Pending* p = pend_of(owner);
+  if (!p || strcmp(p->name, name) || p->size != n) return kBad;   // no OFFER from this owner by that name and size
+  if (s_hold.on) return kFull;                                    // the last blob still waits for the load buffer
   uint8_t h[32];
-  lib::sha256(f, s_tx.size, h);
-  if (memcmp(h, s_tx.hash, 32)) { card_refuse(seq, owner, kHashBad); return; }
+  lib::sha256(d, n, h);
+  const Pending o = *p;
+  *p = Pending{};
+  if (memcmp(h, o.hash, 32)) { ++s_st.refused, s_st.last_refused = kHashBad; return kHashBad; }
   scx_header hd;
-  int c = check(f, s_tx.size, &hd);
-  if (c == kOk && strncmp(hd.name, s_tx.name, SCX_NAME_MAX)) c = kBad;
-  if (c != kOk) { card_refuse(seq, owner, c); return; }
+  int c = check(d, n, &hd);
+  if (c == kOk && strncmp(hd.name, o.name, SCX_NAME_MAX)) c = kBad;
+  if (c != kOk) { ++s_st.refused, s_st.last_refused = c; return c; }
+  uint8_t* f = s_buf[s_txbuf];   // the card core's own: never the control core's
+  memcpy(f, d, n);
+  ++s_st.uploads;
   char path[96];
   path_of(h, path, sizeof path);
   evict_card(h);
-  if (s_card->write_atomic(path, f, s_tx.size)) {
+  if (s_card->write_atomic(path, f, n)) {
     int i = idx_find(h);
     if (i < 0 && s_nidx < kIndexMax) i = s_nidx++;
     if (i >= 0) {
       Entry& e = s_idx[i];
       e = Entry{};
       memcpy(e.hash, h, 32);
-      e.size = s_tx.size;
-      memcpy(e.name, s_tx.name, sizeof e.name);
+      e.size = n;
+      memcpy(e.name, o.name, sizeof e.name);
       e.last = ++s_gen;
     }
     evict_card(h);
     write_index();
   } else {
-    log("code: %s not written to the card (loaded for this boot only)", s_tx.name);
+    log("code: %s not written to the card (loaded for this boot only)", o.name);
   }
-  const int buf = s_txbuf;
-  s_txbuf = 1 - s_txbuf;   // the received buffer becomes the load buffer
-  hand_over(seq, owner, h, s_tx.size, buf);
+  // handed over from card_poll, after BULK has queued its DONE: the box hears DONE 0 before the OFFER's 74 / 75
+  s_hold = Hold{true, o.seq, o.owner, {0}, n};
+  memcpy(s_hold.hash, h, 32);
+  if (!load_free()) ++s_st.waited;
+  return kOk;
 }
 }  // namespace
 
@@ -628,6 +640,7 @@ bool begin(void* arena, size_t arena_bytes, uint8_t* buf_a, uint8_t* buf_b, cons
   s_board = board;
   s_card = card;
   memset(s_unit_used, 0, sizeof s_unit_used);
+  bulk::set_kind(bulk::kKindCode, bulk::Kind{kMaxBlob, bulk_committed, nullptr, true});   // the upload after 73
   if (!protect(s_arena, arena_bytes, kProtRW)) return false;
   return true;
 }
@@ -663,12 +676,10 @@ int from_host(const uint8_t* m, int n) {
       answer_loaded(b[0], b[1], bl.name);
       return 0;
     }
-    case kChunk:
-      if (bn < 8 || bn > 7 + 128) { ++s_st.ops_bad; return -1; }
-      return 1;
-    case kCommit:
-      if (bn != 2) { ++s_st.ops_bad; return -1; }
-      return 1;
+    case kRetiredChunk:
+    case kRetiredCommit:   // retired 2026-11-29: the upload is BULK kind 1's
+      ++s_st.ops_bad;
+      return -1;
     case kDrop: {    // <owner> <name 8>
       char name[SCX_NAME_MAX + 1];
       if (bn != 9 || !name_from(b + 1, name)) { ++s_st.ops_bad; return -1; }
@@ -720,7 +731,7 @@ int take_answer(uint8_t* out, int cap) {
 // ================= card core =================
 bool card_can_take(const uint8_t* m, int n) {
   if (n < 7 || !is_code_op(m[6])) return true;
-  return (m[6] != kOffer && m[6] != kCommit) || load_free();
+  return m[6] != kOffer || (load_free() && !s_hold.on);
 }
 
 void card_op(const uint8_t* m, int n) {
@@ -729,15 +740,13 @@ void card_op(const uint8_t* m, int n) {
   const int bn = n - 8;
   switch (m[6]) {
     case kOffer: if (bn == 52) card_offer(b, bn); break;
-    case kChunk: card_chunk(b, bn); break;
-    case kCommit: if (bn == 2) card_commit(b); break;
     default: ++s_st.ops_bad;
   }
 }
 
 void card_hello() {
   card_up();
-  s_tx = Transfer{};
+  for (Pending& p : s_pend) p = Pending{};   // the session's OFFERs go with it (an upload taken is still loaded)
 }
 
 void card_poll() {
@@ -756,18 +765,15 @@ void card_poll() {
     }
   }
   if (s_idx_dirty) write_index();
-  // a transfer that went quiet before its end: asked again, three times a second apart
-  if (s_tx.on && s_tx.got < s_tx.size && now_ms() - s_tx.last_ms > 1000 && now_ms() - s_tx.asked_at > 1000 && s_tx.asks < 3) {
-    ++s_tx.asks;
-    want(s_tx.got);
-  }
+  if (s_hold.on && load_free()) hold_to_load();   // an upload taken (its DONE already queued)
   s_st.card_blobs = (uint32_t)s_nidx;
   s_st.card_bytes = idx_bytes();
 }
 
 void card_reboot_for_test() {
   s_card_up = false;
-  s_tx = Transfer{};
+  for (Pending& p : s_pend) p = Pending{};
+  s_hold = Hold{};
   s_ans_card.clear();
   s_req.clear();
   __atomic_store_n(&s_ready_full, 0u, __ATOMIC_RELEASE);
