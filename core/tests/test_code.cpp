@@ -1,5 +1,5 @@
-// core/tests/test_code.cpp - shipped code (core/code): the SCX checker's refusals, the code ops 33..36 through the
-// host link (OFFER, CHUNK, COMMIT, DROP; WANT, LOADED, REFUSED), the card cache (a temp folder as the card: the file by
+// core/tests/test_code.cpp - shipped code (core/code): the SCX checker's refusals, the code ops through the host link
+// (OFFER, DROP; SEND, LOADED, REFUSED; the upload as BULK kind 1, 34 / 35 retired), the card cache (a temp folder as the card: the file by
 // hash, the index, the cap's eviction, the crash mark), resuming a transfer, the name clash with a built-in.
 //
 // The blob's code runs only on AArch64 (make -C core test-aarch64: this suite under qemu-aarch64 user mode). There,
@@ -9,6 +9,7 @@
 // crash mark. Without SCX_TGAIN on AArch64 the test fails (a gate step that cannot run is a failure).
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cmath>
 #include <cstddef>
@@ -20,6 +21,7 @@
 #include <vector>
 
 #include "check.h"
+#include "bulk/bulk.h"
 #include "code/code.h"
 #include "code/loader.h"
 #include "dsp/dsp.h"
@@ -67,16 +69,29 @@ static std::string str8(const uint8_t* b) {
 
 // ---- the wire ----
 struct Ans { int op = -1, seq = -1, owner = -1, code = -1; uint32_t offset = 0; std::string name; };
-static Ans one(const std::vector<Bytes>& a) {
-  CHECK(a.size() == 1);
-  const Bytes& m = a[0];
+static Ans parse(const Bytes& m) {
   Ans r;
   r.op = m[6], r.seq = m[7], r.owner = m[8];
-  if (r.op == code::kWant) { CHECK(m.size() == 15); r.offset = get32(&m[9]); }
+  if (r.op == code::kSend) { CHECK(m.size() == 15); r.offset = get32(&m[9]); }
   else if (r.op == code::kLoaded) { CHECK(m.size() == 18); r.name = str8(&m[9]); }
   else if (r.op == code::kRefused) { CHECK(m.size() == 11); r.code = m[9]; }
+  else if (r.op == bulk::kWant) { CHECK(m.size() == 20); r.offset = get32(&m[9]); }
+  else if (r.op == bulk::kDone || r.op == bulk::kRefused) { CHECK(m.size() == 11); r.code = m[9]; }
   else CHECK(false);
   return r;
+}
+static Ans one(const std::vector<Bytes>& a) {
+  CHECK(a.size() == 1);
+  return a.empty() ? Ans{} : parse(a[0]);
+}
+static std::vector<Ans> all(const std::vector<Bytes>& a) {
+  std::vector<Ans> v;
+  for (const Bytes& m : a) v.push_back(parse(m));
+  return v;
+}
+static const Ans* find(const std::vector<Ans>& v, int op) {
+  for (const Ans& a : v) if (a.op == op) return &a;
+  return nullptr;
 }
 static Ans offer(int seq, int owner, const Bytes& blob, const char* name, int size = -1) {
   uint8_t h[32], p[40];
@@ -90,34 +105,65 @@ static Ans offer(int seq, int owner, const Bytes& blob, const char* name, int si
   send(b);
   return one(answers());
 }
-// CHUNKs from `from` up to `to` (112 raw bytes each); skip: a chunk offset left out (a gap)
-static std::vector<Bytes> chunks(int seq, int owner, const Bytes& blob, uint32_t from, uint32_t to, int64_t skip = -1) {
-  std::vector<Bytes> all;
+// the upload after 73 SEND: BULK OPEN up kind 1 with the hash (hash_of: the bytes the hash is taken of; null: none)
+static Ans bulk_open(int seq, int owner, uint32_t size, const char* name, const Bytes* hash_of) {
+  Bytes b = {bulk::kOpen, (uint8_t)seq, (uint8_t)owner, bulk::kUp, (uint8_t)bulk::kKindCode};
+  put32(b, size);
+  name8(b, name);
+  if (hash_of) {
+    uint8_t h[32], p[40];
+    lib::sha256(hash_of->data(), hash_of->size(), h);
+    int pn = kv::pack7(h, 32, p);
+    b.insert(b.end(), p, p + pn);
+  }
+  send(b);
+  return one(answers());
+}
+// BULK CHUNKs from `from` up to `to` (112 raw bytes each); skip: a chunk offset left out (a gap). Sent without the
+// answers when quiet (they stay queued for the next answers()).
+static std::vector<Bytes> chunks(int seq, int owner, const Bytes& blob, uint32_t from, uint32_t to, int64_t skip = -1,
+                                 bool quiet = false) {
+  std::vector<Bytes> got;
   for (uint32_t off = from; off < to; off += kv::kChunk) {
     if ((int64_t)off == skip) continue;
     uint32_t n = to - off < (uint32_t)kv::kChunk ? to - off : (uint32_t)kv::kChunk;
     uint8_t p[140];
     int pn = kv::pack7(blob.data() + off, (int)n, p);
-    Bytes b = {code::kChunk, (uint8_t)seq, (uint8_t)owner};
+    Bytes b = {bulk::kChunk, (uint8_t)seq, (uint8_t)owner};
     put32(b, off);
     b.insert(b.end(), p, p + pn);
     send(b);
+    if (quiet) continue;
     auto a = answers();
-    all.insert(all.end(), a.begin(), a.end());
+    got.insert(got.end(), a.begin(), a.end());
   }
-  return all;
+  return got;
 }
-static Ans commit(int seq, int owner) {
-  send({code::kCommit, (uint8_t)seq, (uint8_t)owner});
-  return one(answers());
+// BULK COMMIT: every answer it brings (6E DONE, and 74 / 75 for the OFFER once loaded; or 6C, 6F)
+static std::vector<Ans> commit(int seq, int owner) {
+  send({bulk::kCommit, (uint8_t)seq, (uint8_t)owner});
+  return all(answers());
 }
-// the whole transfer of a blob the Pi does not hold: OFFER -> WANT 0 -> CHUNKs -> COMMIT
+// the whole upload of a blob the Pi does not hold: OFFER -> 73 SEND -> BULK OPEN (with the hash) -> 6C WANT 0 ->
+// CHUNKs -> COMMIT -> 6E DONE 0 and the OFFER's 74 / 75 (the OFFER's seq). DONE non-zero: that, as op kDone.
 static Ans ship(int seq, int owner, const Bytes& blob, const char* name) {
   Ans w = offer(seq, owner, blob, name);
-  if (w.op != code::kWant) return w;
+  if (w.op != code::kSend) return w;
   CHECK(w.offset == 0 && w.seq == seq && w.owner == owner);
-  CHECK(chunks(seq, owner, blob, 0, (uint32_t)blob.size()).empty());
-  return commit(seq, owner);
+  const int bs = seq ^ 0x40;   // the upload's own seq (7-bit)
+  Ans o = bulk_open(bs, owner, (uint32_t)blob.size(), name, &blob);
+  CHECK(o.op == bulk::kWant && o.offset == 0);
+  CHECK(chunks(bs, owner, blob, 0, (uint32_t)blob.size()).empty());
+  auto v = commit(bs, owner);
+  const Ans* d = find(v, bulk::kDone);
+  CHECK(d && d->seq == bs);
+  if (!d) return Ans{};
+  if (d->code) { CHECK(v.size() == 1); return *d; }   // non-zero: the OFFER ends there, no 75
+  CHECK(v.size() == 2);
+  const Ans* l = find(v, code::kLoaded);
+  if (!l) l = find(v, code::kRefused);
+  CHECK(l && l->seq == seq && l->owner == owner);
+  return l ? *l : Ans{};
 }
 
 // ---- synthetic blobs: a valid header and tables around an image of zeros (never run) ----
@@ -256,75 +302,149 @@ static void test_wire() {
   CHECK(r.op == code::kRefused && r.code == code::kClash);
   CHECK(code::stats().fast >= 1);
 
-  // the name offered must be the blob's
+  // the name offered must be the blob's: DONE 5, and the OFFER ends there (no 75)
   Synth s2;
   s2.name = "SYNB";
   s2.fill = 2;
   Bytes b2 = synth(s2);
-  CHECK(offer(3, 7, b2, "OTHER").op == code::kWant);
-  CHECK(chunks(3, 7, b2, 0, (uint32_t)b2.size()).empty());
-  r = commit(3, 7);
-  CHECK(r.op == code::kRefused && r.code == code::kBad);
+  r = ship(3, 7, b2, "OTHER");
+  CHECK(r.op == bulk::kDone && r.code == code::kBad);
+  CHECK(code::stats().sends >= 1);
 
-  // a hash that does not match the bytes: 10
-  CHECK(offer(4, 7, b2, "SYNB").op == code::kWant);
+  // a hash that does not match the bytes: BULK checks the OPEN's (6F 10); bytes whose hash is not the OFFER's: DONE 10
+  CHECK(offer(4, 7, b2, "SYNB").op == code::kSend);
   Bytes wrong = b2;
   wrong[100] ^= 0x55;
-  CHECK(chunks(4, 7, wrong, 0, (uint32_t)wrong.size()).empty());
-  r = commit(4, 7);
-  CHECK(r.op == code::kRefused && r.code == code::kHashBad);
+  CHECK(bulk_open(104, 7, (uint32_t)b2.size(), "SYNB", &b2).op == bulk::kWant);
+  CHECK(chunks(104, 7, wrong, 0, (uint32_t)wrong.size()).empty());
+  auto v = commit(104, 7);
+  CHECK(v.size() == 1 && v[0].op == bulk::kRefused && v[0].code == bulk::kHashBad);
+  CHECK(offer(5, 7, b2, "SYNB").op == code::kSend);
+  CHECK(bulk_open(105, 7, (uint32_t)b2.size(), "SYNB", &wrong).op == bulk::kWant);
+  CHECK(chunks(105, 7, wrong, 0, (uint32_t)wrong.size()).empty());
+  v = commit(105, 7);
+  CHECK(v.size() == 1 && v[0].op == bulk::kDone && v[0].code == code::kHashBad);
   CHECK(!exists("/.rytm/code/" + hexhash(b2) + ".scx") && !exists("/.rytm/code/" + hexhash(wrong) + ".scx"));
 
-  // an import the engine does not export: 11, after the transfer
+  // the upload's OPEN without the hash: refused 5 by BULK (kind 1 needs it)
+  CHECK(offer(6, 7, b2, "SYNB").op == code::kSend);
+  r = bulk_open(106, 7, (uint32_t)b2.size(), "SYNB", nullptr);
+  CHECK(r.op == bulk::kRefused && r.code == bulk::kBad);
+  // an upload with no OFFER behind it (another owner), or not the OFFER's size: DONE 5
+  r = bulk_open(107, 8, (uint32_t)b2.size(), "SYNB", &b2);
+  CHECK(r.op == bulk::kWant);
+  CHECK(chunks(107, 8, b2, 0, (uint32_t)b2.size()).empty());
+  v = commit(107, 8);
+  CHECK(v.size() == 1 && v[0].op == bulk::kDone && v[0].code == code::kBad);
+  Bytes longer = b2;
+  longer.push_back(0);
+  CHECK(bulk_open(108, 7, (uint32_t)longer.size(), "SYNB", &longer).op == bulk::kWant);
+  CHECK(chunks(108, 7, longer, 0, (uint32_t)longer.size()).empty());
+  v = commit(108, 7);
+  CHECK(v.size() == 1 && v[0].op == bulk::kDone && v[0].code == code::kBad);
+
+  // an import the engine does not export: DONE 11, after the transfer
   Synth s3;
   s3.name = "SYNC";
   s3.imports = {{scx_hash("fopen"), 40}};
   Bytes b3 = synth(s3);
-  r = ship(5, 7, b3, "SYNC");
-  CHECK(r.op == code::kRefused && r.code == code::kImport);
+  r = ship(9, 7, b3, "SYNC");
+  CHECK(r.op == bulk::kDone && r.code == code::kImport);
 
   // too big for a blob: 3, at the offer
-  r = offer(6, 7, b3, "SYNC", (int)code::kMaxBlob + 1);
+  r = offer(10, 7, b3, "SYNC", (int)code::kMaxBlob + 1);
   CHECK(r.op == code::kRefused && r.code == code::kFull);
 
-  // a gap asks from where it stopped; a repeat is ignored; COMMIT before the end asks again; a resume after a new
-  // OFFER of the same blob in the same session; then the end
+  // BULK's gap, repeat, early COMMIT and resume: the OFFER again answers 73, the same OPEN resumes from where it is;
+  // the OFFER's answer carries the last OFFER's seq
   Synth s4;
   s4.name = "DELAY";
   s4.image = 2000;
   s4.fill = 4;
   Bytes b4 = synth(s4);
-  CHECK(offer(7, 7, b4, "DELAY").op == code::kWant);
-  auto ga = chunks(7, 7, b4, 0, 560, 336);   // 0, 112, 224, (336 left out), 448
-  CHECK(ga.size() == 1);
-  Bytes w = ga[0];
-  CHECK(w[6] == code::kWant && get32(&w[9]) == 336);
-  CHECK(chunks(7, 7, b4, 112, 224).empty());   // a repeat
-  r = commit(7, 7);
-  CHECK(r.op == code::kWant && r.offset == 336);
-  r = offer(8, 7, b4, "DELAY");
-  CHECK(r.op == code::kWant && r.offset == 336 && r.seq == 8);
-  CHECK(chunks(8, 7, b4, 336, (uint32_t)b4.size()).empty());
-  r = commit(8, 7);
-  CHECK(r.op == code::kRefused && r.code == code::kClash);   // landed (and on the card); the name is a built-in's
-  // a HELLO drops a transfer under way: CHUNKs then go nowhere, COMMIT is refused
+  CHECK(offer(11, 7, b4, "DELAY").op == code::kSend);
+  CHECK(bulk_open(111, 7, (uint32_t)b4.size(), "DELAY", &b4).op == bulk::kWant);
+  auto ga = all(chunks(111, 7, b4, 0, 560, 336));   // 0, 112, 224, (336 left out), 448
+  CHECK(ga.size() == 1 && ga[0].op == bulk::kWant && ga[0].offset == 336);
+  CHECK(chunks(111, 7, b4, 112, 224).empty());   // a repeat
+  v = commit(111, 7);
+  CHECK(v.size() == 1 && v[0].op == bulk::kWant && v[0].offset == 336);
+  r = offer(12, 7, b4, "DELAY");
+  CHECK(r.op == code::kSend && r.seq == 12);
+  r = bulk_open(112, 7, (uint32_t)b4.size(), "DELAY", &b4);
+  CHECK(r.op == bulk::kWant && r.offset == 336 && r.seq == 112);
+  CHECK(chunks(112, 7, b4, 336, (uint32_t)b4.size()).empty());
+  v = commit(112, 7);
+  CHECK(v.size() == 2 && find(v, bulk::kDone) && find(v, bulk::kDone)->code == 0);
+  CHECK(find(v, code::kRefused) && find(v, code::kRefused)->code == code::kClash && find(v, code::kRefused)->seq == 12);
+  CHECK(exists("/.rytm/code/" + hexhash(b4) + ".scx"));   // landed (and on the card); the name is a built-in's
+
+  // a HELLO between the OFFER and the upload: the OFFER is forgotten, the upload's DONE is 5
   Synth s5;
   s5.name = "SYNE";
   s5.fill = 5;
   Bytes b5 = synth(s5);
-  CHECK(offer(9, 7, b5, "SYNE").op == code::kWant);
+  CHECK(offer(13, 7, b5, "SYNE").op == code::kSend);
   send({0x00, 0, 0, 0, 0, 1});
   answers();
-  CHECK(chunks(9, 7, b5, 0, (uint32_t)b5.size()).empty());
-  r = commit(9, 7);
-  CHECK(r.op == code::kRefused && r.code == code::kBad);
-  // malformed ops are dropped and counted
+  CHECK(bulk_open(113, 7, (uint32_t)b5.size(), "SYNE", &b5).op == bulk::kWant);
+  CHECK(chunks(113, 7, b5, 0, (uint32_t)b5.size()).empty());
+  v = commit(113, 7);
+  CHECK(v.size() == 1 && v[0].op == bulk::kDone && v[0].code == code::kBad);
+
+  // the load buffer still the control core's when the upload commits (an OFFER the card held, read in the same card
+  // step): the upload waits on the card core and is loaded next; both OFFERs answered
+  Synth s7;
+  s7.name = "DELAY";
+  s7.fill = 7;
+  Bytes b7 = synth(s7);
+  CHECK(offer(14, 7, b7, "DELAY").op == code::kSend);
+  CHECK(bulk_open(114, 7, (uint32_t)b7.size(), "DELAY", &b7).op == bulk::kWant);
+  CHECK(chunks(114, 7, b7, 0, (uint32_t)b7.size()).empty());
+  const uint32_t up0 = code::stats().uploads;
+  {
+    uint8_t h[32], p[40];
+    lib::sha256(ba.data(), ba.size(), h);
+    Bytes o = {code::kOffer, 15, 6};   // owner 6 offers ba (on the card): the fast path takes the load buffer
+    o.insert(o.end(), p, p + kv::pack7(h, 32, p));
+    put32(o, (uint32_t)ba.size());
+    name8(o, "DELAY");
+    send(o);
+  }
+  send({bulk::kCommit, 114, 7});
+  v = all(answers());
+  CHECK(v.size() == 3 && code::stats().uploads == up0 + 1);
+  int clashes = 0;
+  for (const Ans& x : v) clashes += x.op == code::kRefused && x.code == code::kClash && (x.seq == 14 || x.seq == 15);
+  CHECK(clashes == 2 && find(v, bulk::kDone) && find(v, bulk::kDone)->code == 0);
+
+  // code's own 34 CHUNK / 35 COMMIT are retired: dropped and counted, nothing answered
   uint32_t bad = code::stats().ops_bad;
+  send({code::kRetiredChunk, 1, 7, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8});
+  send({code::kRetiredCommit, 1, 7});
+  CHECK(answers().empty() && code::stats().ops_bad == bad + 2);
+  // malformed ops are dropped and counted
+  bad = code::stats().ops_bad;
   send({code::kOffer, 1, 7, 0});
   CHECK(answers().size() == 1);   // OFFER too short: refused 5
   send({code::kDrop, 7, 'N', 'O', 'P', 'E', 0, 0, 0, 0});
   CHECK(answers().empty());
   CHECK(code::stats().ops_bad > bad);
+
+  // the card cannot be written: the blob is still loaded (refused here by its name, after the load's checks)
+  if (geteuid() != 0) {
+    Synth s8;
+    s8.name = "DELAY";
+    s8.fill = 8;
+    Bytes b8 = synth(s8);
+    const std::string dir = g_card + "/.rytm/code";
+    CHECK(chmod(dir.c_str(), 0555) == 0);
+    r = ship(16, 7, b8, "DELAY");
+    CHECK(chmod(dir.c_str(), 0755) == 0);
+    CHECK(r.op == code::kRefused && r.code == code::kClash && !exists("/.rytm/code/" + hexhash(b8) + ".scx"));
+  } else {
+    printf("test_code: card-write failure not run (root ignores the folder's mode)\n");
+  }
 
   // the cache's cap: the oldest offered goes first, never one offered this boot
   code::card_reboot_for_test();       // a new boot: everything on the card is from before it
@@ -454,9 +574,9 @@ static void test_tgain(const Bytes& tg) {
   settle();
   CHECK(code::loaded() == 0 && dsp::library_size() == lib0 && code::stats().unloaded >= 1);
   // offered again: the card holds it, loaded without a transfer
-  uint32_t from_card = code::stats().from_card, chunks0 = code::stats().chunks;
+  uint32_t from_card = code::stats().from_card, sends0 = code::stats().sends;
   r = offer(30, 9, tg, "TGAIN");
-  CHECK(r.op == code::kLoaded && code::stats().from_card == from_card + 1 && code::stats().chunks == chunks0);
+  CHECK(r.op == code::kLoaded && code::stats().from_card == from_card + 1 && code::stats().sends == sends0);
   CHECK(place(31, 9, 0x7F, "TGAIN") >= 0);
   // the companion's HELLO: the slots freed, the owner forgotten (blob still loaded); PLACE needs a new OFFER
   send({0x00, 0, 0, 0, 0, 1});
@@ -642,6 +762,8 @@ int main() {
   uint8_t* arena = (uint8_t*)(((uintptr_t)raw + code::kUnit - 1) & ~(uintptr_t)(code::kUnit - 1));
   static uint8_t buf_a[code::kMaxBlob], buf_b[code::kMaxBlob];
   CHECK(!code::begin(arena + 1, arena_n, buf_a, buf_b, &kBoard));
+  static uint8_t bulk_buf[code::kMaxBlob];   // the upload's (core/bulk): code registers kind 1 at begin
+  CHECK(bulk::begin(bulk_buf, sizeof bulk_buf));
   CHECK(code::begin(arena, arena_n, buf_a, buf_b, &kBoard));
   send({0x00, 0, 0, 0, 0, 1});   // the companion's HELLO
   answers();

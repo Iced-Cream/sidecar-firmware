@@ -1,8 +1,9 @@
 // core/bulk/bulk.h - the generic bulk transfer (port step S8n, decided 2026-11-29: design-s8n-bundle-pi-service): a box's
 // mod moves a whole blob of bytes to the Pi or takes one back, in chunks, resumable, over host-link 51 STORE. Code
 // shipping's chunked transport (core/code: OFFER / CHUNK / COMMIT, WANT) generalised: the Pi knows nothing about the
-// bytes; a "kind" names who takes them (kind 0, the box project: the bundle service). Code shipping keeps its own ops
-// for now and may move onto these as a kind later (its OFFER stays the hash-first fast path).
+// bytes; a "kind" names who takes them (kind 0, the box project: the bundle service; kind 1, a shipped code blob the Pi
+// lacks after code's 33 OFFER answered 73 SEND: core/code, since 2026-11-29, which retired code's own 34 CHUNK / 35
+// COMMIT; its OFFER stays the hash-first fast path).
 //
 // Host link (51, version 1; all bytes 7-bit; 32-bit values as 5 bytes, as core/code; names upper case ASCII, NUL padded
 // to 8; a SHA-256 as 37 bytes 7-in-8):
@@ -16,8 +17,8 @@
 //   Pi -> box  6C WANT    <seq> <owner> <offset 5> <size 5>   up: send CHUNKs from offset; down: size the bytes there are
 //              6D CHUNK   <seq> <owner> <offset 5> <data: up to 112 bytes 7-in-8>   down: the bytes at offset
 //              6E DONE    <seq> <owner> <result>              up: the kind took the bytes (0) or its own code (1..127)
-//              6F REFUSED <seq> <owner> <code>                3 full (too big, busy), 5 bad, 6 no such kind / name,
-//                                                             10 hash mismatch
+//              6F REFUSED <seq> <owner> <code>                3 full (too big, busy), 5 bad (also: no hash for a kind
+//                                                             that needs one), 6 no such kind / name, 10 hash mismatch
 // One transfer at a time (the bulk buffer); a new OPEN from the same owner replaces its transfer, from another owner
 // while one is under way is refused 3 (busy) until it ends or stalls (kStallMs without a CHUNK). The link's HELLO ends
 // a transfer. An OPEN up with the same kind, name, size and hash as the transfer under way resumes it (6C from what
@@ -36,6 +37,8 @@ enum Op : uint8_t { kOpen = 0x2C, kChunk = 0x2D, kCommit = 0x2E, kClose = 0x2F,
 enum Code : uint8_t { kOk = 0, kFull = 3, kBad = 5, kUnknown = 6, kHashBad = 10 };
 enum Dir : uint8_t { kUp = 0, kDown = 1 };
 constexpr int kKinds = 8;
+constexpr int kKindBoxProject = 0;   // core/bundle/service
+constexpr int kKindCode = 1;         // core/code: a blob after 73 SEND (the OPEN must carry its SHA-256)
 constexpr uint32_t kStallMs = 5000;
 constexpr int kNameMax = 8;
 
@@ -47,6 +50,7 @@ struct Kind {
   int (*committed)(int owner, const char* name, const uint8_t* d, uint32_t n);
   // down: the bytes for name (valid until the transfer ends); false: no such thing (refused 6)
   bool (*source)(int owner, const char* name, const uint8_t** d, uint32_t* n);
+  bool need_hash;   // an OPEN up without the SHA-256 is refused 5
 };
 bool set_kind(int kind, const Kind& k);   // boot (or a test); false: kind out of range
 

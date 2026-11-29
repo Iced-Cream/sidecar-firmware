@@ -156,6 +156,10 @@ int main() {
   CHECK(refused(open(9, 4, 0, 0, 10, "proj"), bulk::kBad));        // a name in lower case
   CHECK(refused(open(9, 4, 2, 0, 10, "X"), bulk::kBad));           // no such direction
   CHECK(refused(open(9, 4, 1, 0, 0, "NONE"), bulk::kUnknown));     // nothing of that name to take
+  CHECK(bulk::set_kind(1, bulk::Kind{40000, up, nullptr, true}));  // a kind that needs the hash (core/code's)
+  CHECK(refused(open(9, 4, 0, 1, 10, "X"), bulk::kBad));           // ... refused without one
+  CHECK(send(open(9, 4, 0, 1, 10, "X", sha)) == 1 && answers()[0].op == bulk::kWant);   // ... taken with one
+  CHECK(send(two(bulk::kClose, 9, 4)) == 1 && !bulk::stats().on);
   CHECK(refused(two(bulk::kCommit, 9, 4), bulk::kBad));            // nothing under way
   CHECK(send(open(9, 4, 0, 0, 10, "X")) == 1);                     // busy: another owner is refused 3 ...
   answers();
