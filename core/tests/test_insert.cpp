@@ -639,13 +639,13 @@ int main() {
     CHECK(ins::control.type[2][0] == ins::kFilter && ins::control.play[2][0][0] == 80 && ins::param(2, 0, 0) == 80);
     ins::lock(2, 0, 0, 30);
     CHECK(ins::control.play[2][0][0] == 30 && ins::locked(2, 0, 0) == 30);
-    ins::lfo_offset(2, 0, 0, 10);
+    ins::mod_offset(2, 0, 0, 10);
     CHECK(ins::control.play[2][0][0] == 40);
     ins::lock(2, 0, 0, -1);
     CHECK(ins::control.play[2][0][0] == 90);
-    ins::lfo_offset(2, 0, 0, 100);
+    ins::mod_offset(2, 0, 0, 100);
     CHECK(ins::control.play[2][0][0] == 127);
-    ins::lfo_offset(2, 0, 0, 0);
+    ins::mod_offset(2, 0, 0, 0);
     char b[400], t[16];
     ins::value_text(ins::kFilter, 0, 72, t, sizeof t);
     CHECK(!strcmp(t, "1.0K"));
@@ -851,9 +851,9 @@ int main() {
     ins::set_eq(2, 0, 90);
     CHECK(ins::eq_on(2) && ins::eq_any_on() && ins::any_on() && ins::eq_playing(2, 0) == 90);
     CHECK(ins::control.peq[2][0] == 90);
-    ins::eq_lfo_offset(2, 0, -20);
+    ins::eq_mod_offset(2, 0, -20);
     CHECK(ins::eq_param(2, 0) == 90 && ins::eq_playing(2, 0) == 70 && ins::control.peq[2][0] == 70);
-    ins::eq_lfo_offset(2, 0, 0);
+    ins::eq_mod_offset(2, 0, 0);
     ins::set_eq(2, 2, 100);   // a shelf: stored as the knob less 64, so flat is a zero
     CHECK(ins::control.peq[2][2] == 36 && ins::eq_param(2, 2) == 100);
     ins::set_eq(2, 2, 64);
@@ -882,14 +882,15 @@ int main() {
     CHECK(ins::command("ins=V3:eq:nope:1", o, sizeof o) && strstr(o, "ins=") && ins::eq_param(2, 0) == 0);
     CHECK(ins::command("ins", o, sizeof o));
     CHECK(strstr(o, "B1") && strstr(o, "/EQ"));   // the bare dump says which chains have one
-    // the LFO: targets I1..I8 / B1..B3 now carry 12 params, 8..11 the post EQ
-    CHECK(lfo::params_of(lfo::kTIns + 2) == 8 + ins::kEqParams);
+    // the LFO: targets I1..I8 / B1..B3 carry 18 params, 8..11 the post EQ, 12..17 the SIDECHAIN (0.5.0)
+    CHECK(lfo::params_of(lfo::kTIns + 2) == 8 + ins::kEqParams + sc::kParams);
     char nb[16];
     CHECK(!strcmp(lfo::param_name(lfo::kTIns + 2, 8, nb, sizeof nb), "QHPF"));
     CHECK(!strcmp(lfo::param_name(lfo::kTIns + 2, 11, nb, sizeof nb), "QHIG"));
     CHECK(lfo::command("lfo=1:tgt:I3", o, sizeof o) && lfo::command("lfo=1:par:9", o, sizeof o));
-    CHECK(lfo::command("lfo=1:par:12", o, sizeof o));   // clamped to the target's last
-    CHECK(lfo::get(0).param == 8 + ins::kEqParams - 1);
+    CHECK(lfo::command("lfo=1:par:12", o, sizeof o) && lfo::get(0).param == 12);   // the SIDECHAIN's first (0.5.0)
+    CHECK(lfo::command("lfo=1:par:30", o, sizeof o));   // clamped to the target's last
+    CHECK(lfo::get(0).param == 8 + ins::kEqParams + sc::kParams - 1);
     CHECK(lfo::command("lfo=1:off", o, sizeof o));
     // /status: "peq" (set) and "peql" (playing) per chain
     ins::set_eq(0, 0, 55);
@@ -897,6 +898,101 @@ int main() {
     int n = ins::json(js, sizeof js);
     CHECK(n > 0 && n < (int)sizeof js);
     CHECK(strstr(js, "\"peq\":[55,0,64,64]") && strstr(js, "\"peql\":[55,0,64,64]"));
+    ins::reset();
+  }
+  // ---- sfx-basewidth (0.5.0): HPF / LPF as BASE / WIDTH (the Rytm's SEND FX 1 / 2 knobs G / H; the web, the console)
+  {
+    ins::reset();
+    const int c = ins::kBus0;
+    int b, w;
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 0 && w == 127);   // flat: BASE 0, full WIDTH - both filters off
+    ins::set_eq_bw(c, 0, 127);
+    CHECK(!ins::eq_on(c) && ins::control.peq[c][0] == 0 && ins::control.peq[c][1] == 0);   // passes bit for bit (peq 0)
+    ins::set_eq_bw(c, 40, 50);   // HPF 40, LPF 127 - 90 = 37 (the band's top 50 steps above BASE)
+    CHECK(ins::eq_param(c, 0) == 40 && ins::eq_param(c, 1) == 37);
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 40 && w == 50);
+    ins::set_eq_bw(c, 40, 100);   // past the top: the LPF off, the WIDTH kept while it still gives that
+    CHECK(ins::eq_param(c, 1) == 0);
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 40 && w == 100);
+    ins::set_eq_bw(c, 30, 100);   // BASE moves the band, WIDTH stays
+    ins::eq_bw(c, &b, &w);
+    CHECK(ins::eq_param(c, 0) == 30 && ins::eq_param(c, 1) == 0 && b == 30 && w == 100);
+    ins::set_eq_bw(c, 30, 60);
+    CHECK(ins::eq_param(c, 1) == 37);
+    ins::set_eq(c, 1, 20);   // the LPF as itself: WIDTH follows it (127 - 30 - 20)
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 30 && w == 77);
+    ins::set_eq(c, 1, 0);   // the LPF off by itself: full WIDTH
+    ins::eq_bw(c, &b, &w);
+    CHECK(w == 127);
+    ins::set_eq(c, 0, 100), ins::set_eq(c, 1, 60);   // a band closed from both sides: the nearest, WIDTH 0
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 100 && w == 0);
+    int bad = 0;
+    for (int bs = 0; bs < 128; ++bs)   // every BASE / WIDTH reads back as set (the whole 128 x 128)
+      for (int wd = 0; wd < 128; ++wd) {
+        ins::set_eq_bw(c, bs, wd);
+        ins::eq_bw(c, &b, &w);
+        if (b != bs || w != wd || ins::eq_param(c, 0) != bs || ins::eq_param(c, 1) != (bs + wd >= 127 ? 0 : 127 - bs - wd)) ++bad;
+      }
+    CHECK(bad == 0);
+    // the edges, spelled out: BASE + WIDTH 126 leaves the LPF at its top step (1, ~18.9 kHz), 127 and up is off
+    ins::set_eq_bw(c, 0, 126);
+    CHECK(ins::eq_param(c, 1) == 1 && ins::eq_on(c));
+    ins::set_eq_bw(c, 0, 127);
+    CHECK(ins::eq_param(c, 1) == 0 && !ins::eq_on(c));
+    ins::set_eq_bw(c, 60, 66);
+    CHECK(ins::eq_param(c, 1) == 1);
+    ins::set_eq_bw(c, 60, 67);
+    CHECK(ins::eq_param(c, 1) == 0);
+    ins::set_eq_bw(c, 60, 68);
+    CHECK(ins::eq_param(c, 1) == 0);
+    ins::set_eq_bw(c, 127, 0);
+    CHECK(ins::eq_param(c, 0) == 127 && ins::eq_param(c, 1) == 0);
+    ins::set_eq_bw(c, 127, 127);
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 127 && w == 127);
+    ins::set_eq_bw(c, -5, 300);
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 0 && w == 127);   // clamped
+    // review 1: the WIDTH past the top is remembered only from a BASE / WIDTH edit. Any other write of the HPF or LPF
+    // (the INSERT page's EQ view, the console's hpf / lpf, a kit file's PEQ line, a reset) forgets it, so the same
+    // HPF / LPF always reads as the same WIDTH, whatever came before.
+    ins::set_eq_bw(c, 40, 100);
+    ins::reset();
+    ins::set_eq(c, 0, 40);   // as a kit file "PEQ B1 40 0" loads
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 40 && w == 127);
+    ins::set_eq_bw(c, 40, 100);
+    ins::set_eq(c, 0, 40);   // the same HPF written from the EQ view
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 40 && w == 127);
+    ins::set_eq_bw(c, 40, 100);
+    ins::set_eq(c, 0, 30);   // BASE moved from the EQ view: WIDTH is what the filters give (LPF off: 127)
+    ins::eq_bw(c, &b, &w);
+    CHECK(b == 30 && w == 127);
+    ins::set_eq_bw(c, 40, 100);
+    ins::set_eq(c, 2, 70);   // a shelf is not the band: the WIDTH is kept
+    ins::eq_bw(c, &b, &w);
+    CHECK(w == 100);
+    // the frequencies: the LPF at BASE + WIDTH sits within 0.03 octave of where the HPF would at that step
+    char t1[16], t2[16];
+    ins::set_eq_bw(c, 50, 20);
+    ins::eq_value_text(0, 70, t1, sizeof t1);
+    ins::eq_value_text(1, ins::eq_param(c, 1), t2, sizeof t2);
+    printf("sfx-basewidth: BASE 50 WIDTH 20 = HPF %d LPF %d; the LPF reads %s, an HPF at step 70 %s\n", ins::eq_param(c, 0),
+           ins::eq_param(c, 1), t2, t1);
+    char o[300];
+    ins::reset();
+    CHECK(ins::command("ins=b2:eq:base:40", o, sizeof o) && ins::eq_param(c + 1, 0) == 40 && ins::eq_param(c + 1, 1) == 0 &&
+          strstr(o, "BASE 40 WIDTH 127"));
+    CHECK(ins::command("ins=b2:eq:width:30", o, sizeof o) && ins::eq_param(c + 1, 1) == 57 && strstr(o, "BASE 40 WIDTH 30"));
+    CHECK(ins::command("ins=b2:eq:width:x", o, sizeof o) && strstr(o, "ins=") && ins::eq_param(c + 1, 1) == 57);
+    static char js[8192];
+    CHECK(ins::json(js, sizeof js) > 0 && strstr(js, "\"bw\":[40,30]") && strstr(js, "\"bw\":[0,127]"));
     ins::reset();
   }
   // ---- the remote INSERT page: listed once a chain is set (or the Rytm names a Sidecar track), drawn from the values
@@ -911,6 +1007,15 @@ int main() {
     ui::ins_page_set(false, 0, 0, 0);
     ui::Canvas c;
     CHECK(ui::remote_render(6 + k, 0, nullptr, c));
+    {   // SD on the Rytm's own synth (33: machine 7F): its footer fits the screen (check.h's TEXT-FIT at exit)
+      std::vector<uint8_t> m = {0xF0, 0x7D, 0x52, 0x54, 0x33, 1, 0, 12};
+      for (int t = 0; t < 12; ++t) m.push_back(t == 1 ? 0x7F : 46), m.push_back(t == 1 ? 0x7F : 0x48);
+      m.push_back(0xF7);
+      ui::remote_sysex(m.data(), (int)m.size());
+      ui::ins_page_set(false, 0, 0, 1);
+      CHECK(ui::remote_render(6 + k, 0, nullptr, c));
+      ui::ins_page_set(false, 0, 0, 0);
+    }
     ui::extra_page(k).enc(0, 5, false);   // A: CUT +5
     CHECK(ins::param(0, 0, 0) == 85);
     ui::extra_page(k).enc(5, 1, false);   // F: TYPE +1 -> CRUSH (its defaults)
@@ -929,7 +1034,7 @@ int main() {
     ui::extra_page(k).enc(0, 2, false);
     CHECK(out::control.route[0] == out::kPost);
     ui::extra_page(k).enc(1, -10, false), ui::extra_page(k).enc(2, 20, false);
-    CHECK(out::param(0, 0) == 90 && out::control.pan[0] == 84);
+    CHECK(out::param(0, 0) == 90 && out::control.pan[0] == 64 + 20 - ui::kDetentCounts);   // (0.5.0: PAN leaves its centre past the detent)
     ui::extra_page(k).enc(4, 5, false);   // E DEC: only for DSP SAMPLE (none here): unchanged
     CHECK(out::param(0, 3) == 0);
     CHECK(ui::remote_render(6 + k, 0, nullptr, c));
@@ -951,7 +1056,17 @@ int main() {
       ui::extra_page(k).enc(0, 2, false);   // A: in the OUT view the voice's route; on the TRACK / BUS views a slot's param
       if (from < 2) CHECK(out::control.route[0] == out::kPost);   // (track 0, the Rytm's selection, not the picked 4)
       else CHECK(out::control.route[0] == 0);                      // page 2: the TRACK view
-      CHECK(ui::extra_page(k).key(0x45) == (from < 2));            // NO leaves the OUT view, then not the page's
+      // nav044 (0.4.4, the user: UP + AMP's first NO went to the TRACK view): the OUT view UP + AMP opened is that
+      // shortcut's top, so NO is not the page's (it leaves); then UP + FX opens INSERT on its TRACK view again
+      CHECK(!ui::extra_page(k).key(0x45));
+      if (from < 2) {
+        ui::remote_reset();
+        const uint8_t m2[] = {0xF0, 0x7D, 0x52, 0x54, 0x30, 1, 2, 1, 0, 0xF7};
+        ui::remote_sysex(m2, (int)sizeof m2);
+        out::reset();
+        ui::extra_page(k).enc(0, 2, false);
+        CHECK(out::control.route[0] == 0);           // the TRACK view: A a slot's param, not the route
+      }
     }
     out::reset();
     ins::reset();
@@ -974,7 +1089,7 @@ int main() {
     CHECK(ui::extra_page(k).key(0x41));   // RIGHT: the EQ view
     ui::extra_page(k).enc(0, 40, false);
     ui::extra_page(k).enc(2, 30, false);
-    CHECK(ins::eq_param(0, 0) == 40 && ins::eq_param(0, 2) == 94);
+    CHECK(ins::eq_param(0, 0) == 40 && ins::eq_param(0, 2) == 94 - ui::kDetentCounts);   // (0.5.0: LOW leaves its flat 64 past the detent)
     ui::extra_page(k).enc(1, 10, true);   // FUNC: by 8
     CHECK(ins::eq_param(0, 1) == 80);
     CHECK(ui::remote_render(6 + k, 0, nullptr, c));
@@ -1016,9 +1131,10 @@ int main() {
   // ---- ux1027 (the user, 2026-10-27): UP + FX / UP + AMP's page replaces the Rytm's screen, as the SRC view does - no
   // LEFT / RIGHT siblings (RIGHT the EQ view, LEFT back out of it, nothing more); the same UP + key again leaves it
   {
-    static int closes = 0;
+    static int closes = 0, down_caught = -1;   // down_caught: DOWN (0x43) in the last key mask (37), -1 none sent
     hooks.to_rytm = [](const uint8_t* d, int len) {
       if (len >= 9 && d[4] == 0x3A && d[7] == 0) ++closes;
+      if (len >= 6 + 3 + 0x43 / 7 + 2 && d[4] == 0x37) down_caught = d[6 + 3 + 0x43 / 7] >> (0x43 % 7) & 1;
     };
     ins::reset();
     ins::set_type(0, 0, ins::kFilter);
@@ -1032,6 +1148,16 @@ int main() {
     auto on = [](const char* t) { return ui::remote_page_title() && !strcmp(ui::remote_page_title(), t); };
     rytm(0x30, 2, 1, 0);   // UP + FX on the stock screen
     CHECK(on("INSERT"));
+    // t050-d (the owner, 2026-11-14: "insert eq and then the down key does nothing"): the page stands alone, so DOWN is
+    // the Rytm's (updown044) until the EQ view, which names it in its key mask; else the SIDECHAIN view never opens
+    ui::remote_tick(1000);
+    CHECK(down_caught == 0);
+    key(0x41), ui::remote_tick(1100);   // RIGHT: the EQ view
+    CHECK(down_caught == 1);
+    key(0x43), ui::remote_tick(1200);   // DOWN: SIDECHAIN, DOWN still the page's (DOWN again: back)
+    CHECK(down_caught == 1);
+    key(0x43), key(0x40), ui::remote_tick(1300);   // back to EQ, LEFT out of it: the Rytm's again
+    CHECK(down_caught == 0);
     for (int c : {0x40, 0x40, 0x41, 0x41, 0x41, 0x43, 0x84, 0x40, 0x40}) {   // RIGHT: EQ; again nothing; LEFT: out
       key(c);
       CHECK(on("INSERT"));
@@ -1064,14 +1190,21 @@ int main() {
       CHECK(out::control.route[0] == out::kPost);
       out::reset();
     }
-    key(0x45), key(0x45);   // NO: back to TRACK, then where UP + AMP came from (the stock screen)
+    key(0x45);   // nav044: NO on UP + AMP's OUT view leaves at once (it went to the TRACK view first)
     CHECK(closes == 1);
     rytm(0x30, 0, 0, 3);
-    // review 3: the page byte is forgotten at any other page change - UP + FX, UP + LFO over it, NO back to INSERT:
-    // UP + FX there goes to INSERT (it is there), no leave; again: leaves
+    // nav044: UP + FX, UP + LFO over it: NO leaves in one press (no walk back to INSERT)
+    closes = 0;
     rytm(0x30, 2, 1, 0), rytm(0x30, 1, 1, 0);
     CHECK(on("LFO"));
     key(0x45);
+    CHECK(closes == 1);
+    rytm(0x30, 0, 0, 3);
+    // review 3: the page byte is forgotten at any other page change - UP + FX, UP + LFO over it, INSERT again by
+    // another way (the host's page request, as UP + T6 or the MENU): UP + FX there goes to INSERT, no leave; again: leaves
+    rytm(0x30, 2, 1, 0), rytm(0x30, 1, 1, 0);
+    CHECK(on("LFO"));
+    ui::remote_show_page("INSERT");
     CHECK(on("INSERT"));
     closes = 0;
     rytm(0x30, 2, 1, 0);
@@ -1141,6 +1274,27 @@ int main() {
       CHECK(n == sizeof bad - 1 && !memcmp(got, bad, n));
       printf("card: 1042: an unreadable line locks its file (not written over)\n");
     }
+    // L5: a hand-written "SC V1 OFF" line is read (an OFF stage), it does not lock the kit's file
+    {
+      const char hand[] = "V1 A EQ 64 64 100\nSC V1 OFF\n";
+      std::string fn = std::string(tmpl) + "/.rytm/ins/INS/k015.txt";
+      FILE* fp = fopen(fn.c_str(), "wb");
+      fwrite(hand, 1, sizeof hand - 1, fp);
+      fclose(fp);
+      project_fill_begin();
+      loaded();
+      ins::kit_changed(14);   // kit 15: that file
+      ins::set_type(3, 0, ins::kRing);
+      host_fake_time(true, us += 1100000);
+      for (int i = 0; i < 64; ++i) idle_save();
+      char got[400] = {};
+      fp = fopen(fn.c_str(), "rb");
+      size_t n = fp ? fread(got, 1, sizeof got - 1, fp) : 0;
+      if (fp) fclose(fp);
+      CHECK(n > 0 && n != sizeof hand - 1 && strstr(got, "V4 A RING"));
+      printf("card: L5: a hand-written SC OFF line does not lock the file\n");
+      ins::reset();
+    }
     // ins1112: the post EQ in the kit's file ("PEQ V1 40 0 64 70"), read back; a flat chain no line
     {
       ins::kit_changed(11);   // kit 12: a file of its own
@@ -1161,6 +1315,75 @@ int main() {
       CHECK(ins::eq_param(0, 0) == 40 && ins::eq_param(0, 3) == 70 && ins::eq_param(ins::kBus0, 1) == 90 &&
             !ins::eq_on(1));
       printf("card: the PEQ line round trip (%s)\n", fn.c_str());
+      ins::reset();
+    }
+    // 0.5.0 SIDECHAIN in the kit's file ("SC V1 PUMP BD 90 0 20 60 40 50"), read back: every chain kind, nothing for an OFF stage
+    {
+      ins::kit_changed(12);   // kit 13: a file of its own
+      ins::set_sc_mode(0, sc::kPump);
+      ins::set_sc_src(0, 3);
+      ins::set_sc_param(0, 0, 77);
+      ins::set_sc_mode(ins::kBus0 + 1, sc::kDuck);
+      ins::set_sc_src(ins::kBus0 + 1, sc::kAinLR);
+      ins::set_sc_param(ins::kBus0 + 1, 4, 99);
+      ins::set_sc_mode(ins::kM0 + 1, sc::kPump);
+      ins::set_sc_src(ins::kM0 + 1, sc::kV0 + 6);
+      host_fake_time(true, us += 1100000);
+      for (int i = 0; i < 64; ++i) idle_save();
+      std::string fn = std::string(tmpl) + "/.rytm/ins/INS/k013.txt";
+      char got[1200] = {};
+      FILE* fp = fopen(fn.c_str(), "rb");
+      size_t n = fp ? fread(got, 1, sizeof got - 1, fp) : 0;
+      if (fp) fclose(fp);
+      CHECK(n > 0 && strstr(got, "SC V1 PUMP CP 77 0 20 60 40 50\n") && strstr(got, "SCK B2 DUCK AINLR 50 70 10 50 99 0\n") &&
+            strstr(got, "SC M2 PUMP V7 90 0 20 60 40 50\n") && !strstr(got, "SC V2"));
+      ins::reset();
+      CHECK(!ins::sc_any_on());
+      ins::kit_changed(4), ins::kit_changed(12);   // away and back
+      CHECK(ins::sc_mode(0) == sc::kPump && ins::sc_src(0) == 3 && ins::sc_param(0, 0) == 77 &&
+            ins::sc_mode(ins::kBus0 + 1) == sc::kDuck && ins::sc_src(ins::kBus0 + 1) == sc::kAinLR &&
+            ins::sc_param(ins::kBus0 + 1, 4) == 99 && ins::sc_mode(ins::kM0 + 1) == sc::kPump &&
+            ins::sc_src(ins::kM0 + 1) == sc::kV0 + 6 && !ins::sc_on(1));
+      CHECK(ins::control.scmode[0] == sc::kPump && sc::bus().wanted != 0u);
+      printf("card: the SC line round trip (%s)\n", fn.c_str());
+      ins::reset();
+    }
+    // 0.5.2: an old card's "SC V1 DUCK BD 50 70 10 50 100 0" (HPF in the fifth knob, the sixth unused) loads as the nearest KBAS
+    // with KWID OFF (the same corner); the new line is "SCK ..." and is read as it is; MON is never saved
+    {
+      const char hand[] = "SC V1 DUCK BD 50 70 10 50 100 0\nSC V2 DUCK CP 50 70 10 50 0 0\nSC V3 PUMP BD 90 0 20 60 40 50\n"
+                          "SC V4 DUCK RS 50 70 10 50 127 0\nSC V5 DUCK RS 50 70 10 50 1 0\nSCK V6 DUCK RS 50 70 10 50 99 33\nSC V7 DUCK BD 50 70 10 50\n";
+      std::string fn = std::string(tmpl) + "/.rytm/ins/INS/k014.txt";
+      FILE* fp = fopen(fn.c_str(), "wb");
+      fwrite(hand, 1, sizeof hand - 1, fp);
+      fclose(fp);
+      project_fill_begin();
+      loaded();
+      ins::kit_changed(4), ins::kit_changed(13);   // kit 14: that file
+      auto old_hz = [](int v) { return 40.0f * std::exp2(6.0f * (float)v / 127.0f); };
+      const int k1 = ins::sc_param(0, 4), k4 = ins::sc_param(3, 4), k5 = ins::sc_param(4, 4);
+      CHECK(ins::sc_mode(0) == sc::kDuck && ins::sc_src(0) == 0 && ins::sc_param(0, 5) == 0 && k1 > 0);
+      CHECK(std::fabs(std::log2(sc::kbas_hz(k1) / old_hz(100))) < 0.1f);   // the same corner, within a tenth of an octave
+      CHECK(std::fabs(std::log2(sc::kbas_hz(k4) / old_hz(127))) < 0.1f && std::fabs(std::log2(sc::kbas_hz(k5) / old_hz(1))) < 0.1f);
+      CHECK(ins::sc_param(1, 4) == 0 && ins::sc_param(1, 5) == 0);          // HPF off -> KBAS OFF
+      CHECK(ins::sc_mode(2) == sc::kPump && ins::sc_param(2, 4) == 40);    // PUMP's lines are as they were
+      CHECK(ins::sc_param(5, 4) == 99 && ins::sc_param(5, 5) == 33);       // SCK: as written
+      CHECK(ins::sc_param(6, 4) == sc::kbas_from_old_hpf(40) && ins::sc_param(6, 5) == 0);   // L2: an old line without the knob: the old default HPF (40)
+      printf("card: an old DUCK line's HPF %d -> KBAS %d (%.0f Hz, was %.0f Hz), KWID OFF\n", 100, k1, sc::kbas_hz(k1), old_hz(100));
+      // MON is not saved: a card written with it on, read back, has it off
+      ins::set_sc_param(0, 0, 51);   // (a change, so the file is written)
+      ins::set_sc_mon(0, true);
+      CHECK(ins::sc_mon(0));
+      host_fake_time(true, us += 1100000);
+      for (int i = 0; i < 64; ++i) idle_save();
+      char got[1200] = {};
+      fp = fopen(fn.c_str(), "rb");
+      size_t n = fp ? fread(got, 1, sizeof got - 1, fp) : 0;
+      if (fp) fclose(fp);
+      CHECK(n > 0 && strstr(got, "SCK V1 DUCK BD 51 70 10 50 ") && !strstr(got, "SC V1 DUCK") && !strstr(got, "MON") && !strstr(got, "mon"));
+      ins::kit_changed(4), ins::kit_changed(13);
+      CHECK(!ins::sc_mon(0) && ins::sc_param(0, 4) == k1 && ins::sc_param(0, 0) == 51);
+      printf("card: migrated, rewritten as SCK, MON not saved\n");
       ins::reset();
     }
     // the OUT route (core/fx/out.h) in the kit's file: "OUT V3 POST 90 20 100 30", read back; a default voice no line

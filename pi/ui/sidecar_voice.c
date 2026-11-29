@@ -1,7 +1,7 @@
 // pi/ui/sidecar_voice.c - see sidecar_voice.h. Eight knobs (th_meter TH_METER_KNOB, the Rytm's labels as captions), a
 // code-drawn scope + level (or the machine's panel: 6-OP FM, MULTISAMPLE, DAISYSP), a code-drawn heatmap of the track's
 // p-locks; every mark through the theme (th_fill) so the OLED theme keeps its dots: greys, the panel's blue print, the
-// FUNC teal (no red); CLASSIC the same drawings at its scale in the display window.
+// FUNC teal (no red); SIDECAR the same drawings at its scale on a card, modulators the accent, carriers coral.
 #include "sidecar_voice.h"
 #include "sidecar_theme.h"
 #include "sidecar_ui.h"		// the box in use: its word, its voices' names
@@ -14,6 +14,10 @@ static lv_obj_t *s_Page, *s_TitleBar, *s_Title, *s_Name, *s_Knob[8], *s_Scope, *
 static sidecar_voice_view_t s_V;
 static unsigned s_nGen = ~0u;
 static void (*s_Tap) (int what);
+static void (*s_Cmd) (const char *cmd);
+static lv_timer_t *s_Tm;		// the refusal's words go after a moment (one shot)
+static unsigned s_nWgen;		// the failures seen (the first view's count: those are older)
+static int s_bWseen;
 static const char *const kTrack[12] = {"BD", "SD", "RS", "CP", "BT", "LT", "MT", "HT", "CH", "OH", "CY", "CB"};
 
 static int oled (void) { return TH->id == THEME_OLED; }
@@ -27,6 +31,7 @@ static int level_draw (lv_layer_t *l, const lv_area_t *c)
 	int w = lv_area_get_width (c), h = lv_area_get_height (c), lw = LU (oled () ? 7 : 14);
 	int lh = s_V.level * (h - 2) / 127, x0 = w - lw;
 	th_fill (l, c, x0, 0, w - 1, h - 1, oled () ? 0x262626 : th_mix (c_bg (), c_dim (), 40), LV_OPA_COVER, 0);
+	if (TH->hc) th_frame (l, c, x0, 0, w - 1, h - 1, TH->hc == 3 ? TH->accent : 0xFFFFFF, 1, 0);		// high contrast: a white outline
 	if (lh > 0) th_fill (l, c, x0, h - 1 - lh, w - 1, h - 1, s_V.level > 96 ? TH->accent : c_ink (), LV_OPA_COVER, 0);
 	return w - lw - (LU (oled () ? 4 : 8));
 }
@@ -56,11 +61,11 @@ static void scope_draw (lv_event_t *e)
 }
 
 // ---- the machines' panels (in the scope's place). Every drawing is made of filled rects: lines are runs of dots
-// (OLED) or of 2-px squares (CLASSIC), so the dot theme keeps its grid.
+// (OLED) or of 2-px squares (SIDECAR), so the dot theme keeps its grid.
 static const lv_font_t *f_cap (void) { return oled () ? TH->f_micro : TH->f_small; }
 static const lv_font_t *f_head (void) { return oled () ? TH->f_small : TH->f_mid; }
 static int fh (const lv_font_t *f) { return lv_font_get_line_height (f); }
-static uint32_t c_blue (int v) { return oled () ? th_oled_secondary (v) : th_mix (TH->sub, 0xFFFFFF, 40 + v); }
+static uint32_t c_blue (int v) { return oled () ? th_oled_secondary (v) : th_mix (TH->win_edge, TH->accent, 80 + v); }
 static uint32_t c_teal (void) { return oled () ? th_oled_accent (127) : TH->accent; }
 
 static void dot (lv_layer_t *l, const lv_area_t *c, int x, int y, uint32_t rgb)
@@ -128,15 +133,24 @@ static void fm_draw (lv_layer_t *l, const lv_area_t *c, int sw, int h)
 	for (int k = 0; k < 6; k++)
 	{
 		int car = s_V.fm_car >> k & 1;
-		th_fill (l, c, bx[k], by[k], bx[k] + bw - 1, by[k] + bh - 1, c_bg (), LV_OPA_COVER, 0);
-		frame (l, c, bx[k], by[k], bx[k] + bw - 1, by[k] + bh - 1, car ? c_ink () : c_blue (110));
 		lv_snprintf (b, sizeof b, "%d", k + 1);
-		th_text (l, c, bx[k], by[k] + (oled () ? 3 : 3), bw, fc, car ? c_ink () : c_blue (127), LV_TEXT_ALIGN_CENTER, b);
+		if (oled ())
+		{
+			th_fill (l, c, bx[k], by[k], bx[k] + bw - 1, by[k] + bh - 1, c_bg (), LV_OPA_COVER, 0);
+			frame (l, c, bx[k], by[k], bx[k] + bw - 1, by[k] + bh - 1, car ? c_ink () : c_blue (110));
+		}
+		else						// SIDECAR: rounded, a modulator the accent, a carrier coral, tinted inside
+		{
+			uint32_t oc = car ? TH->bad : TH->accent;
+			th_fill (l, c, bx[k], by[k], bx[k] + bw - 1, by[k] + bh - 1, th_mix (c_bg (), oc, 30), LV_OPA_COVER, LU (6));
+			th_frame (l, c, bx[k], by[k], bx[k] + bw - 1, by[k] + bh - 1, oc, 2, LU (6));
+		}
+		th_text (l, c, bx[k], by[k] + (oled () ? 3 : 3), bw, fc, car || !oled () ? c_ink () : c_blue (127), LV_TEXT_ALIGN_CENTER, b);
 		int in = oled () ? 3 : 5, lw = (bw - 2 * in) * s_V.fm_out[k] / 99, ly = by[k] + bh - (oled () ? 4 : 9);
 		if (lw > 0) th_fill (l, c, bx[k] + in, ly, bx[k] + in + lw - 1, ly + (oled () ? 0 : 3), c_teal (), LV_OPA_COVER, 0);
 		if (car)
 		{
-			th_fill (l, c, bx[k] + bw / 2, by[k] + bh, bx[k] + bw / 2 + (oled () ? 0 : 1), bus, c_ink (), LV_OPA_COVER, 0);
+			th_fill (l, c, bx[k] + bw / 2, by[k] + bh, bx[k] + bw / 2 + (oled () ? 0 : 1), bus, oled () ? c_ink () : TH->bad, LV_OPA_COVER, 0);
 			if (bx[k] + bw / 2 < c0) c0 = bx[k] + bw / 2;
 			if (bx[k] + bw / 2 > c1) c1 = bx[k] + bw / 2;
 		}
@@ -144,8 +158,9 @@ static void fm_draw (lv_layer_t *l, const lv_area_t *c, int sw, int h)
 	if (c1 >= 0)				// the output and its arrow's head
 	{
 		int t = oled () ? 0 : 1, ah = oled () ? 3 : 6;
-		th_fill (l, c, c0, bus, c1 + ah * 2, bus + t, c_ink (), LV_OPA_COVER, 0);
-		for (int i = 1; i <= ah; i++) th_fill (l, c, c1 + ah * 2 - i, bus - i, c1 + ah * 2 - i, bus + t + i, c_ink (), LV_OPA_COVER, 0);
+		const uint32_t oc = oled () ? c_ink () : TH->bad;	// (SIDECAR: the output coral, as the carriers)
+		th_fill (l, c, c0, bus, c1 + ah * 2, bus + t, oc, LV_OPA_COVER, 0);
+		for (int i = 1; i <= ah; i++) th_fill (l, c, c1 + ah * 2 - i, bus - i, c1 + ah * 2 - i, bus + t + i, oc, LV_OPA_COVER, 0);
 	}
 	int src = s_V.fm_fb_src, dst = s_V.fm_fb_dst;
 	if (src >= 0 && dst >= 0 && src < 6 && dst < 6)	// feedback: a loop on the right of the box(es)
@@ -192,7 +207,7 @@ static void multi_draw (lv_layer_t *l, const lv_area_t *c, int sw, int h)
 	int n = k1 - k0 + 1;
 	int envh = (h - top) * 2 / 7, kh = (h - top - envh) * 2 / 5, zh = h - top - envh - kh - (LU (oled () ? 5 : 10));
 	int ky = top + zh + (LU (oled () ? 2 : 4)), ey = ky + kh + (LU (oled () ? 3 : 6));
-	// x of key k's left and right edge. CLASSIC: keys equally wide (a sampler's keys are notes, not the piano's look).
+	// x of key k's left and right edge. SIDECAR: keys equally wide (a sampler's keys are notes, not the piano's look).
 	// OLED: the piano's layout - seven white keys an octave, the black keys narrower over their gaps - which the finer
 	// grid draws cleanly (white keys 7-9 dots, black 4-5)
 	static const unsigned char kWi[12] = {0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6};
@@ -250,7 +265,7 @@ static void multi_draw (lv_layer_t *l, const lv_area_t *c, int sw, int h)
 		int nw = th_text_width (TH->f_micro, nm), ty = ky + kh - fh (TH->f_micro) - 1;
 		if (nw > tw) continue;	// over C..E's feet (keys too narrow for it: none)
 		if (piano) th_text (l, c, xa, ty, tw, TH->f_micro, 0x101010, LV_TEXT_ALIGN_LEFT, nm);	// dark on the white keys
-		else	// CLASSIC: its black keys run the keyboard's height - the name on a tag of the background, in its ink
+		else	// SIDECAR: its black keys run the keyboard's height - the name on a tag of the background, in its ink
 		{
 			th_fill (l, c, xa - 1, ty, xa + nw, ky + kh - 1, c_bg (), LV_OPA_COVER, 0);
 			th_text (l, c, xa, ty, tw, TH->f_micro, c_ink (), LV_TEXT_ALIGN_LEFT, nm);
@@ -354,6 +369,17 @@ static void heat_draw (lv_event_t *e)
 	for (int s = 0; s < n; s++)
 	{
 		int x0 = s * w / n, x1 = (s + 1) * w / n - (oled () ? 1 : 2);
+		if (TH->hc)						// high contrast: an empty step black with a grey outline (a trig: a light one), a locked step
+		{							// full yellow with a black dot; no tints. The page split is white
+			if (s_V.locks[s])
+			{
+				th_fill (l, &c, x0, 0, x1, h - 1, TH->lock, LV_OPA_COVER, 0);
+				th_fill (l, &c, (x0 + x1) / 2 - 2, h / 2 - 2, (x0 + x1) / 2 + 2, h / 2 + 2, 0x000000, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+			}
+			else th_frame (l, &c, x0, 0, x1, h - 1, s_V.trig[s] ? TH->dim : TH->hc == 3 ? TH->faint : 0x767676, 1, 0);
+			if (s % 16 == 0 && s) th_fill (l, &c, x0 - 1, 0, x0, h - 1, c_ink (), LV_OPA_COVER, 0);
+			continue;
+		}
 		uint32_t base = s_V.trig[s] ? th_mix (c_bg (), c_dim (), 140) : (oled () ? 0x262626 : th_mix (c_bg (), c_dim (), 50));
 		th_fill (l, &c, x0, 0, x1, h - 1, base, LV_OPA_COVER, 0);
 		if (s_V.locks[s])
@@ -372,15 +398,47 @@ static void tap_cb (lv_event_t *e)
 	if (s_Tap) s_Tap (what);
 }
 
+// The touch edit of knob k (th_meter_edit: at most every 30 ms while dragging, the final value at the lift): the Rytm's P(wk + 1)
+// of the shown track as a knob turn ("vparam=T:K:V", core/ui/remote.h). The value's text follows the finger at once; the knob
+// holds the dragged value after the lift until the Rytm's own moves (2 s at most): the write has to go to the Rytm and back.
+static void knob_cb (lv_obj_t *o, int v, void *ud)
+{
+	int k = (int) (intptr_t) ud;
+	char c[40], nb[8];
+	const int final = v & TH_RELEASED;
+	v &= 0xFFFF;
+	lv_snprintf (nb, sizeof nb, "%d", v);
+	th_meter_value_local (o, nb);
+	lv_snprintf (c, sizeof c, "vparam=%d:%d:%d%s", s_V.track, s_V.wk[k], v, final ? "" : ":0");	// (only the lift's line is followed)
+	if (s_Cmd) s_Cmd (c);
+}
+
+static void info_text (char *t, int n)
+{
+	if (s_V.pattern >= 0) lv_snprintf (t, n, "PATTERN %c%02d  UP + T4: HERE", 'A' + s_V.pattern / 16, s_V.pattern % 16 + 1);
+	else lv_snprintf (t, n, "UP + T1..T8 ON THE RYTM: PAGES");
+}
+static void info_back (lv_timer_t *t)
+{
+	char b[48];
+	(void) t;
+	s_Tm = 0;			// (one shot: LVGL deletes it after this call)
+	info_text (b, sizeof b);
+	th_label_set (s_Info, b);
+}
+
 void sidecar_voice_create (void *parent, int y0)
 {
+	if (s_Tm) lv_timer_delete (s_Tm);	// (the page made again: a theme change)
+	s_Tm = 0;
+	s_bWseen = 0;
 	int o = oled ();
 	s_nGen = ~0u;
 	memset (&s_V, 0, sizeof s_V);
 	// 1024x600 (TH->dx, dy): the knobs wider apart and taller, the machine's panel (keyboard, algorithm, scope) gets most
 	// of the extra room, the heatmap the full width
-	const int dx = TH->dx, dy = TH->dy;
-	lv_obj_t *pg = th_box ((lv_obj_t *) parent, 0, y0, o ? TH->w - LU (48) : TH->w, o ? TH->h : LU (428) + dy);
+	const int dx = TH->dx, dy = TH->pdy;
+	lv_obj_t *pg = th_box ((lv_obj_t *) parent, 0, y0, th_page_w (), o ? TH->h : LU (428) + dy);
 	s_Page = pg;
 	if (o)
 	{
@@ -391,23 +449,33 @@ void sidecar_voice_create (void *parent, int y0)
 		// keyboard's white keys 8 dots wide, the FM algorithm's boxes and wires with room), the p-locks at the foot
 		const int kp = (LU (352) + dx) / 8, ky = dy / 6;
 		s_Name = th_label (pg, 3, LU (16), TH->f_body, TH->ink, "");
-		for (int k = 0; k < 8; k++) s_Knob[k] = th_meter (pg, k * kp, LU (29), kp - 1, LU (52) + ky, 127, TH_METER_KNOB, TH->ink);
-		s_Scope = th_box (pg, 3, LU (91) + ky, LU (349) + dx, LU (104) + (dy - ky) * 4 / 5);
-		s_Mode = th_box (pg, 3, LU (87) + ky, LU (349) + dx, LU (110) + (dy - ky) * 4 / 5);
+		for (int k = 0; k < 8; k++)
+		{
+			s_Knob[k] = th_meter (pg, k * kp, LU (29), kp - 1, LU (52) + ky, 127, TH_METER_KNOB, TH->ink);
+			th_meter_edit (s_Knob[k], knob_cb, (void *) (intptr_t) k);
+			th_meter_edit_hold (s_Knob[k], 2000);
+		}
+		s_Scope = th_box (pg, 3, LU (91) + ky, LU (349) + dx, LU (104) + (dy - ky));
+		s_Mode = th_box (pg, 3, LU (87) + ky, LU (349) + dx, LU (110) + (dy - ky));
 		s_HeatCap = th_label (pg, 3, LU (205) + dy, TH->f_micro, TH->dim, "P-LOCKS");
 		s_Heat = th_box (pg, LU (50), LU (202) + dy, LU (302) + dx, LU (16));
 		s_Info = th_label (pg, 3, LU (226) + dy, TH->f_micro, TH->dim, "");
 	}
 	else
 	{
-		const int kp = LU (100) + dx / 16, kh = LU (124) + dy / 4, sx = LU (440) + dx / 4;
+		const int kp = LU (100) + dx / 16, kh = LU (124) + dy / 2, sx = LU (440) + dx / 4;
 		s_TitleBar = 0;
 		th_panel (pg, LU (8), LU (6), LU (784) + dx, LU (414) + dy, "", TH_PANEL_WINDOW);
 		s_Title = th_label (pg, LU (24), LU (14), TH->f_mid, TH->win_ink, "VOICE");
 		s_Name = th_label (pg, LU (24), LU (40), TH->f_big, TH->win_ink, "");
-		for (int k = 0; k < 8; k++) s_Knob[k] = th_meter (pg, LU (24) + (k & 3) * kp, LU (84) + (k >> 2) * (kh + LU (6)), kp - LU (8), kh, 127, TH_METER_KNOB, TH->win_ink);
-		s_Scope = th_box (pg, sx, LU (84), LU (336) + dx * 3 / 4, LU (250) + dy * 3 / 4);
-		s_Mode = th_box (pg, sx, LU (80), LU (336) + dx * 3 / 4, LU (258) + dy * 3 / 4);
+		for (int k = 0; k < 8; k++)
+		{
+			s_Knob[k] = th_meter (pg, LU (24) + (k & 3) * kp, LU (84) + (k >> 2) * (kh + LU (6)), kp - LU (8), kh, 127, TH_METER_KNOB, TH->accent);
+			th_meter_edit (s_Knob[k], knob_cb, (void *) (intptr_t) k);
+			th_meter_edit_hold (s_Knob[k], 2000);
+		}
+		s_Scope = th_box (pg, sx, LU (84), LU (336) + dx * 3 / 4, LU (250) + dy);
+		s_Mode = th_box (pg, sx, LU (80), LU (336) + dx * 3 / 4, LU (258) + dy);
 		s_HeatCap = th_label (pg, LU (24), LU (348) + dy, TH->f_small, TH->win_dim, "P-LOCKS (THE RYTM'S PATTERN)");
 		s_Heat = th_box (pg, LU (24), LU (370) + dy, LU (752) + dx, LU (30));
 		s_Info = th_label (pg, sx, LU (14), TH->f_small, TH->win_dim, "");
@@ -425,6 +493,8 @@ void sidecar_voice_create (void *parent, int y0)
 }
 
 void sidecar_voice_set_tap (void (*fn) (int what)) { s_Tap = fn; }
+void sidecar_voice_set_command (void (*fn) (const char *cmd)) { s_Cmd = fn; }
+void *sidecar_voice_knob (int k) { return k >= 0 && k < 8 ? s_Knob[k] : 0; }
 
 void sidecar_voice_show (int on)
 {
@@ -439,7 +509,8 @@ void sidecar_voice_set (const sidecar_voice_view_t *v)
 	if (!s_Page || v->gen == s_nGen) return;
 	int texts = v->track != s_V.track || v->machine != s_V.machine || strcmp (v->name, s_V.name) || v->valid != s_V.valid ||
 		    v->pattern != s_V.pattern || v->sidecar != s_V.sidecar;
-	int knobs = texts || memcmp (v->val, s_V.val, sizeof v->val) || memcmp (v->label, s_V.label, sizeof v->label);
+	int knobs = texts || memcmp (v->val, s_V.val, sizeof v->val) || memcmp (v->label, s_V.label, sizeof v->label) ||
+		    v->wedit != s_V.wedit || memcmp (v->wk, s_V.wk, sizeof v->wk);
 	int scope = v->ncols != s_V.ncols || v->level != s_V.level || memcmp (v->smin, s_V.smin, sizeof v->smin) ||
 		    memcmp (v->smax, s_V.smax, sizeof v->smax);
 	int heat = v->steps != s_V.steps || memcmp (v->locks, s_V.locks, sizeof v->locks) || memcmp (v->trig, s_V.trig, sizeof v->trig);
@@ -447,6 +518,8 @@ void sidecar_voice_set (const sidecar_voice_view_t *v)
 		   memcmp ((const char *) v + offsetof (sidecar_voice_view_t, fm_name), (const char *) &s_V + offsetof (sidecar_voice_view_t, fm_name),
 			   offsetof (sidecar_voice_view_t, gen) - offsetof (sidecar_voice_view_t, fm_name))));
 	int swap = v->mode != s_V.mode;
+	const int other = v->track != s_V.track || v->machine != s_V.machine;
+	const unsigned oldfail = s_V.wfail;	// (another track or machine: no drag, no held value goes on)
 	s_V = *v;
 	s_nGen = v->gen;
 	if (swap)				// the machine changed: its panel or the scope (the page follows it live)
@@ -467,9 +540,8 @@ void sidecar_voice_set (const sidecar_voice_view_t *v)
 		else { lv_snprintf (t, sizeof t, "VOICE  %s", r); th_label_set (s_Title, t); }
 		lv_snprintf (t, sizeof t, "WAITING FOR THE %s", sidecar_ui_box_up ());
 		th_label_set (s_Name, v->valid ? v->name : t);
-		if (v->pattern >= 0) lv_snprintf (t, sizeof t, "PATTERN %c%02d  UP + T4: HERE", 'A' + v->pattern / 16, v->pattern % 16 + 1);
-		else lv_snprintf (t, sizeof t, "UP + T1..T8 ON THE RYTM: PAGES");
-		th_label_set (s_Info, t);
+		info_text (t, sizeof t);
+		if (!s_Tm) th_label_set (s_Info, t);
 	}
 	if (knobs)
 		for (int k = 0; k < 8; k++)
@@ -477,10 +549,33 @@ void sidecar_voice_set (const sidecar_voice_view_t *v)
 			int used = v->valid && v->label[k][0];
 			char nb[8];
 			lv_snprintf (nb, sizeof nb, "%u", v->val[k]);
+			if (other) th_meter_edit_cancel (s_Knob[k]);
 			th_meter_set (s_Knob[k], used ? v->val[k] : -1);
 			th_meter_label (s_Knob[k], used ? v->label[k] : "");
-			th_meter_value (s_Knob[k], used ? nb : v->valid ? "" : "---");	// UX review T7: the value; waiting: ---
+			th_meter_value (s_Knob[k], used ? nb : v->valid ? "" : "---");	// UX review T7: the value; waiting: --- (a held knob shows the finger's till the hold ends)
+			th_meter_edit_set (s_Knob[k], v->val[k], -1, v->valid && (v->wedit >> k & 1));
 		}
+	if (!s_bWseen) s_nWgen = v->wgen, s_bWseen = 1;
+	if (v->wgen != s_nWgen)				// the Rytm refused or locked a write: the knob is the Rytm's again, and it is said
+	{
+		s_nWgen = v->wgen;
+		const unsigned newfail = v->wfail & ~oldfail;	// (only a failure not seen before: the mask stays set until the knob's next write)
+		for (int k = 0; k < 8; k++)
+			if (newfail >> k & 1)
+			{
+				char nb[8];
+				th_meter_edit_cancel (s_Knob[k]);
+				lv_snprintf (nb, sizeof nb, "%u", v->val[k]);
+				th_meter_set (s_Knob[k], v->val[k]);
+				th_meter_value (s_Knob[k], nb);
+			}
+		if (newfail)
+		{
+			th_label_set (s_Info, v->wkind == 1 ? "LOCKED ON THE HELD STEPS: NOT SET" : "THE RYTM REFUSED THE VALUE");
+			if (s_Tm) lv_timer_reset (s_Tm);
+			else { s_Tm = lv_timer_create (info_back, 3000, 0); lv_timer_set_repeat_count (s_Tm, 1); }
+		}
+	}
 	if (scope && v->mode == SVV_PLAIN) lv_obj_invalidate (s_Scope);
 	if (mode) lv_obj_invalidate (s_Mode);
 	if (heat) lv_obj_invalidate (s_Heat);

@@ -54,13 +54,44 @@ inline constexpr const char kStatusTitle[] = "SIDECAR MINI";
 
 void remote_sysex(const uint8_t* d, int len);   // a whole 0x30..0x3F message from the Rytm
 void remote_tick(uint32_t ms);                  // every pass of the platform's control loop (any ms clock)
+void remote_link_lost();                        // the Rytm's USB MIDI gone: the re-hello asking starts over at the next Rytm traffic
 void remote_resync();                           // records for the Rytm were lost (no hello comes): what is owed goes again
 void remote_request(bool on);                   // the host opens / closes the page (3A 0 on)
 bool remote_open();
 int remote_caps();   // fix1049: the Rytm's last hello's caps (bit 0: 36; bit 1, rui1049: 16 send FX label tables), 0 none yet
+// 0.5.0 FILL: the hello's 4th byte (0: none, an older Rytm). kCaps2Arrows: UP + LEFT / RIGHT reach the host as the page
+// requests 49 1 1 kPageGenerator / kPageFill once claimed (remote.cpp fill_claim: 4A 7E 1 after each hello).
+int remote_caps2();
+constexpr int kCaps2Arrows = 1;
+// 0.5.0 v2 Task 6: the mod's QPERF report (2D 01 0E) carries the macros' mute in flags bit 2 (FUNC + QPER); the host
+// trusts that bit only from a mod whose hello has this (scene::qperf: QPERF FADER MUTED ONLY acts as OFF without it)
+constexpr int kCaps2QpMute = 2;
+// 0.5.0 v2 P2: kCaps2Capture - PAGE + T15 / T16 on the Rytm's own pages is the MORPH scene edit, once armed (5A 01 0B 1,
+// sent after every hello: core/mod/rytm_out.h kOpEditArm); its reports 2D 01 12 / 13 (core/mod/scene.h capture)
+constexpr int kCaps2Capture = 4;
+// 0.5.0 v2 P3: kCaps2Morph - the Rytm morphs its own params itself: 5A 01 09 MORPH-SET (each lock's A / B once) and
+// 0A FADER (core/mod/rytm_param.h rp_morph_set / rp_fader); without it the morph goes as 05 overrides
+constexpr int kCaps2Morph = 8;
+// 0.5.2 re-hello: kCaps2Rehello - the Rytm answers 3C with flags bit 0 (the keepalive) with its hello again, at most once a
+// second (remote.cpp rehello_tick: sent when Rytm traffic came but no hello). Bit 3 is the morph-v2 branch's (5A 01 09 / 0A).
+constexpr int kCaps2Rehello = 16;
+// 0.5.2 TBLB: kCaps2ListP13 - the Rytm opens the host's bank list for table B (P13) from the SMPL page of a WAVETABLE track: 4A's
+// optional 6th byte (12 = P13). The host says it draws such lists with 4A 7D 1 after each hello, and only to a Rytm with this bit
+// (remote.cpp list_p13_announce). Bit 3 is the morph-v2 branch's, bit 4 re-hello's.
+constexpr int kCaps2ListP13 = 32;
+// FILL's claim dropped (4A 7E 0: the Rytm's UP + LEFT / RIGHT stock's again) - fill-keys review L1: a claim left on a
+// Rytm whose host stopped answering. remote_fill_keys(false) (fill=keys:off): dropped, no claim after a hello until
+// remote_fill_keys(true) claims again; control core. remote_going_down(): a planned reboot or power-off (the Pi's
+// kernel, any core: a flag); the control core's next remote_tick drops the claim and claims no more (until a
+// remote_fill_keys(true)).
+void remote_fill_keys(bool on);
+bool remote_fill_keys_on();
+void remote_going_down();
+constexpr int kPageGenerator = 15, kPageFill = 16;
 // The page drawn by code titled `title` (extra.h: "SEQ", "LFO" ..) shown: at once when the page is open, else the page
 // opened (3A 0 1) and that page shown when the Rytm says it is open (30).
 void remote_show_page(const char* title);
+void remote_morph_qperf_move();   // a QUICK PERF fader move (scene): on the open MORPH page its frames commit every 50 ms while playing
 const char* remote_page_title();   // the page shown now when it is one drawn by code (open), else null
 
 // The platform's numbers for the SYSTEM page (any time; plain words, a stale value at worst). The fields after cpu
@@ -105,8 +136,8 @@ struct RemoteUsb {
   unsigned (*modes)();        // bit m: mode m can run here (0: USB-C is not the Sidecar's device: cmdline gadget=)
   int (*shown)();             // what the computer sees now: 0 the Sidecar device, 1 the box, 2 off the bus (a replug), -1 none
   void (*set_mode)(int mode);
-  // why OVERBRIDGE cannot run here, the row's short word (13 characters at most: "PI5: IN 0.4.2", a Pi 5 in 0.4.1) and
-  // YES's note; none set, or it returns nullptr: NOT IN BUILD / NOT IN THIS BUILD
+  // why OVERBRIDGE cannot run here, the row's short word (13 characters at most) and YES's note; none set (the Pi: the
+  // generic words), or it returns nullptr: NOT IN BUILD / NOT IN THIS BUILD
   const char* (*no_ob)();
 };
 void remote_usb(const RemoteUsb* h);
@@ -123,6 +154,12 @@ struct RemoteSlots {
   const char* (*slot)(int s, char* name, int cap);
   // a console command (um::command: "um=assign:<1..5>:<id>", "um=clear:<1..5>"), the web page's own path; false: not one
   bool (*command)(const char* c, char* out, int cap);
+  // ---- Plugin API 3's user effects (UFX1..UFX4); all three null on a platform without them (no UFX rows). Added at the end.
+  int (*effects)();    // the installed effects (loadable API 3 effect packages, the newest version of each id)
+  bool (*effect)(int i, char* name, int cap, const char** id);   // entry i: as machine(); false: none
+  // UFX u (0..3) as the box shows it into name ("---" empty, "!NAME" missing / bad, "NAME..." loading); returns the id
+  // the slot names ("" empty). The change is the console's "um=fx:<1..4>:<id|->" through command.
+  const char* (*ufx)(int u, char* name, int cap);
 };
 void remote_slots(const RemoteSlots* h);
 const RemoteSlots* remote_slots();
@@ -144,6 +181,7 @@ inline constexpr uint32_t kPopupMaxMs = 30000;
 bool remote_popup(const char* line1, const char* line2 = nullptr, uint32_t hold_ms = 0, bool over = false);
 void remote_popup_end();   // take it off now (the job is done: a device paired)
 uint32_t remote_popups();   // how many were shown (tests)
+const char* remote_popup_text();   // the last popup's first line (tests)
 // of them, the status popups (`over` false): a status popup's caller watches this one, so that the pairing code's
 // popup being shown never reads as its own having been (pi/engine/thermal.h popup_due)
 uint32_t remote_status_popups();
@@ -153,6 +191,9 @@ void remote_src_log(bool on);  // 1027: log each 29 / 2A from the Rytm and each 
 // voice_report's hook (voices.cpp, after the report's P1..Pn are decoded, before they apply): the page's held edits for
 // voice vi on machine m (voice byte & 0x78).
 void remote_params(int vi, int m, float* p, int np);
+// 0.5.0 scenes (core/mod/scene.h): voice vi's P(k + 1) is a list cell on its page now (a model, a pattern: the morph
+// takes it whole, at halfway; spec-050 1.3 kV "built-in list knobs step")
+bool remote_is_list(int vi, int k);
 
 struct RemoteStats {
   uint32_t opens, closes, frames, tiles, rects, bytes, keepalives, keys, encs, edits, widgets, bad;
@@ -171,7 +212,18 @@ const uint8_t* remote_frame();   // the last frame sent (what the Rytm's shadow 
 void preview_sent(uint8_t out[kBytes]);   // that frame with its text slots in the host's font (preview())
 int sent_texts(uint8_t* out, int max);    // its text items, 36 B each (x, y, font, flags, 32 chars); how many
 void remote_reset();             // tests: closed, statistics and held edits cleared
+// 0.5.0 UI feel: a held UP / DOWN / LEFT / RIGHT the page took repeats on the host (the Rytm sends the press and the release
+// only): the first repeat kRepeatFirstMs after the press, then one every kRepeatMs; it gives up after kRepeatCapMs (a release
+// lost with the link). [The stock list pages' own rate could not be measured here: no emulator in this lane.]
+constexpr int kRepeatFirstMs = 400, kRepeatMs = 80, kRepeatCapMs = 10000;
+bool remote_key_repeating();     // tests: a held UP / DOWN / LEFT / RIGHT is repeating (remote.cpp kRepeatFirstMs)
 int remote_track_machine(int t);  // 1025: track t's voice byte from the Rytm's 33 (0x7F not a Sidecar machine), -1 none
+int remote_track_rytm_machine(int t);   // 0.5.0: track t's machine number from the 33 (the Rytm's 0..52), -1 none
+// SAMPLER (machines.h kSmplMachine): track t's 33 named machine 43 on DSP SAMPLE's flag; voice vi's first Sidecar track
+// is one (before any 33: its reports' tag, voices.h x.smpl)
+bool remote_track_smpl(int t);
+bool remote_voice_smpl(int vi);
+int remote_voice_machine(int vi);   // the machine voice vi plays, by name (SAMPLER kSmplMachine; its state's before a report)
                                   // (no 33 has named track t yet: a single-track 33 leaves the others unreported)
 int remote_track_voice(int t);    // the voice track t plays on (kTrackVoice; core/poly.h: a chord write-back's track)
 int remote_src_track();           // 1027: the track whose stock SRC page shows (29 t 1: the selected track, on a Sidecar machine), -1 none
@@ -189,8 +241,37 @@ int remote_param_write(int vi, int machine, int k, int value, int lo = 0);
 // 7-bit CC).
 // rui1045: on DSP SAMPLE the banked knob is SMP, P11 (remote_track_src_param 10; 0 P1 elsewhere): src14 is its value.
 bool remote_track_write(int t, int k, int value, int lo, int flags);
+// The Rytm's answer to track t's last P(k+1) write: -2 none (nothing written, or an older build), -1 owed, else its
+// status (0 done, 1 refused: SAMPLE EDIT sends it again for a while, 4 locked on the steps held, others refused)
+int remote_track_write_answer(int t, int k);
+// how many answers the Rytm has given to track t's P(k+1) writes (a counter: with the writes sent it says whether the last is answered)
+uint16_t remote_track_write_answers(int t, int k);
 int remote_track_src14(int t);
+// The touchscreen's VOICE knobs: the console's "vparam=T:K:V" (track 0..11, the Rytm's P(K+1), value 0..127; ":0" appended: a
+// drag's live line, written but not followed; returns false for any other line) writes P(K+1) of track T as a knob turn does
+// (remote_track_write: 48) and follows the answer to the final one, which remote_tick polls (status 1, refused, is sent again every
+// 100 ms, at most 10 times within a second, then refused); remote_vparam_failed: bit k set when the last write of P(k + 1) of track t
+// was refused or locked on the steps held (*kind: 1 locked, 2 refused; cleared by the knob's next write), remote_vparam_gen counts
+// the failures (read it first, then the mask: it is published last)
+bool vparam_command(const char* p, char* out, int cap);
+void vparam_tick(uint32_t ms);
+unsigned remote_vparam_failed(int t, int* kind);
+uint32_t remote_vparam_gen();
+// 0.5.0: src14 when the Rytm's 2A said it after the last report of the track's voice (a pick or a turn on an idle
+// voice; on a voice shared with another track of ours on the same machine, whenever known), else -1
+// (the voice's report is the newer word: its own state). SAMPLE EDIT's sample (sedit::open_track).
+int remote_track_src14_fresh(int t);
+// 1027e: track t's P(k+1) as the SRC view draws it (the Rytm's 2A; -1 none yet)
+int remote_track_src_value(int t, int k);
+// 2026-11-24 TBLB: track t's P(k+1) as a 14-bit word (value << 7 | fraction: a banked knob's code), -1 none yet
+int remote_track_src_word(int t, int k);
+// P13 (WAVETABLE's table B) was the knob touched last on track t, P1 not since (the names bank for the Rytm's value text follows it)
+bool remote_track_names_p13(int t);
 int remote_track_src_param(int t);
+// 0.5.2 rc4: P(k+1) of track t picks a source or preset from a list (the Rytm's bank list: GRANULAR SRC, WAVETABLE TBL /
+// TBLB, MULTISAMPLE INST, CHOP SRC, JUNO / 6-OP FM's preset, DSP SAMPLE / SAMPLER's SMP): never a MORPH scene lock (a
+// morph would sweep through the pool)
+bool remote_track_src_list(int t, int k);
 // The Rytm's mods are 0.4.0's or newer (its slot asks say 36 names, core/user/um.cpp): DSP SAMPLE's knob A is SMP (rytm-mods 7h)
 void remote_rytm_040(bool on);
 bool remote_rytm_040();
@@ -210,6 +291,9 @@ bool remote_display_owned(int page);
 // the touchscreen has off the map and light only the keys that show something.
 bool remote_display_present();
 int remote_selected_track(uint32_t* gen);
+// 0.5.0 (LFO FINAL): the track the LFO page shows the pair of: remote_selected_track, or 12 while the Rytm has the FX track
+// selected (a 0026 that sends 49 1 2 12: today's sends sound tracks only); *gen counts its changes
+int remote_lfo_track(uint32_t* gen);
 uint32_t remote_track_info(int* track, int* machine, char name[13], uint8_t val[8], char label[8][5]);
 struct Page;
 const Page* remote_track_page(int t);

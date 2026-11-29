@@ -41,6 +41,11 @@ class Output {
   void Reset();                                         // transport (consumer) side only: a new stream drops the
                                                         // frames left from the last one and fades in again
   uint32_t Level() const { return fifo_.size(); }
+  // The render frame (the control core's block counter, seq::frames(): every block it renders is pushed) of the next frame
+  // Pull hands out: frames popped so far (Reset's dropped ones too) plus frames a full FIFO refused. The consumer's
+  // (core 0: the USB OUT fill) own counter, so the looper's playback knows which frame of the loop each pulled frame is.
+  // Silence from an empty FIFO is not a frame and does not count.
+  uint64_t PulledFrame() const { return pulled_ + dropped_; }
   // control core: frames taken (FIFO room). r (optional): the R plane (null: R = L, every voice mono); st: the voices
   // whose pair is a real stereo pair in this block (render_voices' bits)
   uint32_t Push(const int16_t (*frames)[kVoices], uint32_t n, const int16_t (*r)[kVoices] = nullptr, uint8_t st = 0);
@@ -95,6 +100,9 @@ class Output {
   // each PRE / POST voice's pair (L, R) as it went into its pair since the last call (0 for TRK voices); any core
   // (racy floats: a meter)
   void TakeVoicePeaks(float (*pk)[2]);
+  // each voice's peak on its own track (TRK, 0..1, after the main gain) since the last call, for the voices routed
+  // TRK, which TakeVoicePeaks leaves at 0: the web's level meters (peak_fan.h). Its reader's core (racy: a meter)
+  void TakeTrkPeaks(float* pk);
   Output();
 
  private:
@@ -102,7 +110,7 @@ class Output {
     int16_t v[kVoices], r[kVoices];
     uint8_t st;
   };
-  static float Limit(float x) { return x > kLimit ? kLimit : x < -kLimit ? -kLimit : x; }
+  static float Limit(float x) { return core::MainOut::Limit(x); }   // -12 dBFS, its soft knee (core/main_out.h)
   static int32_t To32(float x) { return (int32_t)(x * 2147483648.0f); }
   static float Own(float x, float t);   // a voice for its own channel, the trim's gain t
   static int32_t Add(int32_t a, float x) {
@@ -118,8 +126,12 @@ class Output {
   alignas(16) unsigned char mix_mem_[1024];
   core::out::Mixer* mix_;
   uint32_t under_ = 0, restart_under_ = 0, streams_ = 0, target_ = 0;
+  uint64_t pulled_ = 0;
+  uint32_t dropped_ = 0;
   Diag d_ = {0, 0, kNone, kNone, 0, kNone, kNone, kNone, kNone, 0};
   bool armed_ = false;                                  // the FIFO reached its target since the last Reset
   float peak_ = 0.0f;
   volatile float vpk_[kVoices][2] = {};
+  volatile int32_t tpk_[kVoices] = {};                  // TakeTrkPeaks: |int16| a voice, merged once a Pull
+  volatile float tgain_ = 1.0f;
 };

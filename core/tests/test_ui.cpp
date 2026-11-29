@@ -11,6 +11,8 @@
 #include "check.h"
 #include "rui_png.h"
 #include "lib/pools.h"
+#include "seq/rytm_dump.h"
+#include "seq/seq.h"
 #include "engine.h"
 #include "version.h"
 #include "fx/send_fx.h"
@@ -38,6 +40,7 @@ static bool leds_on = false;
 static bool caught(int code) { return mask_key[code & 0xFF]; }
 static void terminal(const uint8_t* d, int len) {
   if (len == 7 && d[4] == 0x26) return;   // the IN L/R source ask on the first message (host_link.cpp, fxin): not the remote UI's
+  if (len == 9 && d[4] == 0x4A && d[5] == 1 && d[6] == 0x7E && d[7] == 1 && d[8] == 0xF7) return;   // the FILL claim (4A 7E 1) of Rytm traffic before any hello, then every 2 s: not the page's
   if (len < 7 || d[0] != 0xF0 || d[1] != 0x7D || d[2] != 0x52 || d[3] != 0x54 || d[5] != 1 || d[len - 1] != 0xF7) {
     other.emplace_back(d, d + len);
     return;
@@ -250,7 +253,7 @@ int main() {
   // transport, pads, FUNC, TEMPO, MUTE, the trig and bank keys pass
   CHECK(masks_in == 1 && mask_enc == 0x1FF && caught(0x70) && caught(0x77) && caught(0x78) &&
         caught(0x41) && caught(0x45) && caught(0x84) && caught(0x44) &&
-        caught(0x34) && caught(0xB0) && caught(0x86) && !caught(0x51) && !caught(0x52) && !caught(0x50) &&
+        caught(0x34) && caught(0xB0) && !caught(0x86) && !caught(0x51) && !caught(0x52) && !caught(0x50) &&
         !caught(0x90) && !caught(0x9B) && !caught(0x80) && !caught(0x83) && !caught(0x11) && !caught(0x00) &&
         !caught(0xC0));
   reset_counts();
@@ -433,7 +436,11 @@ int main() {
   CHECK(!remote_open() && splash_msgs == sm0 + 1);
   for (uint32_t t = 24520; t < 28000; t += 10) remote_tick(t);
   CHECK(splash_last == 0);
-  CHECK(other.empty() && !bad);   // nothing but remote-UI messages went out, all well formed
+  // nothing but remote-UI messages went out, all well formed; the only ones outside the counters are the 3A 0 0 that
+  // follows each splash whose page was closed (splash-shadow)
+  bool only_close = true;
+  for (auto& m : other) only_close = only_close && m.size() == 9 && m[4] == 0x3A && m[6] == 0 && m[7] == 0;
+  CHECK(only_close && !bad);
 
   // ---- the voice pages follow the machine the Rytm's track plays, as its reports name it (the voice byte), live:
   // nothing reported yet (an analog track, or one just set on the SRC page: 0021 reports a voice only while it sounds)
@@ -597,6 +604,121 @@ int main() {
   c1 = commits;
   for (int i = 0; i < 12; ++i) remote_tick(t += 30);
   CHECK(commits == c1 && alive >= 1);
+  // 1027e: a step held in GRID REC (2A <track | 0x40>): its values drawn, as a knob's; not the sound's for the bank (src14)
+  {
+    int s14 = remote_track_src14(0);
+    c1 = commits;
+    const uint8_t lk[1] = {50};
+    src_vals(0x40, 1, 1, lk);
+    remote_tick(t += 10);
+    CHECK(commits > c1 && shown_prefix("BD CUT:") && !strcmp(shown_prefix("BD CUT:"), "BD CUT:50"));
+    const uint8_t lkp1[1] = {9};
+    src_vals(0x40, 0, 1, lkp1);   // a held step's P1 (PAT / a bank row): drawn, not the sound's 14 bits
+    remote_tick(t += 10);
+    CHECK(remote_track_src14(0) == s14);
+    CHECK(remote_track_src_value(0, 1) == 50 && remote_track_src_value(0, 0) == 9);
+    src_vals(0, 0, 8, juno_vals);   // let go: the sound's values again
+    src_vals(0, 1, 1, cut);
+    remote_tick(t += 10);
+    CHECK(shown_prefix("BD CUT:") && !strcmp(shown_prefix("BD CUT:"), "BD CUT:77"));
+    CHECK(remote_track_src_value(0, 1) == 77 && remote_track_src_value(0, 0) == juno_vals[0]);
+    // let go elsewhere (the view gone: the Rytm sends nothing for it): the sound's values are back at the 29
+    src_vals(0x40, 1, 1, lk);
+    CHECK(remote_track_src_value(0, 1) == 50);
+    src_view(0, 0);
+    CHECK(remote_track_src_value(0, 1) == 77 && remote_track_src_value(0, 0) == juno_vals[0]);
+    src_view(0, 1);
+    for (int i = 0; i < 4; ++i) remote_tick(t += 30);
+    for (int k = 0; k < 16; ++k) CHECK(core::v[0].p[k] == p0[k]);
+  }
+  // 0.4.3 (rytm-lag): the Rytm playing, its values moving at its 20 Hz UI tick (a 2A every 50 ms): the view commits at
+  // most 5 times a second, the last value still arrives; stopped, every change at once as before. 0.4.4: a knob's own
+  // value (a 2A of one value) commits at most every kSrcUserMs (10 a second) instead
+  {
+    auto stream = [&](int ms, uint8_t from) {   // 2A every 50 ms (CUT from, from + 1, ...), remote_tick every 5 ms
+      uint8_t v = from;
+      for (int i = 0; i < ms; i += 5) {
+        if (i % 50 == 0) {
+          const uint8_t c[1] = {v};
+          src_vals(0, 1, 1, c);
+          v = (uint8_t)(v + 1);
+        }
+        remote_tick(t += 5);
+      }
+      return (uint8_t)(v - 1);
+    };
+    core::rytm_dump::set_playing(true);
+    c1 = commits;
+    uint8_t last = stream(4000, 10);   // 80 changes in 4 s
+    int played = commits - c1;
+    char want[16];
+    snprintf(want, sizeof want, "BD CUT:%d", last);
+    const char* fp = shown_prefix("BD CUT:");
+    CHECK(fp && strcmp(fp, want));     // the last change waits (its commit within kPlayCommitMs)
+    for (int i = 0; i < 50; ++i) remote_tick(t += 5);   // 250 ms with nothing new
+    fp = shown_prefix("BD CUT:");
+    CHECK(fp && !strcmp(fp, want) && texts_equal());   // the final value on the Rytm
+    CHECK(commits - c1 == played + 1);
+    printf("SRC view, playing: %d commits in 4 s for 80 changes, the last value shown\n", played);
+    CHECK(played <= 4 * 10 + 1 && played >= 4 * 9);
+    core::rytm_dump::set_playing(false);
+    c1 = commits;
+    last = stream(2000, 20);   // stopped: every change committed (20 a second)
+    snprintf(want, sizeof want, "BD CUT:%d", last);
+    fp = shown_prefix("BD CUT:");
+    CHECK(commits - c1 == 40 && fp && !strcmp(fp, want));
+    const uint8_t back[1] = {77};
+    src_vals(0, 1, 1, back);
+    remote_tick(t += 10);
+    CHECK(shown_prefix("BD CUT:") && !strcmp(shown_prefix("BD CUT:"), "BD CUT:77"));
+    // the same through the real path: the Rytm's TRANSPORT (2D 01) into seq, seq::tick sets the playing flag
+    auto transport = [&](uint8_t st) {   // F0 7D 52 54 2D 01 <01 kTransport> <state> <blk 4> F7
+      const uint8_t m[13] = {0xF0, 0x7D, 0x52, 0x54, 0x2D, 1, 1, st, 0, 0, 0, 0, 0xF7};
+      core::engine_sysex(m, 13);
+      core::seq::tick(t);
+    };
+    transport(1);   // PLAY
+    CHECK(core::rytm_dump::is_playing());
+    c1 = commits;
+    uint8_t v = 30;
+    for (int i = 0; i < 2000; i += 5) {   // 2 s, a 2A every 50 ms, seq ticked as the Pi's loop does
+      if (i % 50 == 0) {
+        const uint8_t c[1] = {v++};
+        src_vals(0, 1, 1, c);
+      }
+      remote_tick(t += 5);
+      core::seq::tick(t);
+    }
+    CHECK(commits - c1 <= 2 * 10 + 1 && commits - c1 >= 2 * 9);
+    // a kit's values (a 2A of all 16) while playing keep the plain cap (5 a second)
+    c1 = commits;
+    for (int i = 0; i < 2000; i += 5) {
+      if (i % 50 == 0) {
+        uint8_t all[16];
+        for (int k = 0; k < 16; ++k) all[k] = (uint8_t)((i / 50 + k) & 0x7F);
+        src_vals(0, 0, 16, all);
+      }
+      remote_tick(t += 5);
+      core::seq::tick(t);
+    }
+    CHECK(commits - c1 <= 2 * 5 + 1 && commits - c1 >= 2 * 4);
+    c1 = commits;
+    for (int i = 0; i < 300 && commits == c1; ++i) remote_tick(t += 1), core::seq::tick(t);   // just after a commit
+    CHECK(commits == c1 + 1);
+    c1 = commits;
+    const uint8_t held[1] = {99};
+    src_vals(0, 1, 1, held);
+    remote_tick(t += 10);
+    CHECK(commits == c1 && strcmp(shown_prefix("BD CUT:"), "BD CUT:99"));   // held while playing
+    transport(0);   // STOP
+    CHECK(!core::rytm_dump::is_playing());
+    remote_tick(t += 25);   // one tick after STOP: the held change goes
+    CHECK(commits == c1 + 1 && !strcmp(shown_prefix("BD CUT:"), "BD CUT:99") && texts_equal());
+    src_vals(0, 1, 1, back);
+    remote_tick(t += 25);
+    CHECK(!strcmp(shown_prefix("BD CUT:"), "BD CUT:77"));
+    c1 = commits;
+  }
   // TRK + YES opens the remote page: the view waits, the page's own frames and mask; closed: the view's whole frame
   from_rytm(0x30, 0, 1, 0);
   remote_tick(t += 100);
@@ -659,8 +781,52 @@ int main() {
   for (int i = 0; i < 10; ++i) remote_tick(t += 30);
   CHECK(splash_msgs == sp0 + 1 && splash_last == 64);   // the splash, not blocked by the stale page / view
   r1 = rects;
+  other.clear();
   for (int i = 0; i < 120; ++i) remote_tick(t += 30);   // past its 3 s: 36 0, then the view
   CHECK(splash_last == 0 && remote_stats().page == 4 && rects - r1 >= 8 && shown_text("JUNO") && shown_text("BD"));
+  // splash-shadow (b): a track with a SRC page: no 3A 0 0 at the splash end (the Rytm would apply it at its next UI
+  // tick and hide the view's first frame too); the view's whole frame replaces the shadow's CONNECTED
+  CHECK(sent_cmd(0x3A) == 0);
+  src_view(0, 0);
+  // splash-shadow (a): a track with no page (BT, analog): the splash ends with one 3A 0 0 and no frame, else the Rytm
+  // shows the shadow's CONNECTED at the next host message
+  from_rytm(0x30, 0, 0, 0);
+  remote_tick(t += 100);
+  from_rytm(0x35, 0, 100, 1);
+  src_view(4, 1);
+  other.clear(), reset_counts();
+  for (int i = 0; i < 150; ++i) remote_tick(t += 30);
+  CHECK(splash_last == 0 && sent_cmd(0x3A) == 1 && !other.empty() && other.back()[4] == 0x3A && other.back()[6] == 0 && other.back()[7] == 0);   // (the 47s of the hello come before)
+  r1 = rects, c1 = commits;
+  other.clear();
+  for (int i = 0; i < 10; ++i) remote_tick(t += 30);
+  CHECK(other.empty() && rects == r1 && commits == c1);   // and nothing more
+  src_view(4, 0);
+  // splash-shadow (c): the user's page open when the splash ends: it shows its own frame, no 3A 0 0
+  from_rytm(0x35, 0, 100, 1);
+  from_rytm(0x30, 0, 1, 0);
+  other.clear();
+  for (int i = 0; i < 150; ++i) remote_tick(t += 30);
+  CHECK(splash_last == 0 && remote_open() && sent_cmd(0x3A) == 0);
+  from_rytm(0x30, 0, 0, 0);
+  remote_tick(t += 100);
+  // link-reset (a): BD on 6-OP FM reported; the Rytm restarts (a second hello) and its 33 says BD is on JUNO now. The
+  // voice re-seeds from that snapshot, as at the Pi's own boot (voices.cpp reported[] cleared by a later hello)
+  report_machine(0, core::kFm);
+  CHECK(core::v[0].fm && !core::v[0].juno);
+  from_rytm(0x35, 0, 1, 1);
+  const uint8_t juno_bd2[2] = {41, 0x08};
+  machines(0, 1, juno_bd2);
+  CHECK(core::v[0].juno && !core::v[0].fm);
+  // link-reset (b): the SRC view of a track with a page, after a restart too quick for a splash (up 1 s): a whole frame
+  src_view(0, 1);
+  for (int i = 0; i < 20; ++i) remote_tick(t += 30);
+  src_view(0, 0);
+  from_rytm(0x35, 0, 20, 1);
+  src_view(0, 1);
+  r1 = rects, other.clear();
+  for (int i = 0; i < 20; ++i) remote_tick(t += 30);
+  CHECK(rects - r1 >= 8 && shown_text("JUNO") && sent_cmd(0x3A) == 0);
   src_view(0, 0);
   // the Rytm has the SRC view (it sent 29 / 2A): TRK + YES lists SIDECAR, SYSTEM and the live pages, no voice page
   // (BD and SD are on JUNO, CP on 6-OP FM: an older build listed them)
@@ -677,7 +843,9 @@ int main() {
   core::engine_sysex(bad_m, 9);
   uint8_t bad_n[12] = {0xF0, 0x7D, 0x52, 0x54, 0x2A, 1, 0, 15, 2, 1, 0, 0xF7};   // P16 + 1 past the end
   core::engine_sysex(bad_n, 12);
-  CHECK(remote_stats().bad == (uint32_t)bad0 + 2);
+  const uint8_t bad_h[12] = {0xF0, 0x7D, 0x52, 0x54, 0x2A, 1, 0x4C, 0, 1, 1, 0, 0xF7};   // 1027e: held, track 12
+  core::engine_sysex(bad_h, 12);
+  CHECK(remote_stats().bad == (uint32_t)bad0 + 3);
 
   // ---- rui1038: the bank list (4A). BD on GRANULAR (voice 0), its SRC view, P1 = F005 by the 2A (lo 0x50); the Rytm
   // opens the list (knob A turned): the tabs and rows over the view, RIGHT -> bank G, knob A +3 -> row 8 (the 47 of bank
@@ -842,12 +1010,114 @@ int main() {
     core::engine_sysex(bl_no, 12);
     src_view(0, 0);
   }
+  {   // 0.5.0 (the owner): SAMPLER (33's machine 43 on DSP SAMPLE's flag) - the same SAMPLES list, its own page (SMP STRT
+      // END PLAY / TUNE FINE ..); FUNC + YES on its SRC view with SMP OFF picks no free row: OFF is the track's choice (SMP OFF
+      // unloads it) - refused as the list's own FUNC + YES on OFF: 000 IS OFF, no files
+    const uint8_t smpl_bd[2] = {core::kRytmSampler, 0x20};
+    machines(0, 1, smpl_bd);
+    const uint8_t o[12] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 1, 0, 0, 0, 0xF7};
+    const uint8_t f6[12] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 3, 0, 0, 6, 0xF7};
+    core::engine_sysex(o, 12);
+    src_view(0, 1);
+    remote_tick(t += 30);
+    CHECK(src_bank_state().on && src_bank_state().machine == core::kSmplMachine && remote_track_src_param(0) == 10);
+    CHECK(shown_text("SAMPLE") && remote_track_page(0) && !strcmp(remote_track_page(0)->label[1], "STRT") &&
+          !strcmp(remote_track_page(0)->label[4], "TUNE"));
+    other.clear();
+    core::engine_sysex(f6, 12);
+    for (int i = 0; i < 3; ++i) remote_tick(t += 30);
+    CHECK(src_bank_state().on && src_bank_state().row == 0 && !src_bank_state().browse && !sent4a(1) && shown_text("000 IS OFF"));
+    printf("ui: 0.5.0 FUNC + YES on SAMPLER's SRC (OFF): refused, 000 IS OFF\n");
+    core::engine_sysex(bl_no, 12);
+    src_view(0, 0);
+    machines(0, 1, dsps_bd);   // BD back on DSP SAMPLE
+  }
   // the 2A's P11 (the view's values) is P11's 14 bits on DSP SAMPLE (P1's on the banked machines)
   src_view(0, 1);
   const uint8_t p11[12] = {0xF0, 0x7D, 0x52, 0x54, 0x2A, 1, 0, 10, 1, 7, 0x30, 0xF7};
   core::engine_sysex(p11, 12);
   CHECK(remote_track_src14(0) == (7 << 7 | 0x30));
   src_view(0, 0);
+  {   // 2026-11-24 TBLB: WAVETABLE's table B (P13) in the same list: 4A's optional 6th byte, 12 = P13 (the only value). Its
+      // YES writes P13 (48 .. 12 .. flags 1), bank kept, P1 untouched; no byte: P1 as ever; any other value, or a machine
+      // that has no P13: a bad message, no list
+    const uint8_t wt_bd[2] = {46, core::kWaveMachine};
+    machines(0, 1, wt_bd);
+    CHECK(remote_track_src_param(0) == 0);
+    const uint8_t p1w[12] = {0xF0, 0x7D, 0x52, 0x54, 0x2A, 1, 0, 0, 1, 3, 0x00, 0xF7};   // P1 = A003
+    core::engine_sysex(p1w, 12);
+    const int src14_p1 = remote_track_src14(0);
+    const uint8_t o13[13] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 1, 2, 0x50, 0, 12, 0xF7};   // F002, the param byte 12
+    core::engine_sysex(o13, 13);
+    src_view(0, 1);
+    for (int i = 0; i < 4; ++i) remote_tick(t += 30);
+    CHECK(src_bank_state().on && src_bank_state().param == 12 && src_bank_state().bank == 5 && src_bank_state().row == 2);
+    CHECK(src_bank_state().machine == core::kWaveMachine && tabs_shown() && tab_inverted('F'));
+    from_rytm(0x31, 0, 0x41, 1), from_rytm(0x31, 0, 0x41, 0);   // RIGHT: bank G
+    from_rytm(0x32, 0, 64 + 3, 0);                              // the list's knob +3: row 5
+    for (int i = 0; i < 4; ++i) remote_tick(t += 30);
+    CHECK(src_bank_state().bank == 6 && src_bank_state().row == 5);
+    from_rytm(0x32, 4, 64 + 1, 0);   // knob E (the SMPL page's own index) turns the list of a P13 list too: row 6
+    for (int i = 0; i < 4; ++i) remote_tick(t += 30);
+    CHECK(src_bank_state().row == 6);
+    other.clear();
+    const uint8_t y13[13] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 0, 2, 0x50, 1, 12, 0xF7};   // YES, the byte on the close frame too
+    core::engine_sysex(y13, 13);
+    bool w13 = false, w1 = false;
+    for (auto& m : other) {
+      w13 = w13 || (m.size() == 12 && m[4] == 0x48 && m[6] == 0 && m[7] == 12 && m[8] == 6 && m[9] == 0x60 && m[10] == 1);
+      w1 = w1 || (m.size() >= 11 && m[4] == 0x48 && m[7] == 0);
+    }
+    CHECK(w13 && !w1 && !src_bank_state().on && remote_track_src14(0) == src14_p1);   // P13 written; P1 and its song word untouched
+    src_view(0, 0);
+    // no byte (the old frame): P1 as before
+    const uint8_t o1[12] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 1, 2, 0x50, 0, 0xF7};
+    core::engine_sysex(o1, 12);
+    src_view(0, 1);
+    remote_tick(t += 30);
+    CHECK(src_bank_state().on && src_bank_state().param == 0 && src_bank_state().bank == 5);
+    other.clear();
+    const uint8_t y1[12] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 0, 2, 0x50, 1, 0xF7};
+    core::engine_sysex(y1, 12);
+    w13 = w1 = false;
+    for (auto& m : other) {
+      w13 = w13 || (m.size() >= 11 && m[4] == 0x48 && m[7] == 12);
+      w1 = w1 || (m.size() == 12 && m[4] == 0x48 && m[6] == 0 && m[7] == 0 && m[8] == 2 && m[9] == 0x50 && m[10] == 1);
+    }
+    CHECK(w1 && !w13);
+    src_view(0, 0);
+    // a value other than 12: refused (bad message), no list opens
+    const uint8_t o5[13] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 1, 2, 0x50, 0, 5, 0xF7};
+    core::engine_sysex(o5, 13);
+    remote_tick(t += 30);
+    CHECK(!src_bank_state().on);
+    // a close frame (on 0) closes the list whatever its param byte says (a bad byte on it is not a reason to leave it open)
+    src_view(0, 1);
+    core::engine_sysex(o13, 13);
+    remote_tick(t += 30);
+    CHECK(src_bank_state().on && src_bank_state().param == 12);
+    const uint8_t c5[13] = {0xF0, 0x7D, 0x52, 0x54, 0x4A, 1, 0, 0, 2, 0x50, 0, 5, 0xF7};
+    core::engine_sysex(c5, 13);
+    remote_tick(t += 30);
+    CHECK(!src_bank_state().on);
+    src_view(0, 0);
+    // 12 on a machine without a table B: refused too (GRANULAR, DSP SAMPLE)
+    machines(0, 1, gran_bd);
+    core::engine_sysex(o13, 13);
+    remote_tick(t += 30);
+    CHECK(!src_bank_state().on);
+    machines(0, 1, dsps_bd);
+    core::engine_sysex(o13, 13);
+    remote_tick(t += 30);
+    CHECK(!src_bank_state().on);
+    // the P13 list needs only P13's 14 bits on its own: P13's 2A word is known to the host
+    machines(0, 1, wt_bd);
+    const uint8_t p13w[12] = {0xF0, 0x7D, 0x52, 0x54, 0x2A, 1, 0, 12, 1, 9, 0x40, 0xF7};
+    core::engine_sysex(p13w, 12);
+    CHECK(remote_track_src_word(0, 12) == (9 << 7 | 0x40) && remote_track_src_word(0, 0) == (3 << 7 | 0x00));
+    machines(0, 1, dsps_bd);
+    printf("ui: TBLB: 4A's 6th byte (12 = P13): the list targets P13 (48 k = 12, bank kept), no byte P1, other values refused\n");
+  }
   printf("ui: rui1045 DSP SAMPLE's SMP: the bank list (4A with P11), banks A..H, YES -> 48 0 10, FUNC + YES in every bank\n");
   machines(0, 1, juno_bd);
   printf("ui: the bank list (4A): tabs, RIGHT / knob A, bank G's names (47 + bank), YES -> 48 with the bank and flags ok\n");
@@ -927,7 +1197,8 @@ int main() {
     for (int i = 0; i < menu_rows(); ++i) CHECK(!menu_row_page(i) || !sc_shortcut_only(menu_row_page(i)));
     for (int i = 0; i < menu_rows() + 4; ++i) from_rytm(0x31, 0, 0x43, 1), from_rytm(0x31, 0, 0x43, 0);   // DOWN to the last row
     remote_tick(t += 30);
-    CHECK(shown_text("KEYS (ALL COMBOS)") && shown_text("USB-C -") && shown_text("UP+T10") && !shown_text("UP+T13"));   // (USB-C, no platform here: "-"; PROJECT's UP+T12 one row up)
+    CHECK(shown_text("KEYS (ALL COMBOS)") && shown_text("USB-C -") && shown_text("MIDI") && !shown_text("MIDI -") &&
+          !shown_text("UP+T13"));   // (USB-C, no platform here: "-"; MIDI there always (0.5.0); STATUS's UP+T10 one row up)
     png("menu_2_end.png");
     from_rytm(0x31, 0, 0x44, 1), from_rytm(0x31, 0, 0x44, 0);   // YES: KEYS
     remote_tick(t += 30);
@@ -942,7 +1213,7 @@ int main() {
     png("keys_2_combos.png");
     for (int i = 0; i < 60; ++i) from_rytm(0x31, 0, 0x43, 1), from_rytm(0x31, 0, 0x43, 0);   // DOWN to the end: the legacy forms
     remote_tick(t += 30);
-    CHECK(shown_text("TRK+TRIG") && shown_text("= UP+TRIG") && shown_text("T+FUNC+PLAY") && shown_text("= T+UP+PLAY"));
+    CHECK(!shown_text("TRK+TRIG") && !shown_text("TRK+YES") && shown_text("T+FUNC+PLAY") && shown_text("= T+UP+PLAY"));   // 0.5.0: no TRK forms
     png("keys_3_legacy.png");
     from_rytm(0x31, 0, 0x45, 1), from_rytm(0x31, 0, 0x45, 0);   // NO: SIDECAR
     remote_tick(t += 30);
@@ -968,7 +1239,7 @@ int main() {
           shown_text("T6 SONG") && shown_text("T7 REC") && shown_text("T11 SAMPLE") && shown_text("T13 POOL") &&
           shown_text("TRIG SEQ") && shown_text("FX INSERT FX") && shown_text("AMP OUT") &&
           shown_text("T+REC COPY") && shown_text("T+STOP PASTE") && shown_text("T+PLAY CLEAR"));
-    CHECK(!shown_text("T1-5,8 TOUCH") && !shown_text("T1 HOME") && !shown_text("T5 INSERT FX") && !shown_text("T8 SET"));
+    CHECK(!shown_text("T1-5,8 TOUCH") && !shown_text("T1 HOME") && !shown_text("T5 FX") && !shown_text("T8 SET"));
     CHECK(leds_on && trig_led[5] != kLedOff && trig_led[12] != kLedOff &&                       // T6 SONG, T13 POOL
           trig_led[0] == kLedOff && trig_led[4] == kLedOff && trig_led[7] == kLedOff);           // T1, T5, T8: nothing there
     png("up_map_alone.png");
@@ -1018,6 +1289,7 @@ int main() {
         from_rytm(0x31, 0, 0x41, 1), from_rytm(0x31, 0, 0x41, 0);   // RIGHT round the ring
         remote_tick(t += 30);
         CHECK(!remote_page_title() || (!sc_shortcut_only(remote_page_title()) && strcmp(remote_page_title(), "LFO")));   // ux1027
+        CHECK(!caught(0x86));   // 0.5.0: no page catches TRK (stock's: its TRK + pad selection and pad highlight)
       }
       from_rytm(0x30, 0, 0, 1);
       auto no = [&]() { from_rytm(0x31, 0, 0x45, 1), from_rytm(0x31, 0, 0x45, 0); remote_tick(t += 30); };
@@ -1041,7 +1313,9 @@ int main() {
       no();
       CHECK(sent_cmd(0x3A) == 1);
       from_rytm(0x30, 0, 0, 1);
-      // SYSTEM, then UP + T9 over it: NO back to SYSTEM, NO again SIDECAR (the ring's page: as before)
+      // nav044 (0.4.4, the user: "several NOs to leave after visiting more than one tab"): a page a shortcut put up
+      // leaves in one press, whatever it was opened over - no walk back through the pages under it
+      // SYSTEM, then UP + T9 over it: NO asks the page closed at once (rui1051: back to SYSTEM, then SIDECAR)
       from_rytm(0x30, 0, 1, 0);
       remote_tick(t += 30);
       from_rytm(0x31, 0, 0x41, 1), from_rytm(0x31, 0, 0x41, 0);
@@ -1050,11 +1324,14 @@ int main() {
       from_rytm(0x49, 1, 9, 0);
       remote_tick(t += 30);
       CHECK(is("SCOPE"));
+      other.clear();
       no();
-      CHECK(remote_stats().page == 2);
-      no();
-      CHECK(remote_stats().page == 0 && !remote_page_title());
-      // SCOPE, then UP + LFO over it (30 1 1 while open), UP + T11 over that: NO SONG -> LFO -> SCOPE -> SIDECAR
+      CHECK(sent_cmd(0x3A) == 1 && is("SCOPE"));   // (closed when the Rytm's 30 off comes)
+      from_rytm(0x30, 0, 0, 1);
+      // SIDECAR, UP + T9 (SCOPE), UP + LFO over it (30 1 1 while open), UP + T12 over that: one NO, closed (rui1051:
+      // PROJECT -> LFO -> SCOPE -> SIDECAR -> out)
+      from_rytm(0x30, 0, 1, 0);
+      remote_tick(t += 30);
       from_rytm(0x49, 1, 9, 0);
       remote_tick(t += 30);
       from_rytm(0x30, 1, 1, 0);
@@ -1062,15 +1339,26 @@ int main() {
       CHECK(is("LFO"));
       from_rytm(0x49, 1, 12, 0);   // PROJECT (shown without the bundle feed? else NOT HERE NOW: the LFO stays)
       remote_tick(t += 30);
-      bool proj = is("PROJECT");
+      other.clear();
       no();
-      if (proj) {
-        CHECK(is("LFO"));
-        no();
-      }
-      CHECK(is("SCOPE"));
+      CHECK(sent_cmd(0x3A) == 1);
+      from_rytm(0x30, 0, 0, 1);
+      // the ring's pages are not shortcuts': SYSTEM by RIGHT, NO goes to SIDECAR (as before), NO there leaves
+      from_rytm(0x30, 0, 1, 0);
+      remote_tick(t += 30);
+      from_rytm(0x31, 0, 0x41, 1), from_rytm(0x31, 0, 0x41, 0);
+      remote_tick(t += 30);
+      CHECK(remote_stats().page == 2);
+      other.clear();
       no();
-      CHECK(remote_stats().page == 0 && !remote_page_title());
+      CHECK(remote_stats().page == 0 && !remote_page_title() && sent_cmd(0x3A) == 0);
+      // review (nav044): the MENU itself (YES on SIDECAR) is no shortcut's page: NO back to SIDECAR, not closed
+      from_rytm(0x31, 0, 0x44, 1), from_rytm(0x31, 0, 0x44, 0);   // YES: the MENU
+      remote_tick(t += 30);
+      CHECK(is("MENU"));
+      other.clear();
+      no();
+      CHECK(remote_stats().page == 0 && !remote_page_title() && sent_cmd(0x3A) == 0);
       // the MENU's SCOPE row: NO goes to SIDECAR (the MENU counts as SIDECAR, as before)
       from_rytm(0x31, 0, 0x44, 1), from_rytm(0x31, 0, 0x44, 0);   // YES: the MENU
       remote_tick(t += 30);
@@ -1085,7 +1373,7 @@ int main() {
       no();
       CHECK(remote_stats().page == 0 && !remote_page_title() && sent_cmd(0x3A) == 0);
       from_rytm(0x30, 0, 0, 1);
-      printf("ui: rui1051 the ring skips SEQ / INSERT / POOL / CHOP; NO back where a shortcut's page came from\n");
+      printf("ui: rui1051 the ring skips SEQ / INSERT / POOL / CHOP; nav044 NO leaves a shortcut's page in one press\n");
     }
     // F4 / F1: the page closed, a Rytm that understands 36 (its hello's caps, up 0.5 s: no splash): the session's first
     // underrun pops up once (a frame, 36 n, then 36 0); a second one does not
@@ -1405,13 +1693,12 @@ int main() {
       fu.modes = 1;                              // a build without the mirror: OVERBRIDGE refused here
       key(0x43), key(0x44);
       CHECK(fu.sets == 2 && fu.mode == 0 && shown_text("NOT IN BUILD") && shown_text("NOT IN THIS BUILD"));
-      // a Pi 5 in 0.4.1 (no_ob): the row and the note say when it comes instead
-      static const RemoteUsb hooks5 = {hooks.mode, hooks.modes, hooks.shown, hooks.set_mode, [] { return "PI5: IN 0.4.2"; }};
+      // a platform's own word for why OVERBRIDGE cannot run (no_ob): on the row and in the note instead
+      static const RemoteUsb hooks5 = {hooks.mode, hooks.modes, hooks.shown, hooks.set_mode, [] { return "NO MIRROR"; }};
       remote_usb(&hooks5);
       remote_tick(t += 3000);
       key(0x44);
-      CHECK(fu.sets == 2 && fu.mode == 0 && shown_text("PI5: IN 0.4.2") && !shown_text("NOT IN BUILD"));
-      png("usb_5_pi5.png");
+      CHECK(fu.sets == 2 && fu.mode == 0 && shown_text("NO MIRROR") && !shown_text("NOT IN BUILD"));
       remote_usb(&hooks);
       fu.modes = 0, fu.shown = -1;               // USB-C is not the Sidecar's device (cmdline gadget=midi / 0)
       key(0x42), key(0x44);
@@ -1430,6 +1717,70 @@ int main() {
       menu_reset();
       printf("ui: SIDECAR MENU > USB-C: class compliant / overbridge, its warning, what USB-C is now\n");
     }
+  }
+
+  // ---- 0.5.0 Task 37: key releases for engine pages (ExtraPage::key_up, spec-050 2.6). A test page (extra_test_page)
+  // that takes T1..T16 and YES and logs every press and release it gets.
+  {
+    struct Log { int downs[256], ups[256]; };
+    static Log lg;
+    static const ExtraPage kHold = {"HOLDTEST", nullptr, [](Canvas& c, int, int, uint32_t) { c.clear(); },
+                                    [](int, int, bool) {}, [](int code) { lg.downs[code & 0xFF]++; return code < 16 || code == 0x44; },
+                                    0, false, nullptr, [] { return (uint16_t)0xFFFF; }, nullptr, true,
+                                    [](int code) { lg.ups[code & 0xFF]++; return true; }};
+    static const ExtraPage kNoUp = {"NOUPTEST", nullptr, [](Canvas& c, int, int, uint32_t) { c.clear(); },
+                                    [](int, int, bool) {}, [](int code) { lg.downs[code & 0xFF]++; return code < 16; },
+                                    0, false, nullptr, [] { return (uint16_t)0xFFFF; }, nullptr, true};
+    uint32_t t = 900000;
+    auto press = [&](int k, bool down) { from_rytm(0x31, (uint8_t)(k >> 7), (uint8_t)(k & 0x7F), down ? 1 : 0); remote_tick(t += 30); };
+    auto open_on = [&](const ExtraPage* p) {
+      remote_reset();
+      extra_test_page(p);
+      from_rytm(0x30, 0, 1, 0);
+      remote_tick(t += 30);
+      remote_show_page(p->title);
+      remote_tick(t += 30);
+      CHECK(remote_page_title() && !strcmp(remote_page_title(), p->title));
+    };
+    // release_reaches_page: a key the page took at its press gets its release; one it did not take does not
+    memset(&lg, 0, sizeof lg);
+    open_on(&kHold);
+    press(0x02, true);
+    CHECK(lg.downs[2] == 1 && lg.ups[2] == 0);
+    press(0x02, false);
+    CHECK(lg.ups[2] == 1);
+    press(0x41, true), press(0x41, false);   // RIGHT: not the page's (navigation): no release to it
+    CHECK(lg.ups[0x41] == 0);
+    press(0x05, false);                      // a release with no press seen: nothing
+    CHECK(lg.ups[5] == 0);
+    printf("ui: release_reaches_page (a key the page took gets key_up, others do not)\n");
+    // link_loss_releases_holds: keys held when a hello comes (a new link) or the page closes are released to the page
+    open_on(&kHold);
+    memset(&lg, 0, sizeof lg);
+    press(0x00, true), press(0x0B, true), press(0x44, true);
+    from_rytm(0x35, 0, 100, 1);   // a hello: the Rytm restarted (or the cable went), the releases are lost
+    remote_tick(t += 30);
+    CHECK(lg.ups[0] == 1 && lg.ups[0x0B] == 1 && lg.ups[0x44] == 1);
+    press(0x00, false);           // a late release after that: not again
+    CHECK(lg.ups[0] == 1);
+    open_on(&kHold);
+    memset(&lg, 0, sizeof lg);
+    press(0x07, true);
+    from_rytm(0x30, 0, 0, 0);     // the page closed
+    remote_tick(t += 30);
+    CHECK(lg.ups[7] == 1);
+    printf("ui: link_loss_releases_holds (a hello or the page closing releases every held key)\n");
+    // other_pages_unchanged: a page without key_up (aggregate init leaves it null) takes presses as before
+    open_on(&kNoUp);
+    memset(&lg, 0, sizeof lg);
+    press(0x03, true), press(0x03, false);
+    CHECK(lg.downs[3] == 1);
+    from_rytm(0x35, 0, 100, 1);
+    remote_tick(t += 30);
+    CHECK(!kLfoPage.key_up && !kMenuPage.key_up && !kKeysPage.key_up);
+    printf("ui: other_pages_unchanged (no key_up: presses as before)\n");
+    extra_test_page(nullptr);
+    remote_reset();
   }
 
   float full = 0, one = 0;

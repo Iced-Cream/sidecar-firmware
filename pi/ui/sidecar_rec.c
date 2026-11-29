@@ -2,7 +2,7 @@
 // area (each cell's meter invalidated only when what it shows changed, so 25 views a second redraw a few strips, not
 // the page), the takes as labels and keys, an overlay for the delete's confirmation. Every mark goes through th_fill /
 // th_text / th_paint_key, so the OLED theme keeps its dots: there the record state is teal and brightness (no red),
-// CLASSIC lights the Rytm's red record LEDs.
+// SIDECAR lights coral record dots.
 #include "sidecar_rec.h"
 #include "sidecar_theme.h"
 #include "sidecar_ui.h"		// the box in use: its word, its voices' order
@@ -27,10 +27,10 @@ static const char *const kGroup[3] = {"RYTM STEMS", "SIDECAR VOICES", "MIX + RET
 static const char *const kGroupC[3] = {"RYTM STEMS", "SIDECAR VOICES", "MIX AND RETURNS"};
 // cell k's channel: column 1 the voices in the box's list order (the Rytm's as kCell has it)
 static int cell (int k) { return k >= ROWS && k < 2 * ROWS ? 13 + sidecar_ui_voice_at (k - ROWS) : kCell[k]; }
-static const char *group (int g, int classic)	// column g's title: the stems named for the box
+static const char *group (int g, int sidecar)	// column g's title: the stems named for the box
 {
 	static char b[32];
-	if (g) return (classic ? kGroupC : kGroup)[g];
+	if (g) return (sidecar ? kGroupC : kGroup)[g];
 	lv_snprintf (b, sizeof b, "%s STEMS", sidecar_ui_box_up ());
 	return b;
 }
@@ -60,7 +60,7 @@ static int ntakes (void);
 static void rec_go (const char *c);
 static unsigned s_nTakesGen = ~0u;
 static uint32_t s_nLastMs;
-static int s_nStatusW = -1, s_nValidWas = -1;		// CLASSIC's status line width; the last view's valid
+static int s_nStatusW = -1, s_nValidWas = -1;		// SIDECAR's status line width; the last view's valid
 static int s_nPlRow = -1, s_nPlSt, s_nPlPx = -1;		// the take playing / paused: its visible row, state, the bar's filled width
 static uint32_t s_nPlAt;				// the progress's last update (<= 10 a second)
 static unsigned s_nClock = ~0u;				// what the clock shows (its redraw only on a change)
@@ -86,9 +86,9 @@ static lv_obj_t *label_w (lv_obj_t *p, int x, int y, int w, const lv_font_t *f, 
 }
 
 // ---- geometry (the 800x480 layouts plus what the screen adds: TH->dx, dy)
-static int W (void) { return oled () ? TH->w - LU (48) : TH->w; }
+static int W (void) { return th_page_w (); }
 static int grid_y (void) { return oled () ? LU (72) : LU (88); }
-static int grid_h (void) { return oled () ? LU (168) + TH->dy : LU (336) + TH->dy; }
+static int grid_h (void) { return oled () ? LU (168) + TH->pdy : LU (336) + TH->pdy; }
 static int pitch (void) { return grid_h () / ROWS; }			// 21 / 28 dots, 42 / 57 px
 static int col_w (void) { return oled () ? (W () - LU (4)) / 3 : (W () - LU (16) - LU (16)) / 3; }
 static int col_x (int c) { return oled () ? c * (col_w () + 2) : LU (8) + c * (col_w () + LU (8)); }
@@ -105,7 +105,7 @@ static void meter_geo (int c, int r, int *x0, int *x1, int *y0, int *bh, int *cl
 	else
 	{
 		*x0 = x + LU (112) + TH->dx / 12, *x1 = x + w - LU (40), *clipx = *x1 + LU (4);	// the clip lamp inside the window
-		*bh = LU (12) + TH->dy / 20;
+		*bh = LU (12) + TH->pdy / 20;
 		*y0 = y + (h - *bh) / 2;
 	}
 }
@@ -164,7 +164,7 @@ static void clock_draw (lv_event_t *e)
 	lv_obj_get_coords (o, &c);
 	int O = oled (), st = s_V.state;
 	int dw = LU (O ? 10 : 20), dh = LU (O ? 18 : 34), t = LU (O ? 2 : 4), gap = LU (O ? 2 : 6), cw = LU (O ? 4 : 10);
-	uint32_t on, off = O ? 0x1C1C1C : 0x1A1C1F;
+	uint32_t on, off = O ? 0x1C1C1C : TH->row_in;
 	if (O) on = st == SRV_REC ? TH->accent_hi : st == SRV_ARMED ? TH->ink : s_V.take[0] ? TH->ink : TH->dim;
 	else on = st == SRV_REC ? TH->bad : st == SRV_ARMED ? TH->warn : TH->win_ink;
 	unsigned s = st == SRV_ARMED ? 0 : s_V.secs, hr = s / 3600 % 10, mn = s / 60 % 60, sc = s % 60;
@@ -223,14 +223,14 @@ static void rec_draw (lv_event_t *e)
 	else
 	{
 		th_paint_key (l, &c, "", 0, f, TH_KEY, 0, pressed, dis, rec || (st == SRV_ARMED && blink) ? LED_REC : 0);
-		ink = dis ? 0x6E7176 : 0xE8E8E8;
-		uint32_t red = 0xFF3B30;
+		ink = dis ? TH->faint : TH->ink;
+		uint32_t red = TH->bad;
 		if (rec)
-			th_fill (l, &c, w / 2 - LU (9), my - LU (9), w / 2 + LU (9), my + LU (9), 0xF0F0F0, LV_OPA_COVER, 2);
+			th_fill (l, &c, w / 2 - LU (9), my - LU (9), w / 2 + LU (9), my + LU (9), TH->ink, LV_OPA_COVER, 3);
 		else
 		{
-			uint32_t r = dis ? 0x5A3030 : st == SRV_ARMED && !blink ? 0x7A2420 : red;
-			if (!dis) disc (l, &c, w / 2, my, mr + 4, th_mix (0x2B2D30, r, 70));	// the glow
+			uint32_t r = dis ? th_mix (TH->win, red, 70) : st == SRV_ARMED && !blink ? th_mix (TH->win, red, 120) : red;
+			if (!dis) disc (l, &c, w / 2, my, mr + 4, th_mix (TH->win, r, 70));	// the glow
 			disc (l, &c, w / 2, my, mr, r);
 		}
 	}
@@ -278,12 +278,12 @@ static void bar (lv_layer_t *l, const lv_area_t *c, int x0, int y, int h, int n,
 			if (O) col = !armed ? (i == hold - 1 ? TH->dim : TH->faint) : db > -6.0f ? TH->accent : db > -18.0f || i == hold - 1 ? TH->ink : TH->dim;
 			else
 			{
-				col = db > -3.0f ? 0xFF4A3D : db > -12.0f ? 0xE8B040 : 0x34C85A;
-				if (!armed) col = th_mix (0x1A1A1A, col, 110);
-				if (i == hold - 1 && i >= lit) col = armed ? 0xF0F0F0 : 0x8A8E94;
+				col = db > -3.0f ? TH->bad : db > -12.0f ? TH->lock : TH->accent;	// lavender, magenta near the top, coral at clip
+				if (!armed) col = th_mix (TH->row_in, col, 110);
+				if (i == hold - 1 && i >= lit) col = armed ? TH->ink : TH->faint;
 			}
 		}
-		else col = O ? 0x262626 : 0x1E2022;
+		else col = O ? 0x262626 : TH->line_step;
 		th_fill (l, c, x0 + i * sp, y, x0 + i * sp + sw - 1, y + h - 1, col, LV_OPA_COVER, 0);
 	}
 }
@@ -313,7 +313,7 @@ static void grid_draw (lv_event_t *e)
 		int only = id != C_ALL && lv_area_is_in (clip, &md, 0);		// the meter alone
 		if (only)
 		{
-			if (!O) th_fill (l, &c, md.x1 - c.x1, md.y1 - c.y1, md.x2 - c.x1, md.y2 - c.y1, 0x08090A, LV_OPA_COVER, 0);
+			if (!O) th_fill (l, &c, md.x1 - c.x1, md.y1 - c.y1, md.x2 - c.x1, md.y2 - c.y1, TH->row_out, LV_OPA_COVER, 0);
 			else if (cs.press && cs.en) th_fill (l, &c, md.x1 - c.x1, md.y1 - c.y1, md.x2 - c.x1, md.y2 - c.y1, DOT_DITHER, LV_OPA_COVER, 0);
 			goto meter;
 		}
@@ -341,13 +341,13 @@ static void grid_draw (lv_event_t *e)
 			lv_area_t a = {c.x1 + x, c.y1 + y + 2, c.x1 + x + cw - 1, c.y1 + y + ph - 3};
 			th_paint_key (l, &a, "", 0, f, TH_KEY, 0, cs.press && cs.en, 0, 0);
 			int ly = y + ph / 2;
-			uint32_t led = cs.armed ? (s_V.state == SRV_REC ? 0xFF3B30 : 0xD83A2E) : 0x4C4E52;
-			if (cs.armed) th_fill (l, &c, x + LU (8), ly - LU (9), x + LU (26), ly + LU (9), th_mix (0x2B2D30, led, 80), LV_OPA_COVER, LV_RADIUS_CIRCLE);
+			uint32_t led = cs.armed ? (s_V.state == SRV_REC ? TH->bad : th_mix (TH->win, TH->bad, 200)) : TH->win_edge;
+			if (cs.armed) th_fill (l, &c, x + LU (8), ly - LU (9), x + LU (26), ly + LU (9), th_mix (TH->win, led, 80), LV_OPA_COVER, LV_RADIUS_CIRCLE);
 			th_fill (l, &c, x + LU (12), ly - LU (5), x + LU (22), ly + LU (5), led, LV_OPA_COVER, LV_RADIUS_CIRCLE);
-			th_text (l, &c, x + LU (32), y + (ph - fh) / 2, x0 - x - LU (40), f, cs.armed ? 0xF0F0F0 : busy () ? 0x6E7176 : 0xB8BBC0,
+			th_text (l, &c, x + LU (32), y + (ph - fh) / 2, x0 - x - LU (40), f, cs.armed ? TH->ink : busy () ? TH->faint : TH->sub,
 				 LV_TEXT_ALIGN_LEFT, name);
-			th_fill (l, &c, x0 - LU (4), y0 - LU (4), clipx + LU (10), y0 + bh + 3, 0x08090A, LV_OPA_COVER, 3);	// the meter's window
-			th_frame (l, &c, x0 - LU (4), y0 - LU (4), clipx + LU (10), y0 + bh + 3, 0x3A3C40, 1, 3);
+			th_fill (l, &c, x0 - LU (4), y0 - LU (4), clipx + LU (10), y0 + bh + 3, TH->row_out, LV_OPA_COVER, 5);	// the meter's window
+			th_frame (l, &c, x0 - LU (4), y0 - LU (4), clipx + LU (10), y0 + bh + 3, TH->win_edge, TH->edge_w, 5);
 		}
 	meter:;
 		int n = nseg (x0, x1), st = sidecar_rec_stereo (id);
@@ -359,7 +359,7 @@ static void grid_draw (lv_event_t *e)
 		}
 		else bar (l, &c, x0, y0, bh, n, cs.lit[0], cs.hold[0], cs.armed);
 		if (O) th_fill (l, &c, clipx, y0, clipx + 3, y0 + bh - 1, cs.clip ? TH->accent_hi : 0x262626, LV_OPA_COVER, 0);
-		else th_fill (l, &c, clipx, y0, clipx + LU (6), y0 + bh - 1, cs.clip ? 0xFF3B30 : 0x3A2A2A, LV_OPA_COVER, 1);
+		else th_fill (l, &c, clipx, y0, clipx + LU (6), y0 + bh - 1, cs.clip ? TH->bad : th_mix (TH->row_out, TH->bad, 50), LV_OPA_COVER, 2);
 	}
 }
 
@@ -368,7 +368,7 @@ static void cell_inval (int k)
 	lv_area_t c;
 	lv_obj_get_coords (s_Grid, &c);
 	int x = col_x (k / ROWS), y = (k % ROWS) * pitch ();
-	lv_area_t a = {c.x1 + x - 4, c.y1 + y, c.x1 + x + col_w () + 3, c.y1 + y + pitch () + 3};	// (CLASSIC's key shadow)
+	lv_area_t a = {c.x1 + x - 4, c.y1 + y, c.x1 + x + col_w () + 3, c.y1 + y + pitch () + 3};	// (SIDECAR's key edge)
 	lv_obj_invalidate_area (s_Grid, &a);
 }
 static void meter_inval (int k)
@@ -480,11 +480,11 @@ static void warn_show (const char *c)
 	if (O) lv_snprintf (b, sizeof b, drv ? "THE %s DRIVE MAY FALL BEHIND" : "THE CARD MAY FALL BEHIND", s_V.vol);
 	else lv_snprintf (b, sizeof b, drv ? "The %s drive may fall behind" : "The SD card may fall behind", s_V.vol);
 	th_label_set (s_DlgText[0], b);
-	lv_snprintf (b, sizeof b, O ? "NEEDS %s: %u %% OF ITS %s %s" : "This take needs %s, %u %% of its %s (%s).", nd, s_V.warn_pct, sp,
+	lv_snprintf (b, sizeof b, O ? "NEEDS %s: %u %% OF ITS %s %s" : "This take needs %s, %u%% of %s (%s)", nd, s_V.warn_pct, sp,
 		     s_V.speed_measured ? (O ? "(BENCH)" : "measured") : (O ? "(GUESS)" : "not measured: STATUS > Storage bench"));
 	for (char *q = b; O && *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;	// (MB/S on the OLED)
 	th_label_set (s_DlgText[1], b);
-	th_label_set (s_DlgText[2], O ? "BLOCKS IT MISSES ARE SILENCE" : "Missed blocks are written as silence: fewer channels?");
+	th_label_set (s_DlgText[2], O ? "BLOCKS IT MISSES ARE SILENCE" : "Missed blocks become silence: fewer channels?");
 	lv_obj_remove_flag (s_Scrim, LV_OBJ_FLAG_HIDDEN);
 	lv_obj_remove_flag (s_Dlg, LV_OBJ_FLAG_HIDDEN);
 }
@@ -584,7 +584,7 @@ static void hit_draw (lv_event_t *e)
 	else
 	{
 		if (on) th_fill (l, &c, 0, 0, w - 1, h - 1, th_mix (TH->win, TH->accent, 64), LV_OPA_COVER, 4);
-		if (pressed) th_fill (l, &c, 0, 0, w - 1, h - 1, th_mix (TH->win, 0xFFFFFF, 40), LV_OPA_COVER, 4);
+		if (pressed) th_fill (l, &c, 0, 0, w - 1, h - 1, th_mix (TH->win, TH->accent, 40), LV_OPA_COVER, TH->radius);
 		glyph (l, &c, gx, h / 2 - 1, gh, paused, on ? (paused ? TH->win_ink : TH->accent_hi) : TH->win_dim);
 		if (on)
 		{
@@ -701,13 +701,13 @@ static void arm_cb (lv_obj_t *o, int idx, void *ud)
 void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 {
 	int O = oled ();
-	const int dx = TH->dx, dy = TH->dy, Wd = W (), H = O ? TH->h : LU (428) + dy;
+	const int dx = TH->dx, dy = TH->pdy, Wd = W (), H = O ? TH->h - LU (25) : LU (428) + dy;
 	s_Cmd = c;
 	s_bTakes = 0, s_nDel = -1, s_nPress = -1, s_nTakesGen = ~0u, s_nRows = TROWS, s_nTop = 0, s_nDlg = DLG_NONE, s_nDragY = -1;
 	s_nStatusW = -1, s_nValidWas = -1, s_nClock = ~0u;
 	memset (s_Drawn, 0, sizeof s_Drawn);
 	if (!s_bHave) { memset (&s_V, 0, sizeof s_V); s_V.ntakes = -1; s_V.bits = 24; s_V.rate = 48000; }
-	lv_obj_t *pg = th_box ((lv_obj_t *) parent, 0, y0, Wd, H);
+	lv_obj_t *pg = th_box ((lv_obj_t *) parent, 0, y0, Wd, H + (O ? LU (25) : 0));
 	s_Page = pg;
 	const lv_font_t *mi = mi_font ();
 	if (O)
@@ -723,16 +723,17 @@ void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 		s_Status = label_w (pg, LU (114), LU (51), LU (120) + dx / 2, mi, TH->dim, 0);
 		for (int i = 0; i < 4; i++) s_Info[i] = label_w (pg, LU (237) + dx / 2, LU (16) + i * LU (11), LU (62) + dx / 2, mi, i == 0 ? TH->ink : TH->dim, 0);
 		s_TakesKey = th_key (pg, LU (301) + dx, LU (15), LU (51), LU (46), "TAKES", TH_KEY | TH_KEY_SMALL, takes_cb, 0);
+		lv_obj_add_flag (s_TakesKey, LV_OBJ_FLAG_HIDDEN);	// (a pill of the REC row now)
 		for (int g = 0; g < 3; g++) s_Group[g] = th_label (pg, col_x (g) + 3, LU (63), mi, TH->faint, group (g, 0));
 	}
 	else
 	{
 		s_TitleBar = 0;
-		const int ww = LU (508) + dx;		// the display window; the keys at its right
+		const int ww = Wd - LU (210);		// the display window; REC and ARM at its right (TAKES is a pill of the REC row)
 		th_panel (pg, LU (8), LU (6), ww, LU (62), "", TH_PANEL_WINDOW);
 		s_Clock = th_box (pg, LU (20), LU (6), LU (156), LU (62));
-		s_Take = label_w (pg, LU (188), LU (12), ww - LU (188) - LU (112), TH->f_mid, TH->win_ink, 0);
-		s_State = label_w (pg, ww - LU (112), LU (15), LU (106), TH->f_small, TH->win_dim, 1);
+		s_Take = label_w (pg, LU (188), LU (12), ww - LU (188) - LU (118), TH->f_mid, TH->win_ink, 0);
+		s_State = label_w (pg, ww - LU (118), LU (15), LU (112), TH->f_small, TH->win_dim, 1);
 		s_Status = label_w (pg, LU (188), LU (41), ww - LU (188) - LU (6), mi, TH->win_dim, 0);
 		s_Info[0] = label_w (pg, LU (188) + LU (150), LU (41), ww - LU (188) - LU (150) - LU (6), mi, TH->win_dim, 1);
 		s_Info[1] = s_Info[2] = s_Info[3] = 0;
@@ -744,6 +745,7 @@ void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 		s_TakesKey = th_key (pg, kx + LU (192), LU (6), Wd - LU (8) - (kx + LU (192)), LU (62), "TAKES", TH_KEY, takes_cb, 0);
 		th_key_font (s_ArmKey, TH->f_body);
 		th_key_font (s_TakesKey, TH->f_body);
+		lv_obj_add_flag (s_TakesKey, LV_OBJ_FLAG_HIDDEN);
 		for (int g = 0; g < 3; g++)
 		{
 			s_Group[g] = th_label (pg, col_x (g) + 2, LU (72), TH->f_micro, TH->sub, group (g, 1));
@@ -767,8 +769,8 @@ void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 		static const char *const kH[4] = {"TAKE", "LENGTH", "SIZE", "FILES"};
 		const int hx[4] = {3, LU (150) + dx / 3, LU (202) + dx / 2, LU (258) + 2 * dx / 3};
 		for (int k = 0; k < 4; k++) s_THead[k] = th_label (s_TBox, hx[k], 1, mi, TH->faint, kH[k]);
-		const int rh = pitch ();
-		s_nRowH = rh;
+		const int rh = pitch () < LU (18) ? LU (18) : pitch (), fit = (H - LU (62) - 10) / rh;	// (0.5.1: 18 dots a row at least; 800x480 shows seven)
+		s_nRows = fit < TROWS ? fit : TROWS, s_nRowH = rh;
 		for (int i = 0; i < TROWS; i++)
 		{
 			int y = 10 + i * rh, ty = y + (rh - 11) / 2 + 1;
@@ -791,9 +793,9 @@ void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 		s_TBox = th_box (pg, 0, LU (72), Wd, H - LU (72));
 		th_panel (s_TBox, LU (8), 0, Wd - LU (16), H - LU (76), "", TH_PANEL_WINDOW);
 		static const char *const kH[4] = {"Take", "Length", "Size", "Files"};
-		const int hx[4] = {LU (28), 360 + dx / 3, 480 + dx / 2, 600 + 2 * dx / 3};
+		const int hx[4] = {LU (28), 360 + dx / 3, 480 + dx / 2, (THEME_BOXED (TH->id) ? LU (600) : 600) + 2 * dx / 3};	// (SIDECAR, GRID: the faces keep their size at 1280x720, the last column follows the layout)
 		for (int k = 0; k < 4; k++) s_THead[k] = th_label (s_TBox, hx[k], LU (10), TH->f_small, TH->win_dim, kH[k]);
-		const int nr = (H - LU (76) - LU (40)) / LU (44) < TROWS ? (H - LU (76) - LU (40)) / LU (44) : TROWS, rh = (H - LU (76) - LU (40)) / nr;	// 7 rows of 44 px, 8 of 54
+		const int nr = (H - LU (76) - LU (40)) / LU (40) < TROWS ? (H - LU (76) - LU (40)) / LU (40) : TROWS, rh = (H - LU (76) - LU (40)) / nr;	// 6 rows of 42 px at 800x480 (the sub-page row took 58), 8 of 47 at 1280x720
 		s_nRows = nr, s_nRowH = rh;
 		for (int i = 0; i < TROWS; i++)
 		{
@@ -835,7 +837,7 @@ void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 		lv_obj_set_style_bg_color (s_Dlg, lv_color_hex (TH->bg), 0);
 		lv_obj_set_style_bg_opa (s_Dlg, LV_OPA_COVER, 0);
 		lv_obj_set_style_border_color (s_Dlg, lv_color_hex (TH->ink), 0);
-		lv_obj_set_style_border_width (s_Dlg, 1, 0);
+		lv_obj_set_style_border_width (s_Dlg, TH->edge_w, 0);
 		lv_obj_add_flag (s_Dlg, LV_OBJ_FLAG_CLICKABLE);		// taps stop here
 		for (int i = 0; i < 3; i++) s_DlgText[i] = label_w (s_Dlg, LU (8), LU (8) + i * LU (16) + (i ? LU (4) : 0), LU (284), i ? mi : TH->f_body, i == 2 ? TH->accent_hi : TH->ink, 0);
 		s_DlgNo = th_key (s_Dlg, LU (8), LU (70), LU (136), LU (32), "CANCEL", TH_KEY, dlg_cb, (void *) 0);
@@ -843,14 +845,14 @@ void sidecar_rec_create (void *parent, int y0, sidecar_rec_cmd_t c)
 	}
 	else
 	{
-		s_Dlg = th_box (pg, (Wd - LU (520)) / 2, LU (100) + dy / 2, LU (520), LU (220));
-		th_panel (s_Dlg, 0, 0, LU (520), LU (220), "", TH_PANEL_WINDOW);
+		s_Dlg = th_box (pg, (Wd - LU (536)) / 2, LU (100) + dy / 2, LU (536), LU (220));
+		th_panel (s_Dlg, 0, 0, LU (536), LU (220), "", TH_PANEL_WINDOW);
 		lv_obj_add_flag (s_Dlg, LV_OBJ_FLAG_CLICKABLE);
 		for (int i = 0; i < 3; i++)
-			s_DlgText[i] = label_w (s_Dlg, LU (24), LU (20) + i * LU (34) + (i ? LU (6) : 0), LU (472), i ? TH->f_body : TH->f_mid2,
+			s_DlgText[i] = label_w (s_Dlg, LU (24), LU (20) + i * LU (34) + (i ? LU (6) : 0), LU (488), i ? TH->f_body : TH->f_mid2,
 						i == 2 ? TH->warn : TH->win_ink, 0);
-		s_DlgNo = th_key (s_Dlg, LU (24), LU (146), LU (224), LU (56), "Cancel", TH_KEY, dlg_cb, (void *) 0);
-		s_DlgYes = th_key (s_Dlg, LU (272), LU (146), LU (224), LU (56), "Delete", TH_KEY_DANGER | TH_KEY_FILL, dlg_cb, (void *) 1);
+		s_DlgNo = th_key (s_Dlg, LU (24), LU (146), LU (232), LU (56), "Cancel", TH_KEY, dlg_cb, (void *) 0);
+		s_DlgYes = th_key (s_Dlg, LU (280), LU (146), LU (232), LU (56), "Delete", TH_KEY_DANGER | TH_KEY_FILL, dlg_cb, (void *) 1);
 		th_key_font (s_DlgNo, TH->f_title);
 		th_key_font (s_DlgYes, TH->f_title);
 	}
@@ -914,7 +916,7 @@ void sidecar_rec_set (const sidecar_rec_view_t *v)
 	char b[80], r[64];
 	// the title / state
 	static const char *const kSt[4] = {"IDLE", "ARMED: PLAY STARTS", "RECORDING", "SAVING"};
-	static const char *const kStC[4] = {"Idle", "Armed: PLAY", "Recording", "Saving..."};	// (the state's box: 106 px)
+	static const char *const kStC[4] = {"Idle", "Armed: PLAY", "Recording", "Saving..."};	// (the state's box: 112 px)
 	const char *sn = st >= 0 && st < 4 ? (O ? kSt : kStC)[st] : "";
 	if (st == SRV_REC && v->arm_mode) sn = O ? "RECORDING: STOP ENDS" : "Rec: STOP ends";
 	if (!v->valid) sn = O ? "OFF" : "Off";
@@ -933,7 +935,7 @@ void sidecar_rec_set (const sidecar_rec_view_t *v)
 	if (O) lv_snprintf (b, sizeof b, "%s", v->take[0] ? v->take : "NO TAKE YET");
 	else lv_snprintf (b, sizeof b, "REC   %s", v->take[0] ? v->take : "no take yet");
 	th_label_fit (s_Take, b);
-	th_label_color (s_Take, st == SRV_REC ? (O ? TH->accent_hi : 0xFFFFFF) : v->take[0] ? (O ? TH->ink : TH->win_ink) : (O ? TH->dim : TH->win_dim));
+	th_label_color (s_Take, st == SRV_REC ? (O ? TH->accent_hi : TH->hc == 3 ? TH->accent_hi : 0xFFFFFF) : v->take[0] ? (O ? TH->ink : TH->win_ink) : (O ? TH->dim : TH->win_dim));
 	unsigned files = 0;
 	for (int id = 0; id < SRV_CH; id++) files += v->mask >> id & 1;
 	unsigned left = v->need_kbps ? (unsigned) ((unsigned long long) v->free_mb * 1024 / v->need_kbps) : 0;
@@ -981,7 +983,7 @@ void sidecar_rec_set (const sidecar_rec_view_t *v)
 		else lv_snprintf (r, sizeof r, "%u kHz  %u-bit  %u file%s", v->rate / 1000, v->bits, files, files == 1 ? "" : "s");
 		th_label_set (s_Status, r);
 		th_label_color (s_Status, warn ? TH->warn : TH->win_dim);
-		int full = lv_obj_get_width (s_Take) + 112 - 6, sw = warn ? full : th_text_width (mi_font (), r) + 8;
+		int full = lv_obj_get_width (s_Take) + 112 - 6, sw = warn ? full : th_text_width (mi_font (), r) + (THEME_BOXED (TH->id) ? 2 : 8);	// (SIDECAR, GRID: capitals are wider, the time left keeps the room)
 		if (sw > full) sw = full;
 		if (sw != s_nStatusW)				// (only a change moves them)
 		{

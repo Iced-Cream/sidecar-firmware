@@ -5,7 +5,8 @@ $(shell ../../../tools/gen_version.sh)
 CXX ?= c++
 CXXFLAGS := -std=c++17 -O2 -g -Wall -Wextra -I.. -I../../../core -Ishim -fsanitize=address,undefined -fno-sanitize-recover=all
 SRC := ../output.cpp ../midi_in.cpp ../emu_proto.cpp ../../../core/fx/out_measure.cpp
-TESTS := $(patsubst %.cpp,build/%,$(filter-out test_content.cpp,$(wildcard test_*.cpp))) build/test_stor_fatfs_exfat build/test_stor_fatfs_lfn3
+TESTS := $(patsubst %.cpp,build/%,$(filter-out test_content.cpp test_keys_ui.cpp,$(wildcard test_*.cpp))) build/test_stor_fatfs_exfat build/test_stor_fatfs_lfn3 \
+         build/test_keys_ui
 RMPSRC := ../../../teensy/libraries/RytmPlugins/src
 CORE := ../../../core
 ENG := $(CORE)/build/engines
@@ -14,19 +15,36 @@ CORE_SRC := $(addprefix $(CORE)/,engine.cpp project_key.cpp lfo.cpp hooks.cpp no
             pool/pool.cpp pool/sample_ram_pool.cpp presets/libs.cpp host/platform_host.cpp host/newlib_rand.cpp)
 .PHONY: all clean content fatfs-mac
 all: $(TESTS)
-	@set -e; for t in $(TESTS); do ./$$t; done; ../../../tools/tests/test_gen_version.sh; ./test_pi5_flags.sh; python3 ../../../tools/tests/test_rytm_bridge.py -q; echo "ALL PI PORTABLE TESTS PASS"
+	@set -e; for t in $(TESTS); do ./$$t; done; ../../../tools/tests/test_gen_version.sh; ./test_pi5_flags.sh; python3 ../../../tools/tests/test_rytm_bridge.py -q; python3 ../../../tools/tests/test_make_update.py -q; echo "ALL PI PORTABLE TESTS PASS"
 build/%: %.cpp $(SRC) $(wildcard ../*.h) $(wildcard shim/circle/*.h) $(CORE)/fx/out.h $(CORE)/fx/out_mix.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $< $(SRC)
+# the remote UI service's portable part (remote_srv.cpp) against the protocol library's C files (ui/remote), with the real client
+RMT := ../../ui/remote
+RMT_C := $(RMT)/rmt_proto.c $(RMT)/rmt_views.c $(RMT)/rmt_cli.c $(RMT)/rmt_sha256.c
+build/test_remote_srv: test_remote_srv.cpp ../remote_srv.cpp ../remote_srv.h $(RMT_C) $(wildcard $(RMT)/*.h) check.h
+	@mkdir -p build/rmt
+	for f in $(RMT_C); do cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -c $$f -o build/rmt/$$(basename $$f .c).o || exit 1; done
+	$(CXX) $(CXXFLAGS) -o $@ test_remote_srv.cpp ../remote_srv.cpp build/rmt/*.o
+# the remote UI's views with no display (remote_views_pi.cpp, the kernel's view section): a fake engine, the real service and client; links no LVGL
+build/test_remote_views: test_remote_views.cpp ../remote_views_pi.cpp ../remote_views_pi.h ../remote_srv.cpp ../remote_srv.h $(RMT_C) $(wildcard $(RMT)/*.h) check.h
+	@mkdir -p build/rmt
+	for f in $(RMT_C); do cc -std=c11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -c $$f -o build/rmt/$$(basename $$f .c).o || exit 1; done
+	$(CXX) $(CXXFLAGS) -DSIDECAR_SEQED=1 -o $@ test_remote_views.cpp ../remote_views_pi.cpp ../remote_srv.cpp build/rmt/*.o
 # usb=mirror's descriptor and per-block helpers (mirror_desc.h) with the Overbridge block layout (ob_block.h)
 build/test_mirror_desc: test_mirror_desc.cpp ../mirror_desc.h ../../../teensy/libraries/RytmHost/ob_block.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -I../../../teensy/libraries/RytmHost -o $@ $<
 # the real ob_usb.cpp on a fake Circle (shim_ob/); copied, so its quoted includes find the shim's neighbours before the real ones
-build/test_ob_usb: test_ob_usb.cpp ../ob_usb.cpp ../ob_usb.h ../ep_halt.h ../ob_follow.cpp ../ob_follow.h ../a4_in.cpp ../a4_in.h ../drift_src.h $(CORE)/device/a4.h ../output.cpp ../../../teensy/libraries/RytmHost/ob_block.h $(CORE)/device/digitakt.cpp $(CORE)/device/a4.cpp $(CORE)/device/device.h $(CORE)/fx/out.h $(wildcard shim_ob/*.h) $(wildcard shim_ob/circle/*.h) $(wildcard shim_ob/circle/usb/*.h) check.h
+build/test_ob_usb: test_ob_usb.cpp ../ob_usb.cpp ../ob_usb.h ../ep_halt.h ../ob_follow.cpp ../ob_follow.h ../a4_in.cpp ../a4_in.h ../drift_src.h $(CORE)/device/a4.h ../output.cpp ../../../teensy/libraries/RytmHost/ob_block.h $(CORE)/device/digitakt.cpp $(CORE)/device/a4.cpp $(CORE)/device/device.h $(CORE)/fx/out.h $(CORE)/fx/out.cpp $(CORE)/fx/send_fx.h $(wildcard shim_ob/*.h) $(wildcard shim_ob/circle/*.h) $(wildcard shim_ob/circle/usb/*.h) check.h
 	@mkdir -p build/ob_src
 	cp ../ob_usb.cpp ../ob_usb.h ../ob_follow.cpp ../ob_follow.h build/ob_src/
 	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -Ibuild/ob_src -Ishim_ob -I.. -I../../../core -I../../../teensy/libraries/RytmHost -o $@ test_ob_usb.cpp build/ob_src/ob_usb.cpp build/ob_src/ob_follow.cpp ../a4_in.cpp ../output.cpp $(CORE)/device/digitakt.cpp $(CORE)/device/a4.cpp $(CORE)/fx/out.cpp $(CORE)/fx/out_measure.cpp -DOB_USB_TEST
+# the looper's Pi side (test_loop_pi.cpp): the real ob_usb.cpp on the fake Circle, test_ob_usb.cpp's Bus, loop_keep.cpp on a temp folder
+build/test_loop_pi: test_loop_pi.cpp test_ob_usb.cpp ../loop_keep.cpp ../loop_keep.h ../loop_plan.h ../loop_pi.h ../ob_usb.cpp ../ob_usb.h ../ep_halt.h ../ob_follow.cpp ../ob_follow.h ../a4_in.cpp ../a4_in.h ../drift_src.h $(CORE)/device/a4.h ../output.cpp ../output.h ../recorder.h $(CORE)/rec/rec_names.cpp $(CORE)/rec/rec_names.h $(CORE)/rec/rec_wav.h $(CORE)/device/digitakt.cpp $(CORE)/device/a4.cpp $(CORE)/device/device.h $(CORE)/fx/out.h $(CORE)/fx/out.cpp $(CORE)/loop/loop.h $(wildcard shim_ob/*.h) $(wildcard shim_ob/circle/*.h) $(wildcard shim_ob/circle/usb/*.h) check.h
+	@mkdir -p build/loop_ob_src
+	cp ../ob_usb.cpp ../ob_usb.h ../ob_follow.cpp ../ob_follow.h build/loop_ob_src/
+	$(CXX) -std=c++17 -O2 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all -Ibuild/loop_ob_src -Ishim_ob -I.. -I../../../core -I../../../teensy/libraries/RytmHost -o $@ test_loop_pi.cpp build/loop_ob_src/ob_usb.cpp build/loop_ob_src/ob_follow.cpp ../a4_in.cpp ../output.cpp ../loop_keep.cpp $(CORE)/rec/rec_names.cpp $(CORE)/device/digitakt.cpp $(CORE)/device/a4.cpp $(CORE)/fx/out.cpp $(CORE)/fx/out_measure.cpp -DOB_USB_TEST
 # usb=mirror's box side: the same, built with CIRCLE_GADGET_MIRROR and RASPPI=4 (the xHC's Reset Endpoint), against the
 # recording gadget of shim_ob/sidecar_gadget.h
 build/test_ob_mirror: test_ob_mirror.cpp ../ob_usb.cpp ../ob_usb.h ../ep_halt.h ../ob_follow.cpp ../ob_follow.h ../a4_in.cpp ../a4_in.h ../mirror_desc.h ../drift_src.h $(CORE)/device/a4.h ../output.cpp ../../../teensy/libraries/RytmHost/ob_block.h $(CORE)/device/digitakt.cpp $(CORE)/device/a4.cpp $(CORE)/device/device.h $(CORE)/fx/out.h $(wildcard shim_ob/*.h) $(wildcard shim_ob/circle/*.h) $(wildcard shim_ob/circle/usb/*.h) check.h
@@ -60,15 +78,26 @@ build/test_gadget_wake: test_gadget_wake.cpp ../../circle/gadget_wake.h check.h
 build/test_gadget_flush: test_gadget_flush.cpp ../../circle/gadget_flush.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $<
+# the Pi 5's 640x480-without-EDID hint (pi/ui/display_hint.h) and the boot screen that shows it (sidecar_splash.c, C)
+HINT_C := ../../ui/sidecar_splash.c ../../ui/sidecar_dot.c ../../ui/sidecar_dotfont.c ../../ui/sidecar_wordmark.c
+build/test_display_hint: test_display_hint.cpp ../../ui/display_hint.h ../../ui/sidecar_splash.h $(HINT_C) check.h
+	@mkdir -p build/hint
+	for f in $(HINT_C); do $(CC) -O2 -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=all -c $$f -o build/hint/$$(basename $$f .c).o || exit 1; done
+	$(CXX) $(CXXFLAGS) -o $@ $< $(patsubst ../../ui/%.c,build/hint/%.o,$(HINT_C))
 # the touch screen's 4-point calibration (pi/ui/touch_cal.c, Settings > Display)
 build/test_touch_cal: test_touch_cal.cpp ../../ui/touch_cal.c ../../ui/touch_cal.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $<
 # the send FX's Pi part with the core's (card-free) send FX
-build/test_sendfx_pi: test_sendfx_pi.cpp ../sendfx_pi.cpp ../sendfx_pi.h $(CORE)/fx/send_fx.cpp $(CORE)/fx/send_fx.h $(CORE)/fx/stutter_fx.h $(CORE)/fx/insert.cpp $(CORE)/fx/insert.h $(CORE)/fx/amp.cpp $(CORE)/fx/amp.h $(CORE)/fx/out.cpp $(CORE)/fx/out.h ../spsc.h check.h
+build/test_sendfx_pi: test_sendfx_pi.cpp ../sendfx_pi.cpp ../sendfx_pi.h ../spectrum_pi.cpp ../spectrum_pi.h ../spectrum.h $(CORE)/fx/send_fx.cpp $(CORE)/fx/send_fx.h $(CORE)/fx/stutter_fx.h $(CORE)/fx/insert.cpp $(CORE)/fx/insert.h $(CORE)/fx/amp.cpp $(CORE)/fx/amp.h $(CORE)/fx/out.cpp $(CORE)/fx/out.h ../spsc.h check.h
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) -o $@ $< ../sendfx_pi.cpp $(CORE)/fx/send_fx.cpp $(CORE)/fx/insert.cpp $(CORE)/fx/master.cpp $(CORE)/fx/amp.cpp $(CORE)/fx/out.cpp $(CORE)/fx/out_measure.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $< ../sendfx_pi.cpp ../spectrum_pi.cpp $(CORE)/fx/send_fx.cpp $(CORE)/fx/insert.cpp $(CORE)/fx/master.cpp $(CORE)/fx/amp.cpp $(CORE)/fx/out.cpp $(CORE)/fx/out_measure.cpp
 # the master FX: the OUT fill's crossfade, the ring to core 2 and back, bit for bit while bypassed, latency, cost
+# the spectrum (spectrum.h: the tap, the FFT bands, the reader; spectrum_pi.cpp: the engine's taps) and its /ws topic, with
+# the analysis's cost on the Mac (printed; the sanitizers make it slower than a plain -O2 build)
+build/test_spectrum: test_spectrum.cpp ../spectrum.h ../spectrum_pi.cpp ../spectrum_pi.h ../ws_topics.h ../ws_session.h $(CORE)/fx/out.cpp $(CORE)/fx/out.h check.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ $< ../spectrum_pi.cpp $(CORE)/fx/out.cpp $(CORE)/fx/out_measure.cpp
 build/test_masterfx_pi: test_masterfx_pi.cpp ../masterfx_pi.cpp ../masterfx_pi.h $(CORE)/fx/limiter.h $(CORE)/fx/master.cpp $(CORE)/fx/master.h $(CORE)/fx/send_fx.cpp $(CORE)/fx/send_fx.h $(CORE)/fx/insert.cpp $(CORE)/fx/insert.h $(CORE)/fx/amp.cpp $(CORE)/fx/amp.h $(CORE)/fx/out.cpp $(CORE)/fx/out.h ../spsc.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $< ../masterfx_pi.cpp $(CORE)/fx/master.cpp $(CORE)/fx/send_fx.cpp $(CORE)/fx/insert.cpp $(CORE)/fx/amp.cpp $(CORE)/fx/out.cpp $(CORE)/fx/out_measure.cpp
@@ -85,6 +114,10 @@ build/test_rec_play: test_rec_play.cpp ../rec_play.cpp ../rec_play.h $(CORE)/rec
 build/test_fsweb: test_fsweb.cpp ../fsweb.cpp ../fsweb.h $(RMPSRC)/rmp_loader.cpp $(CORE)/lib/sha256.cpp check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -DFSWEB_HOST -I$(RMPSRC) -o $@ $< ../fsweb.cpp $(RMPSRC)/rmp_loader.cpp $(CORE)/lib/sha256.cpp
+# the web update (update.cpp, docs/web-update.md) on a temp folder: checks, trial, commit, revert, power cuts at every write
+build/test_update: test_update.cpp ../update.cpp ../update.h ../fsweb.cpp ../fsweb.h ../webnext_path.h $(RMPSRC)/rmp_loader.cpp $(CORE)/lib/sha256.cpp ../../../tools/make_update.py check.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -DFSWEB_HOST -I$(RMPSRC) -o $@ $< ../update.cpp ../fsweb.cpp $(RMPSRC)/rmp_loader.cpp $(CORE)/lib/sha256.cpp
 # the power supply's state (power_state.cpp): get_throttled and the Pi 5's max_current to the warning and /status
 build/test_power_state: test_power_state.cpp ../power_state.cpp ../power_state.h check.h
 	@mkdir -p build
@@ -120,6 +153,40 @@ build/test_presetweb: test_presetweb.cpp ../presetweb.cpp ../presetweb.h $(CORE)
 	@mkdir -p build
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_presetweb.cpp ../presetweb.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# 0.5.0: the display's MORPH page view (morph_pi.cpp) from the scenes (core/mod/scene.h) on the core's Mac library
+build/test_morph_pi: test_morph_pi.cpp ../morph_pi.cpp ../morph_pi.h ../../ui/sidecar_morph.h $(CORE)/mod/scene.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_POLY=1 -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_morph_pi.cpp ../morph_pi.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# the INSERT FX / MASTER FX views' touch bases and defaults (insfx_pi.cpp) on the core's Mac library. insfx_pi.cpp's own
+# core_port.h is the Pi's (sniprintf = the newlib subset): the copy built here leaves it out, the core's Mac port has sniprintf
+build/test_insfx_pi: test_insfx_pi.cpp ../insfx_pi.cpp ../insfx_pi.h ../../ui/sidecar_insfx.h ../../ui/sidecar_mfx.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	sed '/#include "core_port.h"/d' ../insfx_pi.cpp > build/insfx_pi_mac.cpp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_POLY=1 -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_insfx_pi.cpp build/insfx_pi_mac.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# which VOICE knobs take a finger (voice_pi.cpp EditGate) on the core's Mac library; voice_pi.cpp's own core_port.h is the Pi's: left out
+build/test_voice_gate: test_voice_gate.cpp ../voice_pi.cpp ../voice_pi.h ../../ui/sidecar_voice.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	sed '/#include "core_port.h"/d' ../voice_pi.cpp > build/voice_pi_mac.cpp
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_POLY=1 -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. -I$(ENG)/Plaits -I$(ENG)/Juno -I$(ENG)/DaisySP -I$(ENG)/Sampler -I$(CORE)/../sdk -I$(RMPSRC) \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_voice_gate.cpp build/voice_pi_mac.cpp ../seditview_pi.cpp ../../ui/rytm_pattern.c $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# TBLB: the machine view's table B fields (wgview_pi.cpp Fill) on the core's Mac library. wgview_pi.cpp includes platform.h (the
+# core's host/ one here); the sidecar_wgview_* state it asks the display for is the test's own (LVGL is not built here)
+build/test_wgview_pi: test_wgview_pi.cpp ../wgview_pi.cpp ../wgview_pi.h ../../ui/sidecar_wgview.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_POLY=1 -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. -I$(ENG)/Plaits -I$(ENG)/Juno -I$(ENG)/DaisySP -I$(ENG)/Sampler -I$(CORE)/../sdk -I$(RMPSRC) \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_wgview_pi.cpp ../wgview_pi.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# 0.5.0: the display's LOOP page view (loopview_pi.cpp) from the looper (core/loop/loop.h) on the core's Mac library
+build/test_loopview_pi: test_loopview_pi.cpp ../loopview_pi.cpp ../loopview_pi.h ../../ui/sidecar_loop.h $(CORE)/loop/loop.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_POLY=1 -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_loopview_pi.cpp ../loopview_pi.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# 0.5.0: the display's XY page view (xypad_pi.cpp) from the XY pad (core/mod/xypad.h) on the core's Mac library
+build/test_xypad_pi: test_xypad_pi.cpp ../xypad_pi.cpp ../xypad_pi.h ../../ui/sidecar_xy.h $(CORE)/mod/xypad.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -DCORE_POLY=1 -DCORE_MSAMP=1 -I$(CORE)/host -I$(CORE) -I.. \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -o $@ test_xypad_pi.cpp ../xypad_pi.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
 $(CORE)/build/libcore.dylib: $(wildcard $(CORE)/*.cpp $(CORE)/*/*.cpp $(CORE)/*.h $(CORE)/*/*.h)
 	@test -f $(CORE)/build/libengines.a || { echo "bundleweb: run 'make -C core engines' first"; exit 1; }
 	$(MAKE) -C $(CORE) lib
@@ -128,6 +195,10 @@ build/test_scope_pi: test_scope_pi.cpp ../scope_pi.cpp ../scope_pi.h ../../ui/si
 	@mkdir -p build
 	$(CXX) -I$(CORE)/host $(CXXFLAGS) -Wno-unused-parameter -o $@ $< ../scope_pi.cpp
 # the storage layer (docs/STORAGE.md): the volumes' state machine and rules, the bench on a simulated drive and a temp folder
+# the first boot's grow of the SD image (sdgrow.cpp) on in-memory disks laid out by sdimg_fixture.h
+build/test_sdgrow: test_sdgrow.cpp ../sdgrow.cpp ../sdgrow.h sdimg_fixture.h check.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ $< ../sdgrow.cpp
 build/test_stor_vol: test_stor_vol.cpp ../stor_vol.cpp ../stor_vol.h ../stor_out.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $< ../stor_vol.cpp
@@ -150,11 +221,12 @@ build/fatfs-%/ff.h: $(FATFS_SRC)/ff.c $(FATFS_SRC)/ffconf.h
 	sed $(FATFS_HOST) $(if $(filter exfat,$*),$(STOR_EXFAT_SED),) $(FATFS_SRC)/ffconf.h > $(dir $@)ffconf.h
 FATFS_DEPS = test_stor_fatfs.cpp ../stor_vol.cpp ../stor_vol.h check.h
 # the DWC2 gadget's EP0 and endpoint cancel (test_gadget_ep0.cpp): Circle's dwusbgadgetendpoint*.cpp with the Pi 4
-# gadget patch stack (pi/engine/build.sh's order, up to circle-gadget-stray.patch), copied into build/dwc and patched
+# gadget patch stack (pi/engine/build.sh's order, up to circle-gadget-unplug.patch), copied into build/dwc and patched
 # there, on a fake register file (shim_dwc/)
 DWC_ROOT := $(if $(filter %/circle,$(CIRCLE_BUILD)),$(CIRCLE_BUILD),$(CIRCLE_BUILD)/circle)
 DWC_PATCHES := $(addprefix ../../circle/,circle-gadget.patch circle-gadget-wake.patch circle-gadget-reset.patch \
-	       circle-gadget-mirror.patch circle-gadget-softconnect.patch circle-gadget-stray.patch)
+	       circle-gadget-mirror.patch circle-gadget-softconnect.patch circle-gadget-stray.patch \
+	       circle-gadget-unplug.patch)
 build/dwc/.patched: $(DWC_PATCHES) ../../circle/gadget_wake.h ../../circle/gadget_flush.h
 	@test -f $(DWC_ROOT)/lib/usb/gadget/dwusbgadgetendpoint0.cpp || { echo "test_gadget_ep0: no Circle at $(DWC_ROOT) (CIRCLE_BUILD=.../pi/circle/build)"; exit 1; }
 	@rm -rf build/dwc && mkdir -p build/dwc/lib/usb
@@ -163,7 +235,25 @@ build/dwc/.patched: $(DWC_PATCHES) ../../circle/gadget_wake.h ../../circle/gadge
 	@cp ../../circle/gadget_flush.h build/dwc/include/circle/usb/gadget/gadgetflush.h
 	@cd build/dwc && for p in $(DWC_PATCHES); do patch -s -p1 < ../../$$p || exit 1; done
 	@touch $@
-build/test_gadget_ep0: test_gadget_ep0.cpp ../mirror_ep.h build/dwc/.patched $(wildcard shim_dwc/*.h shim_dwc/circle/*.h shim_dwc/circle/usb/*.h shim_dwc/circle/usb/gadget/*.h) check.h
+# the real OnTransferDropped bodies of CSidecarMIDIEP, CNcmEP and CMirrorEP (the text between the braces), included by the
+# test's stand-ins (they name the members as the classes do): a changed body is compiled and run, a renamed one fails here
+build/drop_midi.inc: DROPCLS := CSidecarMIDIEP
+build/drop_ncm.inc: DROPCLS := CNcmEP
+build/drop_mirror.inc: DROPCLS := CMirrorEP
+build/drop_%.inc: ../sidecar_gadget.cpp
+	@mkdir -p build
+	@awk -v cls=$(DROPCLS) 'index($$0, "void " cls "::OnTransferDropped (boolean bIn)") == 1 {f=1; next} f && !s && /^\{$$/ {s=1; next} f && s && /^\}$$/ {exit} f && s {print}' ../sidecar_gadget.cpp > $@
+	@test -s $@ || { echo "test_gadget_ep0: no $(DROPCLS)::OnTransferDropped in sidecar_gadget.cpp"; exit 1; }
+build/test_gadget_ep0: test_gadget_ep0.cpp ../mirror_ep.h ../ep_stop.h ../sidecar_gadget.cpp build/dwc/.patched build/drop_midi.inc build/drop_ncm.inc build/drop_mirror.inc $(wildcard shim_dwc/*.h shim_dwc/circle/*.h shim_dwc/circle/usb/*.h shim_dwc/circle/usb/gadget/*.h) check.h
+	@# the stand-ins stop an endpoint as the real classes do (the descriptor's number and direction): the statement is in the source
+	@grep -q 'ep_stop::stop (\*this, GetEPNumber (), GetDirection () == DirectionIn);' ../sidecar_gadget.cpp || { echo "test_gadget_ep0: CSidecarMIDIEP::Stop changed (the stand-in CMidiTestEP follows it)"; exit 1; }
+	@grep -q 'ep_stop::stop (\*this, m_nEP, m_Role != RoleOut);' ../sidecar_gadget.cpp || { echo "test_gadget_ep0: CNcmEP::Stop changed (CNcmTestEP follows it)"; exit 1; }
+	@# the stop times are logged where a real bus suspend reaches them (LogStats), not in CSidecarGadget::OnSuspend (UpdatePlugAndPlay / SoftConnect only)
+	@grep -q '^	LogSuspendStops (pLogger);' ../sidecar_gadget.cpp || { echo "test_gadget_ep0: LogStats does not call LogSuspendStops"; exit 1; }
+	@awk '/^void CSidecarGadget::OnSuspend/ {f=1} f && /ep_stop::take/ {bad=1} f && /^}/ {f=0} END {exit bad}' ../sidecar_gadget.cpp || { echo "test_gadget_ep0: CSidecarGadget::OnSuspend takes the stop stats again (a bus suspend never calls it)"; exit 1; }
+	@# the real dwusbgadget.cpp (the suspended-state acknowledgement of the OUT EP's EP disabled) compiles against the patched headers
+	@grep -q 'DWHCI_DEV_OUT_EP_INT_EP_DISABLED);.*circle-gadget-unplug' build/dwc/lib/usb/gadget/dwusbgadget.cpp || { echo "test_gadget_ep0: dwusbgadget.cpp has no suspended-state EP disabled ack"; exit 1; }
+	$(CXX) -std=c++17 -fsyntax-only -w -Ibuild/dwc/include build/dwc/lib/usb/gadget/dwusbgadget.cpp
 	$(CXX) -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  -Ishim_dwc -Ibuild/dwc/include -I. -I.. -o $@ $< build/dwc/lib/usb/gadget/dwusbgadgetendpoint.cpp \
 	  build/dwc/lib/usb/gadget/dwusbgadgetendpoint0.cpp
@@ -196,8 +286,15 @@ content: build/test_content
 # target stopped building. The engines' headers too (core/build/engines: make -C core engines copies them).
 CONTENT_FLAGS := -std=c++17 -O1 -g -Wall -Wextra -Wno-unused-parameter -ffp-contract=fast -DCORE_POLY=1 -DCORE_MSAMP=1 \
   -I$(CORE) -I$(CORE)/host -I$(RMPSRC) $(ENG_INC) $(ENG_FLAGS)
-build/test_content: test_content.cpp ../bridge.cpp ../bridge.h check.h $(CORE)/build/libcore.dylib
+# (bridge::tick calls the display's MORPH / XY / SONG pages' Tick: their portable halves linked too; test_content has
+# its own song_pi::Tick)
+BRIDGE_SRC := ../bridge.cpp ../morph_pi.cpp ../loopview_pi.cpp ../xypad_pi.cpp ../song_pi.cpp
+build/test_content: test_content.cpp $(BRIDGE_SRC) ../bridge.h check.h $(CORE)/build/libcore.dylib
 	@mkdir -p build
-	$(CXX) $(CONTENT_FLAGS) -o $@ $< ../bridge.cpp $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+	$(CXX) $(CONTENT_FLAGS) -o $@ $< $(filter-out ../song_pi.cpp,$(BRIDGE_SRC)) $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
+# bridge::keys_ui (Settings > MIDI on the touchscreen, 0.5.0): the same build as content's
+build/test_keys_ui: test_keys_ui.cpp $(BRIDGE_SRC) ../bridge.h check.h $(CORE)/build/libcore.dylib
+	@mkdir -p build
+	$(CXX) $(CONTENT_FLAGS) -I.. -o $@ $< $(BRIDGE_SRC) $(CORE)/build/libcore.dylib -Wl,-rpath,$(abspath $(CORE)/build)
 clean:
 	rm -rf build

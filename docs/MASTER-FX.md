@@ -35,7 +35,7 @@ The Rytm's own controls in through mode:
 Report 50 needs a Rytm with this 0.4.0 0030-fx-in. On older mods every stem is summed, centred: mono, and all tracks must be taken off main by
 hand or they double. The page says which.
 
-Take playback (and the looper, later) comes after the chain: it is not processed twice. The recorder's source 24 POST stays the
+Take playback (and the looper, which is not in 0.5.2) comes after the chain: it is not processed twice. The recorder's source 24 POST stays the
 voices' pair before the chain. MASTER (IN 0/1) holds the chain's output, the Rytm's mix around it.
 
 ## Levels
@@ -79,9 +79,13 @@ Four slots in a row, then a POST EQ, then LEV.
 - **One FX code path.** Slots 1, 2 are chain M1 of `ins::Engine`, slots 3, 4 chain M2, with its POST EQ. Every INSERT TYPE works, SAT among them (docs/INSERT-FX.md): 15 frames each, tape on the mix is the use it was built for.
 - **AMP**: its own cap, 2 instances, outside the voices' 6. One instance on (L + R) / 2 on both sides, or an L/R pair (two instances,
   each side its own). `MAX 2` past that.
-- **Send FX types as inserts**: CHORUS, COMB, SPACE, RINGS, CLOUD, HALO: a second `fx::SendFx`, through `SendFx::Insert`, the same
-  fades, zones and clears, the same output [measured: under 1e-4 of the send FX's own return after a settling time]. Two at a time; a third is refused and the slot keeps what
-  it has. Mono in, as on the buses. A MIX knob each (127: only the return). CRUSH and RINGMOD exist as INSERT types.
+- **Send FX types as inserts**: CHORUS, COMB, SPACE, RINGS, CLOUD, HALO: through `SendFx::Insert`, the same
+  fades, zones and clears, the same output [measured: under 1e-4 of the send FX's own return after a settling time].
+  0.5.0: the buses B1..B3 take them too (docs/INSERT-FX.md), and the room is shared: **4 at a time, the master and the buses
+  together**, on two insert `fx::SendFx` of two slots each (the send FX's own is apart). A fifth is refused and the slot keeps
+  what it has; the console says why (`mfx: RINGS: 4 send FX inserts at most, the master and the buses together (4 in use)`),
+  the Rytm's F TYPE passes them over with `SEND FX INSERTS: 4 IN USE` in the footer, the web pages grey them out with a line.
+  Mono in, as on the buses. A MIX knob each (127: only the return). CRUSH and RINGMOD exist as INSERT types.
 - **STUTTER** is not a master type: its ring is mono; idle, it would fold the chain to mono.
 - **BYPASS** crossfades over 10 ms. The chain keeps running, so tails stay and re-engaging is instant; its core time stays too.
   Bypassed and faded, the 12 channels are bit for bit what they were [measured]. Every slot off: no work on any core.
@@ -96,13 +100,18 @@ Four slots in a row, then a POST EQ, then LEV.
 | MIX | a send type's dry / wet | 0..127 |
 | POST EQ | HPF LPF LOW HIGH | |
 
-No p-locks and no LFO targets yet.
+No p-locks. LFO targets (0.5.0, core/lfo.h): `M1`, `M2` for the slots (params as an INSERT chain's: A P1..P4, B P1..P4,
+the POST EQ), `MFX` for LEV and MIX1..4, and (0.5.0) B1A..B3B: the bus slots' send TYPE MIX (docs/INSERT-FX.md).
 
 ## Where to set it
 
 - **Rytm**: page MASTER, host-drawn, so it takes no Rytm code space: on the LEFT / RIGHT ring and in the SIDECAR MENU; no UP key (T1..T13 are
   taken, a new key is a Rytm mod). A..D P1..P4, E SLOT, F TYPE, G MIX or MODE, H SRC, YES bypass, RIGHT the EQ view (H LEV there).
-- **Touchscreen**: Settings > Send FX > Master. Every size. Tap a TYPE for the next, ON, SRC, the AMP's mode; the knobs are shown, set from the Rytm or the web.
+- **Touchscreen**: Settings > Send FX > Master. Every size. Tap a TYPE for the next, ON, SRC, the AMP's mode. The P1..P4 bars, MIX (a send
+  TYPE) and LEV take a finger: a drag along the bar changes the value relative to where the finger landed (it never jumps to the
+  finger; a dead zone of a quarter touch size keeps a tap a tap), from the value as set (not as it plays: an LFO or a scene does not move
+  the start); a double tap sets the default (the TYPE's, MIX 40, LEV 100). The lines are an encoder turn's (`mfx=S:pK:V`, `mfx=S:mix:V`,
+  `mfx=lev:V`, so a manual edit wins over a scene's morph), at most one every 30 ms while dragging and always the value at the lift.
 - **Web**: the Send FX tab; the STEM TRIM and the limiter's reading only here and on the console.
 - **Console**: `mfx`, `mfx=byp:0|1`, `mfx=src:ret|mix`, `mfx=lev:V`, `mfx=trim:DB` (0 or -1..-24), `mfx=S:type:T`, `mfx=S:p1..p4:V`, `mfx=S:mix:V`, `mfx=S:pair:0|1`,
   `mfx=S:off` (S 1..4), `mfx=eq:hpf|lpf|low|high:V`, `mfx=eq:off`, `mfx=reset`, `mfx=stats` (core 2's load, underruns, the limiter's reduction).
@@ -131,7 +140,7 @@ The added latency is the way back: `kPrime` 96 frames, the send FX's margin agai
 
 ## Cost
 
-See `test_master`, `bench mfx` in the boot log (a chain without AMP; add 2 x `bench amp` for a pair). Memory: +5.9 MB (the second SendFx),
+See `test_master`, `bench mfx` in the boot log (a chain without AMP; add 2 x `bench amp` for a pair). Memory: +11.8 MB (0.5.0: the two insert SendFx, shared with the buses; 5.9 MB before),
 +280 KB (2 AMP engines), +128 KB (DELAY lines). The limiter runs on core 0: about 5 ns a frame on a Mac [measured], 40-60 cycles a frame on
 a Pi [inferred], under 0.3 % of core 0 at the worst; 384 B of delay.
 

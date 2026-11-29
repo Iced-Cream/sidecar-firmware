@@ -62,10 +62,13 @@
 #include "ob_speed.h"
 #include "sendfx_pi.h"
 #include "masterfx_pi.h"		// the master FX chain
+#include "spectrum_pi.h"
 #include "rec_pi.h"
+#include "loop_pi.h"
 #include "bridge.h"
 #include "device/device.h"
 #include "fx/out_measure.h"		// stereo=measure's read-back (MAIN L/R)
+#include "samp/preview.h"		// the sample browser's preview (POST)
 #include "shared.h"
 
 static const char From[] = "rytmob";
@@ -115,6 +118,10 @@ static CUSBHCIRootPort *s_pRetryPort = 0;		// its root port: Circle's, it lives 
 static CUSBStandardHub *s_pRetryHub = 0;		// or the Pi 4's VL805 hub (BuiltInHub), which lives as long too
 static u32 NowMs (void) { return (u32) (CTimer::GetClockTicks64 () / (CLOCKHZ / 1000)); }	// wraps at 2^32 ms
 volatile boolean CObUsb::s_bActive = TRUE;
+#if RASPPI >= 5
+volatile boolean CObUsb::s_bFading = FALSE;
+volatile unsigned CObUsb::s_nFadeLeft = 0;
+#endif
 s32 *CObUsb::s_pCapBuf = 0;
 volatile unsigned CObUsb::s_nCapPos = 0;
 volatile unsigned CObUsb::s_nCapOutPos = 0;
@@ -980,6 +987,7 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		float PR[ob::kFramesPerBlock][4];			// the PRE and POST pairs as sent (the recorder's 23 / 24)
 		Output::Taps T;
 		T.lr = LR, T.feed = FD, T.pairs = PR;
+		const uint64_t nRender = g_Output.PulledFrame ();	// this block's first frame's render frame (the looper's playback, core/loop)
 		if (s_bActive) g_Output.Pull (F, ob::kFramesPerBlock, V, &T);
 		else
 		{
@@ -996,7 +1004,12 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		if (s_bActive) sendfx_pi::AddReturn (F, ob::kFramesPerBlock, X);	// the send FX's return on 2/3 or 0/1
 		if (s_bActive) CObFollow::Mix (F, ob::kFramesPerBlock);		// a4=1: the A4's MAIN on 2/3 (ob_follow.h)
 		if (s_bActive) masterfx_pi::Process (F, ob::kFramesPerBlock);	// the master chain over all that (masterfx_pi.h)
+		if (s_bActive) loop_pi::OutMix (F, ob::kFramesPerBlock, nRender);	// the master looper's loop onto MAIN L / R, after the master FX (core/loop, spec-050 3.5)
+		spectrum_pi::FromOut (V, X, F, ob::kFramesPerBlock);	// the spectrum's strip, while a reader wants it (a copy)
 		g_Play.mix (F, ob::kFramesPerBlock);		// a take's playback onto MAIN L / R (rec_play.h; idle: nothing)
+#if CORE_MSAMP
+		core::preview::mix (F, ob::kFramesPerBlock, core::out::device ().post[0], core::out::device ().post[1]);	// the browser's preview on POST (core/samp/preview.h; idle: nothing)
+#endif
 		{
 			u8 nSt = 0;					// the voices on PRE / POST: their take files stereo
 			for (int v = 0; v < ob::kVoices; v++) nSt |= core::out::control.route[v] != core::out::kTrk ? 1u << v : 0;
@@ -1004,6 +1017,15 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		}
 		if (g_Rec.wants_side ()) g_Rec.out_block (V, X, ob::kFramesPerBlock, LR, PR);	// the voices as rendered, the FX, the pairs
 		if (bridge::samp_wants_voices ()) bridge::samp_voices (V, ob::kFramesPerBlock, LR, X);	// the sampler's Sidecar voice (X: its FX, CHOP)
+#if RASPPI >= 5
+		if (s_bFading)					// FadeOut: every channel, a frame at a time
+			for (int f = 0; f < ob::kFramesPerBlock; f++)
+			{
+				float g = (float) s_nFadeLeft / FadeFrames;
+				if (s_nFadeLeft) s_nFadeLeft--;
+				for (int c = 0; c < ob::kChannels; c++) F[f][c] = (s32) (F[f][c] * g);
+			}
+#endif
 		for (int f = 0; f < ob::kFramesPerBlock; f++)
 		{
 			core::simd::be32 (pBlock + ob::kHeaderBytes + 4 * m_nOutCh * f, F[f], m_nOutCh);
@@ -1124,6 +1146,7 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 			}
 
 			u16 c = ob::block_counter (pBlk);
+			unsigned nLostFrames = 0;		// frames the counter says never came before this block (the looper's ring: silence)
 			if (m_bHaveIn && c != m_nExpectIn)
 			{
 				u16 d = (u16) (c - m_nExpectIn);
@@ -1133,6 +1156,7 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 				else
 				{
 					unsigned lost = d / ob::kFramesPerBlock;
+					nLostFrames = lost * ob::kFramesPerBlock;
 					m_nInLost += lost;
 					if (lost > m_nInMaxGap) m_nInMaxGap = lost;
 					if (s_bCapOn) s_nCapLost += lost;
@@ -1148,6 +1172,13 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 			m_nInBlocks++;
 			good++;
 			if (CSidecarGadget::Get () != 0) CSidecarGadget::Get ()->FromRytmBlock (pBlk);	// UAC2 IN 1-12
+			if (m_nInCh == ob::kChannels && loop_pi::WantsIn ())	// the master looper's ring: MAIN L / R (a Rytm; the A4's waits for its check)
+			{
+				int32_t LR[2 * ob::kFramesPerBlock];
+				for (int f = 0; f < ob::kFramesPerBlock; f++)
+					LR[2 * f] = ob::block_sample (pBlk, ob::kChannels, f, 0), LR[2 * f + 1] = ob::block_sample (pBlk, ob::kChannels, f, 1);
+				loop_pi::InBlock (LR, ob::kFramesPerBlock, nLostFrames, bridge::render_frames ());
+			}
 			boolean bRecIn = g_Rec.wants_in (), bSampIn = bridge::samp_wants_in ();
 			if (bRecIn || bSampIn)		// the recorder: the selected channels into its ring (rec_pi.h); the sampler's (core/samp)
 			{
@@ -1177,6 +1208,13 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 				for (int f = 0; f < ob::kFramesPerBlock; f++)
 					for (int c = 0; c < ob::kChannels; c++) L[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
 				bridge::livein_in (&L[0][0], ob::kFramesPerBlock, ob::kChannels);
+			}
+			if (bridge::sidechain_on ())	// SIDECHAIN (core/fx/sidechain.h): the stems and AUDIO IN into the key bus, as they come
+			{
+				s32 K[ob::kFramesPerBlock][ob::kChannels];
+				for (int f = 0; f < ob::kFramesPerBlock; f++)
+					for (int c = 0; c < ob::kChannels; c++) K[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
+				bridge::sidechain_in (&K[0][0], ob::kFramesPerBlock, ob::kChannels);
 			}
 			if (core::out::meas::active ())	// stereo=measure: MAIN L/R read back (core/fx/out_measure.h)
 				for (int f = 0; f < ob::kFramesPerBlock; f++)
@@ -1430,12 +1468,17 @@ struct TCircleIo : UsbMidiMerge::Io
 	CSidecarGadget *pSidecar;
 	bool bFailed = false;				// a send failed in this Poll, first at nFailUs (EpBox: the MIDI OUT's error time)
 	unsigned nFailUs = 0;
+	unsigned nSendUs = 0;				// how long the last send () blocked (lagdiag.h TxDiag: the Rytm taking its input)
 	bool send (const u8 *p, unsigned n) override
 	{
+		unsigned t0 = CTimer::GetClockTicks ();
 		bool ok = pMIDI != 0 && pMIDI->SendEventPackets (p, n);
+		nSendUs = CTimer::GetClockTicks () - t0;
 		if (!ok && !bFailed) bFailed = true, nFailUs = CTimer::GetClockTicks ();
 		return ok;
 	}
+	uint32_t last_send_us (void) override			{ return nSendUs; }
+	unsigned engine_pending (void) override			{ return g_ToHost.Waiting (); }
 	bool key (u32 *w) override				{ return g_KeysToRytm.pop (w); }
 	bool has_computer (void) override			{ return pSidecar != 0; }
 	void computer_connected (bool bUp) override		{ pSidecar->RytmMIDIConnected (bUp); }

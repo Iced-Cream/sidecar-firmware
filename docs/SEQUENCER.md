@@ -863,8 +863,24 @@ built since (rui1048, below, "E0 on the Rytm"); the RANDOM page waits for the se
   (`poly=bind`) and the sequencer's own playback are not shifted; steps already recorded do not move when OCT changes.
   Stored as a 8th byte of the pattern's poly block (written only when OCT is not 0, so a file without OCT stays byte for
   byte as before) and as the 8th number of `poly=` (optional).
+- **CHORD REC (encoder H, `seq=poly:T:chord=0|1`):** playing is poly as ever (the CHRM pads and a MIDI keyboard sound
+  every held note, recording or not). What changes is what live recording (REC + PLAY) writes. **OFF** (the default):
+  a mono line, last note wins, as when recording a mono synth: a note pressed while another is held ends the held
+  note's recorded length at that moment and records itself; releasing the newest while an older one is still held does
+  not resume the older one in the recording; two notes that land on one step leave only the later one, so a pass of
+  live recording never puts two notes on a step. Chords already in the pattern (step-entered, or recorded earlier with
+  ON) are untouched. **ON:** every held note is recorded with its own length (chords, overlapping lengths). It is one
+  rule in `seq.cpp note()`, the single entry of live recording: the pads (poly's channel binding, `seq::midi`), a
+  keyboard (`keys.cpp`, `seq::note`) and the Pi's bridge all end there. The Rytm-sequenced tracks are not covered
+  (the Rytm records one NOTE per trig anyway). Step and grid entry of several notes on a step is not live recording
+  and is unchanged. Two details of the OFF rule: the held note is cut at the new note's *recorded* start (step +
+  micro, so quantised or not there is no overlap and no gap), and a note that lands on the same step as the held one
+  replaces it by design (a grace note or a fast run inside one step keeps only its last note; with CHORD REC ON they
+  all stay). A held key does not carry over a punch-out (REC off) or a pattern switch: its note is left as recorded.
+  Stored as the 9th byte of the pattern's poly block (written only when ON, so a file with OFF stays
+  byte for byte as before; an older file reads as OFF) and as the 9th number of `poly=` (optional).
 - **Where it is stored (decided):** in the pattern (a v4 block per track), and as the Rytm track's **default** in
-  `tracks.txt` (`poly=T:V,A,U,D,S,G,O`; O, the PAD OCT, is optional when read): a track plays its pattern's config, else its default - the last one set on it in
+  `tracks.txt` (`poly=T:V,A,U,D,S,G,O,C`; O, the PAD OCT, and C, CHORD REC, are optional when read): a track plays its pattern's config, else its default - the last one set on it in
   this project. So a track keeps its voicing across patterns as an A4 keeps POLY CONFIG in its kit, a pattern may still
   differ, and nothing new is written to the card on the control core (the pattern's and the tracks' existing saves).
   Per kit was the alternative: the A4's place, but the Sidecar's seq data has no per-kit file, and a new per-kit card
@@ -1003,9 +1019,12 @@ core/ui/page_keys.h). An older host opens its SIDECAR page instead.
 | D DTUN | DETUNE | 0..127 (FUNC: by 8) |
 | E SPRD | SPREAD | 0..127 (FUNC: by 8) |
 | F GRP | GROUP | OFF, 1..4: stored, not played yet (POLYPHONY.md 7) |
+| G OCT | PAD OCT | -3..+3 |
+| H CHRD | CHORD REC | OFF (default), ON: live recording writes a mono line, or every held note |
 
 - Each turn is the console's `seq=poly:T:<key>=<value>` (`seq::command`): the pattern's config and the track's default
-  in `tracks.txt`, exactly as the console, the web page and the touchscreen's POLY tool. No core/seq change.
+  in `tracks.txt`, exactly as the console and the touchscreen's POLY tool (the web page has no poly controls). CHORD REC (H) is
+  reached from the console (`seq=poly:T:chord=0|1`, 0 and 1 only) and this encoder.
 - **The info line** under the title is what the config resolves to now (inst::resolve_for, describe_short's figures):
   `4 NOTES 4 INST 2.92%` (+ ` CUT` when the budget or the machine's maximum cut it); the machine is left out (the Rytm's
   line holds 25 characters; the touchscreen's says `PLAITS 4 INST ...`).
@@ -1620,12 +1639,42 @@ and a note's flags bit 1 (selected).
 - It pages the window to that note, and scrolls the note's row to the middle when it is off the window or in its top
   four rows (the card sits above the note).
 - The playhead does not move the window while NOTE EDIT is on, and the Rytm's PAGE does not move it either.
-- The Rytm's selection gets a second frame (amber on CLASSIC, the accent on OLED).
+- The Rytm's selection gets a second frame (light coral on SIDECAR, the accent on OLED).
+
+**From the web** (2026-11-07; `seq::note_edit_line`, run by pi/engine/seqed_pi.cpp on core 3): console lines that do
+what the Rytm's DATA push and A..E do, on the same selection and the same undo history. T is the Rytm track 0..11 (as
+in `seqed=move`), S a step 0..127, P a MIDI note.
+
+| line | what |
+|---|---|
+| `seqed=nsel:T:S:P:ON` | the note (S, P) into the selection (ON 1) or out (0), and highlighted. NOTE EDIT comes on for T if it is off (as DATA's first turn) |
+| `seqed=nset:T:ADD:S.P,S.P,...` | the selection becomes these notes (ADD 1: they are added). Notes not there are skipped and counted; the highlight goes to the first of them in play order. A line is at most 191 characters (the console's queue), about 20 notes: a longer box select goes as ADD 0, then ADD 1 lines |
+| `seqed=nclr:T` | the selection cleared; NOTE EDIT stays on (the Rytm's NO with a selection) |
+| `seqed=nedit:T:E:D[:F]` | knob E (0 POS, 1 NUDG, 2 LEN, 3 PTCH, 4 VEL) turned D detents (-127..127, not 0), F 1 as with FUNC held. It edits the selection, else the highlighted note, exactly as the Rytm's A..E (`ne_enc`) |
+| `seqed=ndel:T` | the selection (else the highlighted note) deleted at once: no second ask, the web asks if it wants to |
+| `seqed=noff:T` | NOTE EDIT left |
+
+One detent: POS a step (FUNC: 1/96 step, as NUDG); NUDG 1/96 step (FUNC 12/96); LEN 1/16 step, 6/96 (FUNC a step);
+PTCH a semitone (FUNC an octave), or a scale degree with the pattern's scale and QNT EDIT / PLAY (FUNC a semitone);
+VEL 1 (FUNC 8). POS and PTCH skip a place that is taken (16 steps / 12 semitones / 7 degrees at most) and stop at the
+track's end and 0..127. One undo level a gesture, as on the Rytm: the same knob within 1 s on the same highlight is one
+level, so a drag's lines are one; UNDO is `seqed=undo:T` (or FUNC + YES on the Rytm).
+
+nsel and nset may bring NOTE EDIT on: outside the Rytm's seq mode the SEQ page's track becomes T (the Rytm's SEQ page,
+if open, shows T). The Rytm then shows what its own entry shows: the page on the notes view at the highlight's page, the
+highlight's step amber and the selected steps green on the trig LEDs, `SELECTED n` in the footer for a second. The
+other lines need NOTE EDIT on T already. Refused, with the reason in the reply line (`seqed: T1: ...`): not a poly
+track; not the shown track; the Rytm's SEQ page asks a question; a trig is held on the Rytm; NOTE EDIT is off / on
+another track; the Rytm's seq mode is on another track; no note at step S pitch P (nsel), none of those notes (nset);
+no note to edit / delete; no room there (POS), no pitch free (PTCH); the project is still loading (nedit, ndel). A
+malformed line is answered `seqed: bad line ...`. The web view (`seq`: `noteEdit` `on` `step` `pitch` `sel`, a note's
+flags bit 1 for selected) carries NOTE EDIT only while the shown track is the SEQ page's track, which nsel / nset make
+so.
 
 ### Code
 
-- core/seq/seq.cpp: the `ne_*` block before `ui_key`, `note_edit()`, `note_selected()`, `note_edit_range()` and
-  `data_wanted()`, the LEDs, and FOLLOW held while NOTE EDIT is on.
+- core/seq/seq.cpp: the `ne_*` block before `ui_key`, `note_edit()`, `note_selected()`, `note_edit_range()`,
+  `note_edit_line()` (the web's lines) and `data_wanted()`, the LEDs, and FOLLOW held while NOTE EDIT is on.
 - core/seq/seq.h: `NoteEdit`.
 - core/ui/page_seq.cpp: `ne_draw`, and the roll's marks.
 - core/ui/remote.cpp: `send_mask`'s `data`.

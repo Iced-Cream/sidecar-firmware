@@ -4,9 +4,11 @@
 // (selftest.h). Cores 1-3: cores.cpp.
 #include "kernel.h"
 #include "idlewait.h"
+#include "sdgrow.h"		// the first boot's grow of the SD image
 #include "ob_follow.h"	// CObFollow::HaltResets (/status "usbhalt")
 #include "mbtrace.h"
 #include "blackbox_pi.h"	// the black box (2026-10-30): the whole log appended to /.rytm/blackbox.log
+#include "lagdiag.h"	// "Lag now" and the lag diagnostics lines (lagdiag.h)
 #include "crumb.h"		// the crash breadcrumb (2026-10-29): kept over a watchdog reset, reported here at the next boot
 
 static volatile unsigned s_nTempC;	// the SoC temperature as the stats line last read it (once a second); /status and the UI show this
@@ -18,7 +20,12 @@ static volatile unsigned s_nTempC;	// the SoC temperature as the stats line last
 #include "wgview_pi.h"		// the display's WAVETABLE / GRANULAR view
 #include "preset_pi.h"		// the display's JUNO / 6-OP FM preset pages
 #include "chopview_pi.h"		// the display's CHOP page
+#include "seditview_pi.h"		// the display's SAMPLE EDIT page (core/samp/sedit.h)
 #include "song_pi.h"		// the display's SONG page (core/song)
+#include "loop_pi.h"		// 0.5.0: the master looper (core/loop/loop.h)
+#include "loopview_pi.h"		// 0.5.0: the display's LOOP page (core/loop/loop.h)
+#include "morph_pi.h"		// 0.5.0: the display's MORPH page (core/mod/scene.h)
+#include "xypad_pi.h"		// 0.5.0: the display's XY page (core/mod/xypad.h)
 #include "voice_pi.h"		// the display's VOICE page, the Rytm's UP + T1..T5 (rui1036b)
 #include "insfx_pi.h"		// the display's INSERT FX page (fx-ins)
 #include "scope_pi.h"		// touch2: the display's SCOPE page (UP + T9)
@@ -31,8 +38,6 @@ static volatile unsigned s_nTempC;	// the SoC temperature as the stats line last
 #include "seqed_pi.h"
 #include "rytmpat_pi.h"		// the Rytm pattern view (its SysEx dump)
 #include "../ui/sidecar_rytmpat.h"
-static rytm_pattern_t s_RytmPat;	// the newest decoded Rytm pattern: the PAT page's, VOICE's p-locks
-static int s_nRytmPatIndex = -1;
 #endif
 
 #include <circle/alloc.h>
@@ -47,6 +52,10 @@ static int s_nRytmPatIndex = -1;
 #include <circle/synchronize.h>
 #include <circle/util.h>
 #include <circle/version.h>
+#if RASPPI >= 5
+#include <circle/bcm2712.h>		// the power button's GPIO
+#include <circle/macros.h>
+#endif
 #include <fatfs/ff.h>
 
 #include "bridge.h"
@@ -60,24 +69,31 @@ static int s_nRytmPatIndex = -1;
 #include "sendfx_pi.h"
 #include "paircode_pi.h"	// the pairing code that gates the network (paircode.h)
 #include "usbc_pi.h"		// the USB-C mode for the SIDECAR MENU > USB-C (usb_mode.h)
+#include "ui_contrast.h"	// the SIDECAR theme's high contrast (uicontrast=)
+#include "ui_style.h"	// the display theme's words (uistyle=)
 #include "midibridge_pi.h"	// the Rytm MIDI bridge (midibridge.h): off at every boot
 #include "sdfiles.h"
 #include "wifi.h"
+#include "usbnet_pi.h"		// the USB-C network (docs/usb-network.md)
+#include "remote_pi.h"		// the remote UI over the USB-C cable (docs/remote-ui.md)
+#include "../ui/remote/rmt_seqview.h"	// its play head and PAT views
+#include "remote_views_pi.h"	// its views, built with or without a display
+#include "pwrbtn.h"		// the card drain's cap and its settle rule (the power-off's, and the restart the late-computer prompt asks for)
+#include "update_pi.h"		// the firmware update from the web page (docs/web-update.md)
 #include "rec_pi.h"
 #include "bundle_pi.h"		// project bundles (core/bundle, docs/BUNDLES.md)
 #include "lib_pi.h"		// the sample library (core/lib, docs/LIBRARY.md)
 #include "fmt/fmt.h"		// the format registry: display.txt keeps the keys this build does not read (class S)
 #include "stor_pi.h"
 #include "version.h"
+#if RASPPI >= 5
+#include "fan_pi.h"		// the fan header (fan.h: its speed)
+#endif
 #include <circle/new.h>
 
-// why OVERBRIDGE is not in this build (the boot line for usb=mirror, usbmode=overbridge refused): 0.4.1 builds the
-// mirror for the Pi 4 only (pi/engine/build.sh)
-#if RASPPI >= 5
-static const char NoMirrorWhy[] = "Overbridge passthrough on the Pi 5 comes in 0.4.2";
-#else
+// why OVERBRIDGE is not in this build (the boot line for usb=mirror, usbmode=overbridge refused): the Circle tree has no
+// mirror patches (pi/engine/build.sh puts them on the Pi 4 and the Pi 5 trees)
 static const char NoMirrorWhy[] = "no circle-gadget-mirror.patch";
-#endif
 
 // The Pi 5 engine test mode (PI5_TESTMODE=1 builds only; docs/pi5.md "Engine test mode"): testsecs=, its watchdog and
 // reboot, /usbtest.log, testcard=1. A plain PI5_GADGET=1 build has the gadget and none of this, so a release card takes it.
@@ -105,9 +121,33 @@ extern bool g_bCardGuard;			// card_guard.cpp: testcard=1
 #endif
 
 static const char From[] = "engine";
+// BenchChains' results (core 0, before cores 1-3), LogBench's rows: [0] the master chain, [1..] the send TYPE insert sets
+static const int ChainBenches = 3;
+static struct { u64 nTicks; u32 nWorst; } s_ChainBench[ChainBenches];
+// sdgrow.h's disk: the whole card through CEMMCDevice (whole 512-byte sectors only; GetSize is in bytes, -1 if unknown)
+class CEmmcDisk : public sdgrow::Disk
+{
+public:
+	explicit CEmmcDisk (CEMMCDevice *pEMMC) : m_pEMMC (pEMMC) {}
+	uint64_t sectors () const override { u64 n = m_pEMMC->GetSize (); return n == (u64) -1 ? n : n / 512; }
+	bool read (uint64_t lba, void *pSector) override { return readSectors (lba, pSector, 1); }
+	bool readSectors (uint64_t lba, void *p, uint32_t n) override	// one multi-block command
+	{
+		return m_pEMMC->Seek (lba * 512) == lba * 512 && m_pEMMC->Read (p, n * 512) == (int) (n * 512);
+	}
+	bool write (uint64_t lba, const void *pSector) override
+	{
+		return m_pEMMC->Seek (lba * 512) == lba * 512 && m_pEMMC->Write (pSector, 512) == 512;
+	}
+private:
+	CEMMCDevice *m_pEMMC;
+};
 static const char RebootMagic[] = "RYTM-REBOOT";
 static volatile boolean s_bRebootRequested = FALSE;
 static void RebootRequest (void) { s_bRebootRequested = TRUE; }   // UART IRQ: core 0's loop stops cleanly first
+static lagdiag::Marker s_LagMarker, s_LagWarn;	// "Lag now" (lagnow): core 0 only
+static lagdiag::Snap s_LagSnap;		// the last second's figures for the marker's snapshot (LogStats, core 0)
+static unsigned s_nLagRxAt, s_nLagTxAt;	// when s_LagSnap.rx / .tx were set (m_Timer ticks)
 static unsigned s_nMidiInLost;		// the Rytm's USB MIDI bytes lost: a full g_MidiIn (the stats line's "lost")
 // the bundle job's rescans (console commands, as the web page's uploads send them; core 0)
 static CConsole *s_pBundleConsole = 0;
@@ -186,6 +226,7 @@ CKernel::CKernel (void)
 	memset (&m_Ui, 0, sizeof m_Ui);
 	m_Ui.screensaver = -1;
 	for (unsigned c = 0; c < SIDECAR_UI_CORES; c++) m_Ui.load[c] = -1;
+	for (unsigned v = 0; v < SIDECAR_UI_TRACKS; v++) m_Ui.vload[v] = -1;
 	// no m_ActLED.Blink (3) (the skeleton's): it held the boot 2.1 s before the first log line (measured 2026-10-16);
 	// the boot screen shows the start now
 }
@@ -285,6 +326,15 @@ boolean CKernel::Initialize (void)
 				m_bTestCard ? "testcard=1: the card in use, Sidecar's folders only" : "no card for the engine");
 	}
 #endif
+	// updtrial=1 is only in cmdline-try.txt, the web update's trial boot (update_pi.h, docs/web-update.md): the watchdog
+	// from here on, fed at each boot step, so a trial that hangs anywhere in its start resets too - and the next boot
+	// reads config.txt again, the old kernel. Its own commit, 30 s after the start, makes it permanent.
+	m_bUpdTrial = m_Options.GetAppOptionDecimal ("updtrial", 0) != 0;
+	if (m_bUpdTrial)
+	{
+		m_Watchdog.Start (15);
+		m_Logger.Write (From, LogNotice, "updtrial=1: the web update's trial boot, the watchdog on from here");
+	}
 	m_Logger.RegisterPanicHandler (CrumbPanic);
 	s_nPmRsts = read32 (ARM_PM_RSTS);
 	crumb::Report ([this] (const char *pLine) { m_Logger.Write ("crumb", LogNotice, "%s", pLine); }, s_nPmRsts, 6144);
@@ -295,12 +345,33 @@ boolean CKernel::Initialize (void)
 		unsigned ts = m_Timer.GetClockTicks ();
 		m_pDisplay = new CSidecarDisplay (m_Options.GetWidth (), m_Options.GetHeight ());
 		const char *pStyle = m_Options.GetAppOptionString ("uistyle", 0);	// the card is not read yet: cmdline only
-		sidecar_splash_style (pStyle != 0 && strcmp (pStyle, "classic") == 0 ? 1 : 0);
+		sidecar_splash_style (ui_style::parse (pStyle) > 0 ? 1 : 0);	// SIDECAR and GRID: the SIDECAR boot screen
 		if (!m_pDisplay->Splash ()) m_Logger.Write (From, LogNotice, "boot screen: no frame buffer");
 		else m_Logger.Write (From, LogNotice, "boot screen: %ux%u in %u us", m_pDisplay->GetFrameWidth (),
 				     m_pDisplay->GetFrameHeight (), m_Timer.GetClockTicks () - ts);
 	}
+	// the engine test modes (testsecs=, a build of its own) never change the card; the release build has none
+#ifdef SIDECAR_PI5_TESTMODE
+	const boolean bTestMode = m_nTestSecs != 0;
+#else
+	const boolean bTestMode = FALSE;
+#endif
 	if (!m_EMMC.Initialize ()) m_Logger.Write (From, LogError, "SD: no card");
+	else if (sdgrow::allowed ((int) m_Options.GetAppOptionDecimal ("sdgrow", 1), bTestMode))
+	{
+		// the SD image's first boot: the partition and the FAT32 volume stretch to the card, before anything mounts it.
+		// The boot screen has bars only, no text line, so the result is in the log alone.
+		CEmmcDisk Disk (&m_EMMC);
+		unsigned tg = m_Timer.GetClockTicks ();
+		sdgrow::Result g = sdgrow::grow (Disk);
+		tg = (m_Timer.GetClockTicks () - tg) / 1000;
+		if (g.status == sdgrow::Grown)
+			m_Logger.Write (From, LogNotice, "SD: grew the card from %u MB to %u MB (check and writes took %u ms)", (unsigned) (g.oldSectors >> 11), (unsigned) (g.newSectors >> 11), tg);
+		else if (g.status == sdgrow::IoError || g.status == sdgrow::VerifyFailed)
+			m_Logger.Write (From, LogWarning, "SD: grow stopped at step %d: %s", g.failStep, sdgrow::text (g.status));
+		else m_Logger.Write (From, LogNotice, "SD: not grown: %s (%u ms)", sdgrow::text (g.status), tg);
+	}
+	else m_Logger.Write (From, LogNotice, "SD: not grown: %s", bTestMode ? "engine test mode" : "sdgrow=0");
 	BootStep (1);
 	// the big fixed buffers, reserved once here from Circle's heap (cached normal memory, as .bss) rather than in .bss,
 	// which counts toward KERNEL_MAX_SIZE: the send FX's 4.8 MB, the core's (bridge::heap_bytes). Never freed, never
@@ -313,6 +384,7 @@ boolean CKernel::Initialize (void)
 			(unsigned) (nHeap0 >> 10), (unsigned) ((sendfx_pi::Bytes () + bridge::heap_bytes ()) >> 10),
 			(unsigned) (sendfx_pi::Bytes () >> 10), pFxMem, (unsigned) (bridge::heap_bytes () >> 10), pCoreMem,
 			(unsigned) (CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_ANY) >> 10));
+	loop_pi::Initialize ();		// the looper's ring and grab store (loopram=MB), before bridge::begin's pool RAM takes what is left
 	unsigned t0 = m_Timer.GetClockTicks ();
 	m_Logger.Write (From, LogNotice, "boot: sendfx init...");
 	sendfx_pi::Init (pFxMem);
@@ -327,6 +399,16 @@ boolean CKernel::Initialize (void)
 	// the user machines (um_pi.h): the code arena, the card's /Plugins scanned by core 3 once it runs
 	if (bCard && m_Options.GetAppOptionDecimal ("um", 1) != 0) CUserMachines::Initialize ();
 	if (bCard) rec_pi::Init ();		// the recorder's memory (recbuf=MB) and the boot scan of /Recordings
+	// the web update (update_pi.h): a trial waits for its commit; any other boot finishes or cleans up after one.
+	// webupdate=0 turns the page's Update off; the test modes never update.
+	{
+		boolean bUpdOn = m_Options.GetAppOptionDecimal ("webupdate", 1) != 0;
+		const char *pUpdOff = "web updates are off (cmdline.txt webupdate=0)";
+#ifdef SIDECAR_PI5_TESTMODE
+		if (m_nTestSecs != 0) bUpdOn = FALSE, pUpdOff = "the engine test mode (testsecs=) never updates";
+#endif
+		update_pi::Boot (bCard, bUpdOn, pUpdOff, m_bUpdTrial);
+	}
 	s_pBundleConsole = &m_Console;
 	bundle_pi::init (BundleCommand);	// project bundles: the job on this core's loop (bridge::begin ran the boot recovery)
 	lib_pi::begin (bCard);			// the sample library: its index read and the card walked, a piece a pass (lib_pi.h)
@@ -337,7 +419,11 @@ boolean CKernel::Initialize (void)
 	m_Usb.SetSend (m_Options.GetAppOptionDecimal ("tohost", 1) != 0);	// tohost=0: the replies dropped, as before
 	boolean bBench = m_Options.GetAppOptionDecimal ("bench", 1) != 0;
 	LoadClock (bCard);				// the CPU clock option, before the bench: the bench measures the clock the engine plays at
+#if RASPPI >= 5
+	LoadFan (bCard);				// the fan header: running from here on (fan.h)
+#endif
 	if (bBench) CEngineCores::BenchCore (0);		// cores 1-3 bench as they start (LogBench)
+	if (bBench) BenchChains ();			// the master / send TYPE insert rows: before cores 1-3 start (LogBench)
 	SelfCheck ();
 	// boot defaults (the user's decision, 2026-10-16): out=tracks, the voices on their tracks' inputs, through the
 	// Rytm's filters and FX (the mod build); MIDI notes off (notes=on is for a stock Rytm, with out=main); no drone
@@ -396,6 +482,7 @@ boolean CKernel::Initialize (void)
 	// what pi/circle/sdboot.py and make-sd-dual.sh tell a Pi 5 kernel by, gadget or not (older ones: the line below)
 	m_Logger.Write (From, LogNotice, "board: Raspberry Pi 5 build (kernel_2712.img)");
 #endif
+	const unsigned nGadgetT0 = CTimer::GetClockTicks ();	// net=auto's wait counts from here (UsbNetProbe)
 #ifdef SIDECAR_NO_GADGET
 	const char *pGadgetMode = "0";			// Pi 5 without PI5_GADGET=1 (docs/pi5.md); gadget= is ignored
 	m_pGadgetMode = pGadgetMode;
@@ -448,11 +535,50 @@ boolean CKernel::Initialize (void)
 	}
 #endif
 	// the network: one stack on one device (Circle), Ethernet (static: the direct cable has no DHCP server) or, with
-	// wifi=1 and a stored network, Wi-Fi (DHCP unless wifi.txt has ip=); mDNS: sidecar.local on either (web.h)
+	// wifi=1 and a stored network, Wi-Fi (DHCP unless wifi.txt has ip=); mDNS: sidecar.local on either (web.h).
+	// Or the USB-C network (usbnet_pi.h, docs/usb-network.md): net=auto (the default) takes it when a computer on
+	// USB-C starts its network driver in time, net=usb always, net=wifi|lan never; a Sidecar with no computer on USB-C
+	// comes up as before. On USB-C the Wi-Fi chip stays up for scans (Wi-Fi can be set up from the page) and joins nothing.
 	m_pWifi = new CWifi;				// reads /.rytm/wifi.txt (the card is mounted by bridge::begin)
 	CWifi::TMode WifiMode = m_pWifi->BootMode (&m_Options);
-	if (WifiMode != CWifi::ModeOff && !m_pWifi->StartChip ()) WifiMode = CWifi::ModeOff;
-	if (WifiMode == CWifi::ModeNet)
+	const usbnet::Options UsbOpt = usbnet::options (m_Options.GetAppOptionString ("net", 0),
+		m_Options.GetAppOptionString ("usbnet", 0), m_Options.GetAppOptionString ("usbip", 0),
+		m_Options.GetAppOptionString ("usbwait", 0), m_Options.GetAppOptionString ("usbquiet", 0),
+		m_Options.GetAppOptionString ("usbtrust", 0));
+	if (UsbOpt.bad_net) m_Logger.Write (From, LogWarning, "network: net= is auto, usb, wifi or lan: auto used");
+	if (UsbOpt.bad_ip) m_Logger.Write (From, LogWarning, "network: usbip= is not a usable address: 172.31.77.1 used");
+	usbnet::Inputs UsbIn;
+	UsbIn.net = UsbOpt.net;
+	UsbIn.function = m_pSidecar != 0 && m_pSidecar->NetInDevice ();
+	UsbIn.wifi_trial = WifiMode == CWifi::ModeNet && m_pWifi->TrialPending ();
+	const char *pLinkOpt = m_Options.GetAppOptionString ("link", "usb");
+	UsbIn.link_tcp = strncmp (pLinkOpt, "tcp", 3) == 0 && (pLinkOpt[3] == 0 || pLinkOpt[3] == ':');
+	const char *pUsbWhy = "";
+	const usbnet::Plan UsbPlan = usbnet::plan (UsbIn, &pUsbWhy);
+	if (WifiMode != CWifi::ModeOff && !m_pWifi->StartChip ()) WifiMode = CWifi::ModeOff;	// (net=auto's wait runs meanwhile)
+	boolean bUsbNet = UsbPlan == usbnet::kForced;
+	if (UsbPlan == usbnet::kProbe) bUsbNet = UsbNetProbe (UsbOpt, nGadgetT0, &pUsbWhy);
+	if (bUsbNet || UsbOpt.net == usbnet::kLan)
+	{
+		m_pWifi->OtherNet (bUsbNet ? "usb" : "ethernet");
+		WifiMode = m_pWifi->Mode ();
+	}
+	if (!bUsbNet && m_pSidecar != 0 && m_pSidecar->NetInDevice ()) m_pSidecar->NetDetach ();	// told "not connected"
+	usbnet_pi::Gadget (m_pSidecar);			// its late link: the page offers a reboot onto USB-C
+	// net=auto chose another network because no computer was on the cable: one that starts its USB network later is asked about on
+	// the touchscreen (usbnet_cfg.h LatePrompt); a unit with no touch device never asks (the page's Reboot onto USB-C remains): a display
+	// alone is not enough, the touch screen (USB digitizer or DSI touch, CSidecarDisplay::HasTouchScreen) is looked for every loop
+	m_bLateAsk = UsbPlan == usbnet::kProbe && !bUsbNet;
+	u8 UsbClient[4];
+	usbnet::client_ip (UsbOpt.ip, UsbClient);
+	if (bUsbNet)
+	{
+		new CUsbNetDevice (m_pSidecar);		// before the stack: it picks the device by its type (Unknown)
+		memcpy (m_IP, UsbOpt.ip, sizeof m_IP);
+		memcpy (m_NetMask, usbnet::kMask, sizeof m_NetMask);
+		new (m_NetStore) CNetSubSystem (m_IP, m_NetMask, 0, 0, "sidecar", NetDeviceTypeUnknown);
+	}
+	else if (WifiMode == CWifi::ModeNet)
 	{
 		u8 GW[4], DNS[4];
 		boolean bStatic = m_pWifi->StaticIP (m_IP, m_NetMask, GW, DNS);
@@ -462,8 +588,17 @@ boolean CKernel::Initialize (void)
 	}
 	else new (m_NetStore) CNetSubSystem (NetOption (&m_Options, "ip", NET_DEFAULT_IP, m_IP),
 					     NetOption (&m_Options, "netmask", NET_DEFAULT_NETMASK, m_NetMask), 0, 0, "sidecar");
+	if (m_bUpdTrial) m_Watchdog.Start (15);		// (the trial's watchdog, fed: the network's start can take seconds)
 	m_bNetOK = m_Net.Initialize (FALSE);
 	if (!m_bNetOK) m_Logger.Write (From, LogError, "network: init failed (link=tcp refused, usb only)");
+	else if (bUsbNet)
+	{
+		m_Logger.Write (From, LogNotice, "network: USB-C %u.%u.%u.%u/24, the computer %u.%u.%u.%u by DHCP (%s; Wi-Fi and Ethernet "
+				"unused this boot, net=wifi or net=lan for them)%s", m_IP[0], m_IP[1], m_IP[2], m_IP[3], UsbClient[0],
+				UsbClient[1], UsbClient[2], UsbClient[3], pUsbWhy,
+				UsbOpt.trust ? "; the cable is trusted (no pairing code on it, usbtrust=0 asks for it)" : "");
+		new CUsbDhcpd (&m_Net, m_IP, UsbClient);
+	}
 	else if (WifiMode == CWifi::ModeNet)
 	{
 		m_Logger.Write (From, LogNotice, "network: Wi-Fi (%s; Ethernet unused, wifi=0 for Ethernet)", m_IP[0] ? "static" : "DHCP");
@@ -472,6 +607,8 @@ boolean CKernel::Initialize (void)
 			     m_IP[0], m_IP[1], m_IP[2], m_IP[3], m_NetMask[0], m_NetMask[1], m_NetMask[2], m_NetMask[3],
 			     WifiMode == CWifi::ModeScan ? "; Wi-Fi chip up for scans" : "");
 	m_pWifi->StartSupplicant (m_bNetOK);		// ModeNet: joins; any mode: a join's trial may judge from now on
+	usbnet_pi::Use (bUsbNet ? usbnet::kIfUsb : WifiMode == CWifi::ModeNet ? usbnet::kIfWifi : usbnet::kIfEthernet, UsbOpt,
+			pUsbWhy);
 	UseLink (m_Options.GetAppOptionString ("link", "usb"));
 	// the pairing code (paircode.h, docs/pi-engine.md "Pairing code"): before anything on the network is served, so
 	// no request can arrive ungated. cmdline paircode=0 turns the gate off (loudly), paircode=<8 digits> fixes the code.
@@ -485,11 +622,17 @@ boolean CKernel::Initialize (void)
 		m_Logger.Write (From, LogNotice, "web: on (sidecar.local once the Ethernet link is up; web=0 turns it off)");
 	}
 	else m_Logger.Write (From, LogNotice, "web: off");
+	// the remote UI on TCP 7340 (remote_pi.h, docs/remote-ui.md): the USB-C cable only (a Wi-Fi or Ethernet boot never opens
+	// the port); the views are built in the kernel's loop from the engine's state, so it needs no display (docs/remote-ui.md "No touch
+	// screen"); remote=0 turns it off
+	if (m_bNetOK && bUsbNet && m_Options.GetAppOptionDecimal ("remote", 1) != 0)
+		remote_pi::Start (&m_Net, &m_Console, SIDECAR_VERSION);
 	// the SD card's boot files on TCP 7310 (sdfiles.h, pi/circle/sdboot.py: install to SD); sdport=0 turns it off
 	if (m_bNetOK && m_Options.GetAppOptionDecimal ("sdport", 1) != 0) new CSdFiles (&m_Net);
 	new CSdFiles (0, &m_Serial);		// and on the serial port after the console's ":sdf"
-	// the Rytm's USB MIDI over TCP 7330 for hardware testing (midibridge_pi.h): listening, but OFF until turned on
-	if (m_bNetOK) midibridge_pi::Start (&m_Net);
+	// the Rytm's USB MIDI over TCP 7330 for hardware testing (midibridge_pi.h): listening, but OFF until turned on.
+	// Not on the USB-C network: the computer has the Rytm's MIDI on that cable already (USB MIDI)
+	if (m_bNetOK && !bUsbNet) midibridge_pi::Start (&m_Net);
 	return TRUE;
 }
 
@@ -565,10 +708,11 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		  ST.gap_us, ST.at_frames, ST.gaps_over_2ms, ST.sec_us[0], ST.sec_us[1], ST.sec_us[2], ST.sec_us[3], ST.sec_us[4],
 		  ST.sec_us[5], CEngineCores::StallStep (), ST.step_us, ST.step_sum, ST.here_us);	// -1: did not happen
 	pOut->Append (s);
+	usbnet_pi::Status (pOut, k->m_pSidecar != 0 && k->m_pSidecar->NetInDevice (), k->m_pSidecar != 0 && k->m_pSidecar->NetUp (),
+			   k->m_pSidecar != 0 && k->m_pSidecar->NetLate ());	// late: reboot to use the cable
 	{	// the USB-C mode (usb_mode.h): set (chosen), from (card, cmdline, default), runs (set, or class where the unit cannot
 		// show it), modes (what this unit can show; [] no Sidecar gadget), shown (what the computer sees now: sidecar, box,
-		// switching, none), boxUp (the box has been read and is up: shown, or about to be) and board (4, 5: the page names
-		// why OVERBRIDGE is not there on a Pi 5, which gets it in 0.4.2)
+		// switching, none), boxUp (the box has been read and is up: shown, or about to be) and board (4, 5)
 		static const char *const Shown[] = {"none", "sidecar", "box", "switching"};
 		const usb_mode::Mode Runs = usb_mode::effective (k->m_UsbMode, k->m_nUsbModes);
 		s.Format (",\"usbMode\":{\"set\":\"%s\",\"from\":\"%s\",\"runs\":\"%s\",\"modes\":[%s%s%s],\"shown\":\"%s\",\"boxUp\":%s,\"board\":%d}",
@@ -632,6 +776,17 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		  k->m_CPUThrottle.GetMinClockRate () / 1000000, k->m_nMeasuredMHz, k->m_Options.GetSoCMaxTemp (),
 		  k->m_bClockCapped ? "true" : "false");
 	pOut->Append (s);
+#if RASPPI >= 5
+	{	// the fan header (fan.h): mode (auto, on, off), from (default, card, cmdline, console), level 0..4, duty (of 255),
+		// override (OFF running it full above 80 C), pin (the PWM runs), rpm (as the RP1 reports it, 0: none), changes
+		static const char *const FanFrom[] = {"default", "card", "cmdline", "console"};
+		s.Format (",\"fan\":{\"mode\":\"%s\",\"from\":\"%s\",\"level\":%d,\"duty\":%u,\"override\":%s,\"pin\":%s,\"rpm\":%u,\"changes\":%u}",
+			  fan::name (k->m_FanMode), FanFrom[k->m_nFanFrom & 3], k->m_Fan.level, fan::kPwm[k->m_Fan.level],
+			  k->m_FanMode == fan::kOff && k->m_Fan.guard ? "true" : "false", k->m_bFanPin ? "true" : "false", fan_pi::Rpm (),
+			  k->m_Fan.changes);
+		pOut->Append (s);
+	}
+#endif
 	s.Format (",\"idle\":{\"wfe\":%s,\"asleepPct\":[%u,%u,%u,%u],\"wakes\":[%u,%u,%u,%u]}", CEngineCores::IdleWfe () ? "true" : "false",
 		  k->m_nAsleepPct[0], k->m_nAsleepPct[1], k->m_nAsleepPct[2], k->m_nAsleepPct[3],
 		  k->m_nWakes[0], k->m_nWakes[1], k->m_nWakes[2], k->m_nWakes[3]);
@@ -688,6 +843,14 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		  SIDECAR_DIRTY ? "true" : "false", __DATE__, __TIME__, CIRCLE_NAME, CIRCLE_VERSION_STRING, k->m_nSaverMin, k->m_nBright, k->m_bTouchHidden ? 0u : 1u,
 		  k->m_pDisplay != 0 ? "true" : "false", k->m_pDisplay != 0 && k->m_pDisplay->IsBlank () ? "true" : "false");
 	pOut->Append (s);
+#if RASPPI >= 5
+	if (k->m_pDisplay != 0 && k->m_pDisplay->GetHint () != 0)	// the screen did not answer at power-on (display_hint.h)
+	{
+		pOut->Append (",\"displayHint\":\"");
+		pOut->Append (k->m_pDisplay->GetHint ());		// a constant, no quotes or backslashes
+		pOut->Append ("\"");
+	}
+#endif
 	{
 		char Power[400];		// the supply (power_state.h): the page's warning
 		powerstate::json (k->m_Power, Power, sizeof Power);
@@ -711,10 +874,43 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		pOut->Append (Fx);
 	}
 	{
-		static char Lfo[2048];		// the LFO tab: every LFO's settings and phase (core/lfo.h; core 3's, plain reads)
+		// the Rytm's hellos heard since the core started; capsKnown: at least one (0: its hello was missed, a Pi started after
+		// the Rytm's port-up: the caps-gated features are off, only the UP + RIGHT claim is sent on a guess)
+		CString Rui;
+		Rui.Format (",\"hellos\":%u,\"capsKnown\":%s", bridge::rytm_hellos (), bridge::rytm_greeted () ? "true" : "false");
+		pOut->Append (Rui);
+	}
+	{
+		static char Lfo[bridge::kLfoJsonCap];	// the LFO tab: every LFO's settings, phase and params' names, 26 LFOs' room (core/lfo.h; core 3's, plain reads)
 		bridge::lfo_json (Lfo, sizeof Lfo);
 		pOut->Append (",");
 		pOut->Append (Lfo);
+	}
+	{
+		char Mo[384];			// the modulation layer: live targets, the tick's worst us and counts (core/mod/mod.h), the Rytm's params (rytm_param.h)
+		if (bridge::mod_json (Mo, sizeof Mo) > 0)
+		{
+			pOut->Append (",");
+			pOut->Append (Mo);
+		}
+	}
+	{
+		static char Sc[16384];		// the scenes: A / B, the fader, every lock (core/mod/scene.h; core 3's, plain reads)
+		int n = bridge::scene_json (Sc, sizeof Sc);
+		if (n > 0 && n < (int) sizeof Sc)
+		{
+			pOut->Append (",");
+			pOut->Append (Sc);
+		}
+	}
+	{
+		static char Lp[2048];		// the looper: state, settings, the grabs (core/loop/loop.h; core 3's, plain reads)
+		int n = bridge::loop_json (Lp, sizeof Lp);
+		if (n > 0 && n < (int) sizeof Lp)
+		{
+			pOut->Append (",");
+			pOut->Append (Lp);
+		}
 	}
 	{
 		char Bb[128];			// the black box's counts (blackbox_pi.h)
@@ -750,7 +946,7 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		}
 	}
 	{
-		static char Ins[8192];		// fx-ins (+ INSERT AMP's slots): the INSERT chains, sends, bus 3's route, the OUT routes (core/fx/insert.h, out.h), the streaming budget
+		static char Ins[bridge::kInsJsonCap];		// fx-ins (+ INSERT AMP's slots): the INSERT chains, sends, bus 3's route, the OUT routes (core/fx/insert.h, out.h), the streaming budget
 		bridge::ins_json (Ins, sizeof Ins);
 		pOut->Append (",");
 		pOut->Append (Ins);
@@ -779,6 +975,40 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 // usb) and MIDIPacketHandler (g_MidiIn's producer) then never run while this task is inside the TCP link's Pull or
 // push, so flipping CObUsb::SetActive here hands the single-consumer/single-producer queues over cleanly. Routing
 // that IRQ to another core would need a handshake (the IRQ acknowledging the flag) before the TCP link touches them.
+// net=auto (usbnet_cfg.h's BootProbe, docs/usb-network.md): after the Wi-Fi chip's start, timed from the gadget's, so
+// the two overlap. No start-of-frame on USB-C within usbquiet ms: no computer (a power supply), the network of today.
+// A computer that has not started a USB network driver within usbwait s (Windows 10 without the NCM driver): today's
+// too. Its driver selecting the data interface: the USB-C network. The gadget is polled meanwhile (its enumeration).
+boolean CKernel::UsbNetProbe (const usbnet::Options &rOpt, unsigned nGadgetT0, const char **ppWhy)
+{
+	usbnet::BootProbe Probe (rOpt.quiet_ms, rOpt.wait_s);
+	const unsigned nFrame0 = m_pSidecar->BusFrame ();
+	usbnet::Probe r;
+	do
+	{
+		m_Timer.MsDelay (2);			// a frame is 1 ms: two reads this far apart differ while a computer drives the bus
+		m_pSidecar->Poll ();
+		r = Probe.step ((CTimer::GetClockTicks () - nGadgetT0) / 1000, m_pSidecar->BusFrame () != nFrame0,
+				m_pSidecar->NetUp ());
+	}
+	while (r == usbnet::kWaiting);
+	const unsigned nMs = (CTimer::GetClockTicks () - nGadgetT0) / 1000;
+	switch (r)
+	{
+	case usbnet::kUsbUp:
+		*ppWhy = "a computer on USB-C started its network driver";
+		break;
+	case usbnet::kNoDriver:
+		*ppWhy = "a computer on USB-C, but no USB network driver started (Windows 10: docs/usb-network.md)";
+		break;
+	default:
+		*ppWhy = "no computer on USB-C";
+		break;
+	}
+	m_Logger.Write (From, LogNotice, "network: net=auto: %s (%u ms after the gadget's start)", *ppWhy, nMs);
+	return r == usbnet::kUsbUp;
+}
+
 void CKernel::UseLink (const char *pSpec)
 {
 	if (pSpec != 0 && strncmp (pSpec, "tcp", 3) == 0 && (pSpec[3] == 0 || pSpec[3] == ':'))
@@ -915,15 +1145,38 @@ void CKernel::LogBench (void)
 				nBp / 100, nBp % 100, nBlk / 10, nBlk % 10, nBp * 6 / 100, nBp * 6 % 100);	// the cap: core/fx/amp.h kMaxRunning
 		m_Timer.MsDelay (2);
 	}
-	// the master chain (core/fx/master.h): add 2 x the AMP line for an L/R pair
+	// the master chain (core/fx/master.h): add 2 x the AMP line for an L/R pair (measured by BenchChains, logged here)
+	if (s_ChainBench[0].nTicks != 0)
 	{
-		u32 nWorst = 0;
-		u64 nTicks = bridge::mfx_bench (&nWorst);
+		u32 nWorst = s_ChainBench[0].nWorst;
+		u64 nTicks = s_ChainBench[0].nTicks;
 		unsigned nBp = (unsigned) (nTicks * 10000 / nCntFrq), nBlk = (unsigned) (nWorst * 1000 / nBlock);
 		m_Logger.Write (From, LogNotice, "bench mfx COMP EQ SPACE CLOUD POSTEQ: %u.%02u %% of a core, worst block %u.%u %%",
 				nBp / 100, nBp % 100, nBlk / 10, nBlk % 10);
 		m_Timer.MsDelay (2);
 	}
+	// 0.5.0: 4 send TYPE inserts at once (B1 A, B2 A, B3 A, M1 A) through core 2's paths (BenchChains)
+	for (int nSet = 0; const char *pName = bridge::sfxins_bench_name (nSet); nSet++)
+	{
+		if (nSet + 1 >= ChainBenches || s_ChainBench[nSet + 1].nTicks == 0) break;
+		u32 nWorst = s_ChainBench[nSet + 1].nWorst;
+		u64 nTicks = s_ChainBench[nSet + 1].nTicks;
+		unsigned nBp = (unsigned) (nTicks * 10000 / nCntFrq), nBlk = (unsigned) (nWorst * 1000 / nBlock);
+		m_Logger.Write (From, LogNotice, "bench sfxins %s: %u.%02u %% of a core, worst block %u.%u %%",
+				pName, nBp / 100, nBp % 100, nBlk / 10, nBlk % 10);
+		m_Timer.MsDelay (2);
+	}
+}
+
+// The master chain's and the send TYPE inserts' benches (core/fx/master.h bench, sfx_bench), run on core 0 before cores
+// 1-3 start: then nothing else touches the insert and master controls. Core 3's idle pass steps the project's store fill
+// and applies its inserts once it runs; a bench at the same time could book a room the kit wants, or the kit's load land
+// mid-bench. Logged later by LogBench, in the rows' usual place.
+void CKernel::BenchChains (void)
+{
+	s_ChainBench[0].nTicks = bridge::mfx_bench (&s_ChainBench[0].nWorst);
+	for (int nSet = 0; nSet + 1 < ChainBenches && bridge::sfxins_bench_name (nSet); nSet++)
+		s_ChainBench[nSet + 1].nTicks = bridge::sfxins_bench (nSet, &s_ChainBench[nSet + 1].nWorst);
 }
 
 // Task 3's boot self-check, before the cores start: one second of a PLAITS voice rendered offline (no USB), then
@@ -992,20 +1245,50 @@ void CKernel::SetSelfTest (boolean bOn, const char *pWhy)
 }
 
 static int s_nUiLook;			// UX review L1: the OLED look (0 studio, 1 stage), /.rytm/display.txt's uilook=
+static int s_nUiContrast;		// 0.5.1: the SIDECAR theme's high contrast (0 off, 1 blue, 2 green, 3 viper), display.txt's uicontrast=
 
 boolean CKernel::Core0Command (const char *pCmd, void *pParam)
 {
 	CKernel *pThis = (CKernel *) pParam;
 	if (pThis->UsbCommand (pCmd)) return TRUE;			// usbmode= (the USB-C mode)
+	if (strncmp (pCmd, "lagnow", 6) == 0)				// "Lag now": a marker in the black box (lagdiag.h)
+	{
+		if (!lagdiag::is_marker_cmd (pCmd))			// (an argument: refused, and never copied into the log)
+		{
+			if (s_LagWarn.press (pThis->m_Timer.GetTicks () * (1000 / HZ)))	// (one a second: a client cannot flood the log with it)
+				pThis->m_Logger.Write (From, LogWarning, "lagnow takes no argument");
+			return TRUE;
+		}
+		unsigned nMs = pThis->m_Timer.GetTicks () * (1000 / HZ);
+		unsigned n = s_LagMarker.press (nMs);
+		if (n == 0) return TRUE;				// a second has not passed since the last
+		char Line[3 * lagdiag::kLine + 64];		// (the snapshot, with the two lines it may carry)
+		lagdiag::fmt_marker (Line, sizeof Line, n, nMs);
+		pThis->m_Logger.Write (From, LogNotice, "%s", Line);
+		if (pThis->m_Timer.GetTicks () - s_nLagRxAt > 5 * HZ) s_LagSnap.rx[0] = 0;	// the stream line only while it is fresh
+		if (pThis->m_Timer.GetTicks () - s_nLagTxAt > 5 * HZ) s_LagSnap.tx[0] = 0;
+		lagdiag::fmt_snap (Line, sizeof Line, s_LagSnap);
+		pThis->m_Logger.Write (From, LogNotice, "%s", Line);
+		return TRUE;
+	}
+	if (strncmp (pCmd, "poweroff", 8) == 0 && (pCmd[8] == 0 || pCmd[8] == '='))	// a clean power-off (docs/pi5.md)
+	{
+#if RASPPI >= 5
+		if (strcmp (pCmd + 8, "=1") == 0) pThis->m_bPowerOff = TRUE;
+		else pThis->m_Logger.Write (From, LogWarning, "poweroff=1: a clean power-off, as the power button");
+#else
+		pThis->m_Logger.Write (From, LogWarning, "poweroff: refused, the Pi 5 only (this board has no power button)");
+#endif
+		return TRUE;
+	}
 	boolean bSaver = strncmp (pCmd, "screensaver", 11) == 0 && (pCmd[11] == 0 || pCmd[11] == '=');
 	boolean bBright = strncmp (pCmd, "brightness", 10) == 0 && (pCmd[10] == 0 || pCmd[10] == '=');
 	if (strncmp (pCmd, "uistyle", 7) == 0 && (pCmd[7] == 0 || pCmd[7] == '='))	// the display's theme
 	{
 		if (pCmd[7] == '=')
 		{
-			int n = strcmp (pCmd + 8, "oled") == 0 || strcmp (pCmd + 8, "0") == 0 ? 0
-				: strcmp (pCmd + 8, "classic") == 0 || strcmp (pCmd + 8, "1") == 0 ? 1 : -1;
-			if (n < 0) pThis->m_Logger.Write (From, LogWarning, "uistyle=oled|classic");
+			int n = ui_style::parse (pCmd + 8);
+			if (n < 0) pThis->m_Logger.Write (From, LogWarning, "uistyle=oled|sidecar|grid");
 			else
 			{
 				pThis->m_nUiStyle = (unsigned) n;
@@ -1017,7 +1300,7 @@ boolean CKernel::Core0Command (const char *pCmd, void *pParam)
 				}
 			}
 		}
-		pThis->m_Logger.Write (From, LogNotice, "display: UI style %s", pThis->m_nUiStyle ? "classic" : "oled");
+		pThis->m_Logger.Write (From, LogNotice, "display: UI style %s", ui_style::name ((int) pThis->m_nUiStyle));
 		return TRUE;
 	}
 	if (strncmp (pCmd, "uilook", 6) == 0 && (pCmd[6] == 0 || pCmd[6] == '='))	// UX review L1: the OLED look
@@ -1035,6 +1318,22 @@ boolean CKernel::Core0Command (const char *pCmd, void *pParam)
 			}
 		}
 		pThis->m_Logger.Write (From, LogNotice, "display: look %s", s_nUiLook ? "stage" : "studio");
+		return TRUE;
+	}
+	if (strncmp (pCmd, "uicontrast", 10) == 0 && (pCmd[10] == 0 || pCmd[10] == '='))	// 0.5.1: the SIDECAR theme's high contrast
+	{
+		if (pCmd[10] == '=')
+		{
+			int n = ui_contrast::parse (pCmd + 11);
+			if (n < 0) pThis->m_Logger.Write (From, LogWarning, "uicontrast=off|blue|green|viper");
+			else
+			{
+				s_nUiContrast = n;
+				pThis->m_bSaveDisplay = TRUE;
+				if (pThis->m_pDisplay != 0) { pThis->m_pDisplay->Activity (); pThis->PushUi (); }
+			}
+		}
+		pThis->m_Logger.Write (From, LogNotice, "display: contrast %s", ui_contrast::name (s_nUiContrast));
 		return TRUE;
 	}
 	if (strncmp (pCmd, "cpumhz", 6) == 0 && (pCmd[6] == 0 || pCmd[6] == '='))	// Settings > System: the CPU clock option
@@ -1062,6 +1361,29 @@ boolean CKernel::Core0Command (const char *pCmd, void *pParam)
 				       pThis->m_nClockMHz, pThis->m_nBudgetUs);
 		return TRUE;
 	}
+#if RASPPI >= 5
+	if (strncmp (pCmd, "fan", 3) == 0 && (pCmd[3] == 0 || pCmd[3] == '='))	// the fan header (fan.h): fan, fan=auto|on|off
+	{
+		if (pCmd[3] == '=')
+		{
+			fan::Mode m;
+			if (!fan::parse (pCmd + 4, &m))
+			{
+				pThis->m_Logger.Write (From, LogWarning, "fan=auto|on|off (auto: from the SoC temperature)");
+				return TRUE;
+			}
+			pThis->m_FanMode = pThis->m_FanStored = m;
+			pThis->m_nFanFrom = 3;
+			pThis->m_bSaveDisplay = TRUE;	// into display.txt as fan= (auto: the line left out)
+			pThis->FanStep ((unsigned) pThis->m_Fan.last_c, "mode");
+		}
+		pThis->m_Logger.Write (From, LogNotice, "fan: %s, level %d (duty %u/255), SoC %d C%s, %s, rpm %u",
+				       fan::name (pThis->m_FanMode), pThis->m_Fan.level, fan::kPwm[pThis->m_Fan.level], pThis->m_Fan.last_c,
+				       pThis->m_Fan.guard && pThis->m_FanMode == fan::kOff ? " (over 80 C: full)" : "",
+				       pThis->m_bFanPin ? "pin running" : "PIN NOT RUNNING", fan_pi::Rpm ());
+		return TRUE;
+	}
+#endif
 	if (strncmp (pCmd, "voicepick=", 10) == 0)				// a HOME tile: VOICE shows that track (UX review T3)
 	{
 		voice_pi::Pick (atoi (pCmd + 10));
@@ -1177,8 +1499,9 @@ void CKernel::LoadDisplayRes (boolean bCard)
 	if (m_nResW) m_Logger.Write (From, LogNotice, "display: res=%ux%u", m_nResW, m_nResH);
 }
 
-// /.rytm/display.txt: "screensaver=MIN", "brightness=PCT", "touchtest=0|1" and "uistyle=oled|classic" lines;
-// cmdline.txt's same keys win
+// /.rytm/display.txt: "screensaver=MIN", "brightness=PCT", "touchtest=0|1" and "uistyle=oled|sidecar|grid" lines
+// (SIDECAR replaced the CLASSIC theme under its id 1, so an older card's "classic" is read as "sidecar" and
+// written back as "sidecar" at the next save); cmdline.txt's same keys win
 static core::fmt::KvKeep s_DisplayKeep;		// display.txt's lines a newer build wrote: written back unchanged
 void CKernel::LoadDisplaySettings (boolean bCard)
 {
@@ -1196,8 +1519,12 @@ void CKernel::LoadDisplaySettings (boolean bCard)
 			f_close (&f);
 		}
 		Text[n] = 0;
-		static const char *const Known[] = {"screensaver", "brightness", "touchtest", "uistyle", "uilook", "res", "touchcal", "cpumhz",
-						    "usbmode", 0};
+		static const char *const Known[] = {"screensaver", "brightness", "touchtest", "uistyle", "uilook", "uicontrast", "res", "touchcal", "cpumhz",
+						    "usbmode",
+#if RASPPI >= 5
+						    "fan",	// a Pi 4 build carries it (class S)
+#endif
+						    0};
 		core::fmt::kv_keep (Text, n, Known, &s_DisplayKeep);
 	}
 	auto Value = [&] (const char *pKey, unsigned nNow, unsigned nMin, unsigned nMax) -> unsigned
@@ -1222,16 +1549,7 @@ void CKernel::LoadDisplaySettings (boolean bCard)
 	m_nSaverMin = Value ("screensaver", 60, 0, 1440);
 	m_nBright = Value ("brightness", 100, 5, 100);
 	m_bTouchHidden = Value ("touchtest", 1, 0, 1) == 0;
-	auto Style = [&] (const char *p) -> int		// "oled" / "classic" (or 0 / 1), -1: neither
-	{
-		if (p == 0) return -1;
-		auto End = [] (char c) { return c == 0 || c == '\n' || c == '\r'; };
-		if ((strncmp (p, "oled", 4) == 0 && End (p[4])) || (*p == '0' && End (p[1]))) return 0;
-		if ((strncmp (p, "classic", 7) == 0 && End (p[7])) || (*p == '1' && End (p[1]))) return 1;
-		return -1;
-	};
-	const char *ps = strstr (Text, "uistyle=");
-	int nStyle = Style (ps ? ps + 8 : 0), nCmd = Style (m_Options.GetAppOptionString ("uistyle", 0));
+	int nStyle = ui_style::from_text (Text), nCmd = ui_style::parse_line (m_Options.GetAppOptionString ("uistyle", 0));	// ("oled", "sidecar", "guide"; older cards "classic" = sidecar)
 	m_nUiStyle = nCmd >= 0 ? (unsigned) nCmd : nStyle >= 0 ? (unsigned) nStyle : 0;
 	m_Ui.ui_style = (int) m_nUiStyle;
 	{
@@ -1239,6 +1557,8 @@ void CKernel::LoadDisplaySettings (boolean bCard)
 		s_nUiLook = pl && strncmp (pl + 7, "stage", 5) == 0 ? 1 : 0;
 		sidecar_dot_look (s_nUiLook);
 		m_Ui.ui_look = s_nUiLook;
+		s_nUiContrast = ui_contrast::from_text (Text);		// off without the key or with a word not known
+		m_Ui.ui_contrast = s_nUiContrast;
 	}
 	m_Ui.screensaver = (int) m_nSaverMin;
 	m_Ui.brightness = (int) m_nBright;
@@ -1258,15 +1578,15 @@ void CKernel::LoadDisplaySettings (boolean bCard)
 	}
 	if (m_pDisplay != 0) m_pDisplay->SetScreensaver (m_nSaverMin);
 	m_Logger.Write (From, LogNotice, "display: screensaver %u min, brightness %u %%, UI style %s (%s)", m_nSaverMin, m_nBright,
-			m_nUiStyle ? "classic" : "oled", Text[0] ? "/.rytm/display.txt" : "defaults");
+			ui_style::name ((int) m_nUiStyle), Text[0] ? "/.rytm/display.txt" : "defaults");
 }
 
 void CKernel::SaveDisplaySettings (void)
 {
 	m_bSaveDisplay = FALSE;
 	CString s;
-	s.Format ("screensaver=%u\nbrightness=%u\ntouchtest=%u\nuistyle=%s\nuilook=%s\n", m_nSaverMin, m_nBright, m_bTouchHidden ? 0u : 1u,
-		  m_nUiStyle ? "classic" : "oled", s_nUiLook ? "stage" : "studio");
+	s.Format ("screensaver=%u\nbrightness=%u\ntouchtest=%u\nuistyle=%s\nuilook=%s\nuicontrast=%s\n", m_nSaverMin, m_nBright, m_bTouchHidden ? 0u : 1u,
+		  ui_style::name ((int) m_nUiStyle), s_nUiLook ? "stage" : "studio", ui_contrast::name (s_nUiContrast));
 	if (m_bTouchCal)
 	{
 		char b[64];
@@ -1281,6 +1601,14 @@ void CKernel::SaveDisplaySettings (void)
 		c.Format ("cpumhz=%u\n", m_nClockSetting);
 		s.Append (c);
 	}
+#if RASPPI >= 5
+	if (m_FanStored != fan::kAuto)				// the fan header (fan.h): the card's (not cmdline's); the default is not written
+	{
+		CString c;
+		c.Format ("fan=%s\n", fan::name (m_FanStored));
+		s.Append (c);
+	}
+#endif
 	if (m_bUsbStored)					// the USB-C mode (usb_mode.h): only once chosen, so cmdline usb= holds until then
 	{
 		CString c;
@@ -1536,6 +1864,13 @@ void CKernel::UpdateMIDI (void)
 // shortly after a display command.
 void CKernel::PushUi (void)
 {
+	FillUi ();
+	if (m_pDisplay != 0) m_pDisplay->SetStatus (m_Ui);
+}
+
+// m_Ui from the engine's state: what the display shows, and what the remote UI's STATUS view copies (a Pi with no screen too)
+void CKernel::FillUi (void)
+{
 	sidecar_ui_status_t &u = m_Ui;
 	u.rytm = CObUsb::Streaming () || m_pMIDI != 0;
 	u.underruns = g_Output.Underflows ();
@@ -1545,6 +1880,7 @@ void CKernel::PushUi (void)
 	for (int v = 0; v < SIDECAR_UI_TRACKS; v++) u.voice[v] = Box.screen ? Box.screen->names[v] : 0;
 	u.poly = bridge::poly_voices ();	// UX review S1: the POLY badges
 	u.pattern = bridge::rytm_pattern (&u.transport);	// T1: HOME's NOW panel
+	u.bpm10 = bridge::rytm_bpm10 ();			// the header strip's tempo
 	u.note = m_pTransport == &m_Tcp ? "link: tcp" : m_pTransport == &m_SelfTest ? "link: self-test" : "link: usb";
 	static char s_Note[64];				// a keyboard on the Pi (core/keys.h): where its notes go, after the link
 	char Keys[40];
@@ -1557,6 +1893,8 @@ void CKernel::PushUi (void)
 	}
 	if (powerstate::short_warning (m_Power) != 0) u.note = powerstate::short_warning (m_Power);	// red on the display
 	u.notes = CEngineCores::NotesOn ();
+	bridge::keys_ui (&u.keys_mode, &u.keys_auto, &u.keys_mac, u.keys_in, sizeof u.keys_in, u.keys_last, sizeof u.keys_last,
+			 &u.learn_routes);				// Settings > MIDI (core/keys.h, core/mod/learn.h)
 	u.out_tracks = g_Output.GetMode () == Output::kTracks;
 	u.mac = m_pSidecar != 0 ? (m_pSidecar->MacOn () ? 1 : 0) : -1;
 	u.screensaver = (int) m_nSaverMin;
@@ -1564,23 +1902,30 @@ void CKernel::PushUi (void)
 	u.touch_hidden = m_bTouchHidden;
 	u.ui_style = (int) m_nUiStyle;
 	u.ui_look = s_nUiLook;
+	u.ui_contrast = s_nUiContrast;
 	u.temp_c = (int) m_nTempC;		// the temperature warning's banner (thermal.h)
 	u.temp_warn = m_Thermal.warn ? 1 : 0;
+	u.lfo_full = bridge::lfo_link_full () ? 1 : 0;	// 0.5.0 LFO FINAL: "RYTM LINK FULL: LFOs update slower" (a plain read)
 	u.clock_low_mhz = thermal::clock_low_mhz ((int) m_nClockMHz, (int) AskedMHz (), (int) m_nTempC);	// Circle's throttle
 	u.cpu_mhz = (int) m_nClockSetting;
 	u.usb_mode = (int) m_UsbMode;		// the USB-C mode (usb_mode.h): Settings > Sound
 	u.usb_modes = (int) m_nUsbModes;
 	u.usb_shown = UsbShown ();
-	u.usb_ob_later = RASPPI >= 5;		// OVERBRIDGE not in this build: the Pi 5 gets it in 0.4.2
 	u.drone = CEngineCores::DroneVoice ();
 	u.fifo = CEngineCores::FifoTarget ();
 	u.web = m_bWeb;
+	{
+		const boolean bHad = u.notice1[0] != 0;
+		if (!update_pi::Notice (u.notice1, u.notice2, sizeof u.notice1)) u.notice1[0] = u.notice2[0] = 0;
+		if (!bHad && u.notice1[0] && m_pDisplay != 0) m_pDisplay->Activity ();	// a dark screen wakes for it
+	}
 	u.rec = rec_pi::UiState (&u.rec_secs);
 	sendfx_pi::View fx;
 	sendfx_pi::Read (&fx);
 	memcpy (u.fx_type, fx.type, sizeof u.fx_type);
 	memcpy (u.fx_post, fx.post, sizeof u.fx_post);
 	memcpy (u.send, fx.send, sizeof u.send);
+	memcpy (u.fx_bw, fx.bw, sizeof u.fx_bw);
 	um::UiView uv;				// the user machines: the project and U1..U5 (published by the control core)
 	if (um::ui_view (&uv))
 	{
@@ -1606,7 +1951,6 @@ void CKernel::PushUi (void)
 	strncpy (u.build, SIDECAR_VERSION_FULL, sizeof u.build - 1);
 	Text.Format ("%s %s", CIRCLE_NAME, CIRCLE_VERSION_STRING);
 	strncpy (u.circle, (const char *) Text, sizeof u.circle - 1);
-	m_pDisplay->SetStatus (u);
 }
 
 // A display control (core 0, inside the display's Update): the serial console's parser, as the web page does. The
@@ -1614,9 +1958,11 @@ void CKernel::PushUi (void)
 void CKernel::UiCommand (const char *pCmd, void *pParam)
 {
 	CKernel *k = (CKernel *) pParam;
-	k->m_Logger.Write (From, LogNotice, "display: command \"%s\"", pCmd);
+	boolean bQuiet = xypad_pi::Quiet (pCmd);		// a drag's lines: not logged, the status push not held back
+	if (!bQuiet) k->m_Logger.Write (From, LogNotice, "display: command \"%s\"", pCmd);
 	if (k->m_pDisplay != 0) k->m_pDisplay->Activity ();
 	k->m_Console.Command (pCmd);
+	if (bQuiet) return;
 	k->m_nUiAt = k->m_Timer.GetClockTicks () + 150000;
 	k->m_bUiPending = TRUE;
 }
@@ -1706,6 +2052,114 @@ boolean CKernel::UsbCommand (const char *pCmd)
 // the page is filled (kernel's state, status_pi's core part)
 static sidecar_status_view_t s_StatusView;
 
+// ---- the remote UI's views (remote_views_pi.h): the three sides the portable feed is given ------------------------------------
+
+static remote_views::Feed s_RemoteViews;
+
+class CKernelRemote : public remote_views::Remote
+{
+public:
+	bool Gate (int nView, bool bLocalShown) override	{ return remote_pi::Gate (nView, bLocalShown); }
+	bool Offer (int nView, const void *pView) override	{ return remote_pi::Offer (nView, pView); }
+	bool Due (int nView) override				{ return remote_pi::Due (nView); }
+};
+
+// what the views are built from: the engine's state only (no page, no LVGL object)
+class CKernelEngine : public remote_views::Engine
+{
+public:
+	explicit CKernelEngine (CKernel *pKernel) : m_pK (pKernel) {}
+	unsigned NowUs () override		{ return m_pK->m_Timer.GetClockTicks (); }
+	const char *Project () override	{ return m_pK->m_Ui.project; }
+#if SIDECAR_SEQED
+	bool SeqView (sidecar_seq_view_t *v, unsigned *pSeen) override	{ return seqed_pi::View (v, pSeen); }
+	int Playhead () override		{ return seqed_pi::Playhead (); }
+	void RytmPatWant (int nPage) override	{ rytmpat_pi::Want (nPage); }
+	bool RytmPattern (rytm_pattern_t *p, int *pIndex, unsigned *pSeen) override	{ return rytmpat_pi::Pattern (p, pIndex, pSeen); }
+	void RytmPatWhere (remote_views::PatWhere *w) override
+	{
+		rytmpat_pi::State St = rytmpat_pi::Get ();
+		CString Where;
+		if (St.age_ms < 0) Where = St.pending ? "fetching..." : St.lost ? "no answer from the Rytm" : "waiting";
+		else if (St.pending) Where = "fetching...";
+		else if (St.lost) Where.Format ("no answer, %d s old", St.age_ms / 1000);
+		else if (St.stale == 2) Where = "edited: updates after STOP";
+		else if (St.stale) Where = "edited: updates when edits settle";
+		else if (St.age_ms < 2000) Where = "from the Rytm";
+		else Where.Format ("from the Rytm %d s ago", St.age_ms / 1000);
+		strncpy (w->text, (const char *) Where, sizeof w->text - 1);
+		w->stale = St.pending || St.lost || St.stale;
+	}
+#endif
+	void VoiceFill (sidecar_voice_view_t *v, const rytm_pattern_t *pat, int nPatIndex) override	{ voice_pi::Fill (v, pat, nPatIndex); }
+	sidecar_status_view_t *StatusView () override	{ return &s_StatusView; }
+	void StatusFill (sidecar_status_view_t *v) override
+	{
+		const sidecar_ui_status_t &Ui = m_pK->m_Ui;
+		sidecar_status_view_t &sv = *v;
+		status_pi::Core (&sv);
+		lib_pi::ui_fill (&sv);
+		sv.underruns = Ui.underruns, sv.rytm = Ui.rytm, sv.mac = Ui.mac, sv.bpm10 = Ui.bpm10;
+		memcpy (sv.fx_type, Ui.fx_type, sizeof sv.fx_type);
+		memcpy (sv.fx_post, Ui.fx_post, sizeof sv.fx_post);
+		memcpy (sv.ip, Ui.ip, sizeof sv.ip);
+		memcpy (sv.host, Ui.host, sizeof sv.host);
+		memcpy (sv.link, Ui.link, sizeof sv.link);
+		memcpy (sv.gadget, Ui.gadget, sizeof sv.gadget);
+		if (!strcmp (sv.gadget, "0")) sv.gadget[0] = 0;
+		memcpy (sv.build, Ui.build, sizeof sv.build);
+		memcpy (sv.circle, Ui.circle, sizeof sv.circle);
+		rec_pi::CardSpace (&sv.card_free_mb, &sv.card_total_mb);
+		stor_pi::UiFill (&sv);	// the USB drive, the NVMe SSD
+		paircode_pi::UiFill (&sv);	// the PAIR CODE row (the code is on the screen, not in a log)
+	}
+	void InsFill (sidecar_insfx_view_t *v) override
+	{
+		float Pk[8][2];
+		g_Output.TakeVoicePeaks (Pk);	// the OUT route's meters (PRE / POST voices),
+		g_PeakFan.feed_voices (Pk);	// shared with the web's "levels" (peak_fan.h)
+		g_PeakFan.take_voices (peakfan::kDisplay, Pk);
+		insfx_pi::Fill (v, Pk);
+	}
+	void MfxFill (sidecar_mfx_view_t *v) override	{ insfx_pi::FillMaster (v); }
+private:
+	CKernel *m_pK;
+};
+
+// the touch screen's end (the only place the views meet LVGL's setters); not made when the Pi has no screen
+class CKernelDisplay : public remote_views::Display
+{
+public:
+	explicit CKernelDisplay (CKernel *pKernel) : m_pK (pKernel) {}
+	bool SeqShown () override	{ return sidecar_ui_page () == 4; }
+	bool PatShown () override	{ return sidecar_rytmpat_shown () != 0; }
+	bool VoiceShown () override	{ return sidecar_voice_shown () != 0; }
+	bool StatusShown () override	{ return sidecar_status_shown () != 0; }
+	bool InsShown () override	{ return sidecar_insfx_shown () != 0; }
+	bool MfxShown () override	{ return sidecar_mfx_shown () != 0; }
+#if SIDECAR_SEQED
+	void SeqView (const sidecar_seq_view_t *v) override	{ sidecar_seqed_view (v); }
+	void ShowSeq () override	{ sidecar_ui_show (4); }
+	void Playhead (int nPlay) override	{ sidecar_seqed_playhead (nPlay); }
+	void RytmPat (const rytm_pattern_t *p, int nIndex, const char *pProject) override	{ sidecar_rytmpat_set (p, nIndex, pProject, "", "from the Rytm"); }
+	void RytmPatWhere (const char *pText, int nStale) override	{ sidecar_rytmpat_where (pText, nStale); }
+#endif
+	void VoiceSet (const sidecar_voice_view_t *v) override	{ sidecar_voice_set (v); }
+	unsigned UiMaxUs () override	{ return m_pK->m_pDisplay->PeekMaxUpdateUs (); }
+	void StatusSet (const sidecar_status_view_t *v) override	{ sidecar_status_set (v); }
+	void InsSet (const sidecar_insfx_view_t *v) override	{ sidecar_insfx_set (v); }
+	void MfxSet (const sidecar_mfx_view_t *v) override	{ sidecar_mfx_set (v); }
+private:
+	CKernel *m_pK;
+};
+
+// the output's peak since the last stats line, shared with the web's "levels" (peak_fan.h)
+static float StatsPeak (void)
+{
+	g_PeakFan.feed_master (g_Output.TakePeak ());
+	return g_PeakFan.take_master (peakfan::kStats);
+}
+
 void CKernel::LogStats (void)
 {
 	m_pTransport->LogStats (&m_Logger);
@@ -1716,6 +2170,10 @@ void CKernel::LogStats (void)
 	{ mbtrace::Scope Mb (3); nTemp = m_CPUThrottle.GetTemperature (); }
 	s_nTempC = m_nTempC = nTemp;
 	ThermalStep (nTemp);
+	UpdateNoticeStep ();
+#if RASPPI >= 5
+	FanStep (nTemp, 0);
+#endif
 	FollowClock ();
 	auto pct = [&] (u64 t) { return (unsigned) (t * 1000 / s.nTicks); };	// tenths of a percent
 	for (int c = 0; c < 4; c++)
@@ -1757,7 +2215,7 @@ void CKernel::LogStats (void)
 		for (int i = 0; i < 5; i++) strncpy (More.user[i], Uv.slot[i].name, sizeof More.user[i] - 1);
 	bridge::rui_status (m_pTransport->Running () ? 1 : 0, g_Output.Underflows (), (int) (c1 + 5) / 10, (int) (c2 + 5) / 10,
 			    (int) (c3 + 5) / 10, &More);
-	if (m_pDisplay != 0)
+	if (m_pDisplay != 0 || remote_pi::Running ())		// the display's numbers, and the remote UI's STATUS view (no screen needed)
 	{
 		static unsigned s_nBlocksTotal;
 		s_nBlocksTotal += s.nBlocks;
@@ -1772,6 +2230,7 @@ void CKernel::LogStats (void)
 		{
 			sv.vload[v] = (int) (s.nVoice[v] * 1000 / s.nTicks);	// tenths of a percent of one render core
 			sv.muted[v] = g_Guard.Muted ((unsigned) v) ? 1 : 0;
+			if (v < SIDECAR_UI_TRACKS) m_Ui.vload[v] = sv.vload[v], m_Ui.vmuted[v] = sv.muted[v];	// HOME > Overview's voice tiles
 		}
 		for (int c = 0; c < SST_CORES; c++) sv.load[c] = m_Ui.load[c];
 		sv.block_max_us = s.nMaxBlockUs, sv.block_budget_us = bridge::kBlock * 1000000 / 48000;
@@ -1783,9 +2242,9 @@ void CKernel::LogStats (void)
 		sv.blocks = s_nBlocksTotal;
 		sv.ob = m_pTransport->Running () ? 1 : 0;
 		sv.net = nNet, sv.wifi = bWifi ? 1 : 0;
-		PushUi ();
+		PushUi ();					// (m_Ui for the STATUS view; the screen too when there is one)
 		static unsigned s_nDisplayLog;
-		if (++s_nDisplayLog % 10 == 0)			// every 10 s: the redraw cost on this core
+		if (m_pDisplay != 0 && ++s_nDisplayLog % 10 == 0)	// every 10 s: the redraw cost on this core
 			m_Logger.Write (From, LogNotice, "display: %ux%u, input %s, longest update %u us%s%s", m_pDisplay->GetWidth (),
 					m_pDisplay->GetHeight (), m_pDisplay->GetInput (), m_pDisplay->TakeMaxUpdateUs (),
 					m_pDisplay->TakeRotateDiag (), m_pDisplay->TakeTouchDiag ());
@@ -1796,8 +2255,33 @@ void CKernel::LogStats (void)
 		s.nFifoMin, s.nFifoMax, CEngineCores::FifoTarget (), g_Output.Underflows (), g_Output.RestartUnderflows (), g_Output.Streams (), s.nBlocks, s.nMaxBlockUs,
 		c1 / 10, c1 % 10, c2 / 10, c2 % 10, c3 / 10, c3 % 10, s.nMaxPassUs, (const char *) Mach, s.nMidiBytes, s_nMidiInLost, s.nSysEx, s.nNotes, (const char *) Chans,
 		m_Usb.MIDIOutBytes (), m_Usb.MIDIOutMessages (), m_Usb.MIDIOutFailed (),
-		m_Usb.MIDIOutDropped () + m_SelfTest.MIDIOutDropped () + m_Tcp.MIDIOutDropped () + g_nToHostFull + bridge::to_host_dropped (), (unsigned) (g_Output.TakePeak () * 1000),
+		m_Usb.MIDIOutDropped () + m_SelfTest.MIDIOutDropped () + m_Tcp.MIDIOutDropped () + g_nToHostFull + bridge::to_host_dropped (), (unsigned) (StatsPeak () * 1000),
 		nTemp);
+	{	// the Rytm's report stream, last second (lagdiag.h RxDiag; only while it flows)
+		char Rx[lagdiag::kLine];
+		if (CEngineCores::TakeRxLine (Rx, sizeof Rx) != 0)
+		{
+			m_Logger.Write (From, LogNotice, "%s", Rx);
+			memcpy (s_LagSnap.rx, Rx, sizeof Rx);
+			s_nLagRxAt = m_Timer.GetTicks ();
+		}
+	}
+	{	// what the engine sent the Rytm, by type (lagdiag.h TxDiag; only when more than keepalives went, or a send waited)
+		lagdiag::TxDiag::Second Tx;
+		if (m_Usb.Tx ().take (&Tx))
+		{
+			char Line[lagdiag::kLine];
+			lagdiag::fmt_tx (Line, sizeof Line, Tx);
+			m_Logger.Write (From, LogNotice, "%s", Line);
+			memcpy (s_LagSnap.tx, Line, sizeof Line);
+			s_nLagTxAt = m_Timer.GetTicks ();
+		}
+	}
+	s_LagSnap.fifo_min = s.nFifoMin, s_LagSnap.under = g_Output.Underflows (), s_LagSnap.block_max_us = s.nMaxBlockUs;
+	s_LagSnap.c1 = c1, s_LagSnap.c2 = c2, s_LagSnap.c3 = c3, s_LagSnap.pass_max_us = s.nMaxPassUs;
+	s_LagSnap.midi_bytes = s.nMidiBytes, s_LagSnap.sysex = s.nSysEx;
+	s_LagSnap.sent_bytes = m_Usb.MIDIOutBytes (), s_LagSnap.sent_msgs = m_Usb.MIDIOutMessages (), s_LagSnap.sent_fail = m_Usb.MIDIOutFailed ();
+	s_LagSnap.dropped = m_Usb.MIDIOutDropped () + m_SelfTest.MIDIOutDropped () + m_Tcp.MIDIOutDropped () + g_nToHostFull + bridge::to_host_dropped ();
 	static unsigned s_nPowerTick;
 	if (++s_nPowerTick % 10 == 0) { mbtrace::Scope Mb (1); ReadPower (FALSE); }	// every 10 s (a mailbox call)
 	if (s_nPowerTick % 10 == 5)				// every 10 s: the heat's figures, in the black box as well
@@ -1983,6 +2467,17 @@ void CKernel::LogClockRescale (void)
 	}
 }
 
+// The web update's notice (update.h notice()) on the Rytm's screen: a status popup each second while there is something to
+// say (the Rytm's remote UI drops it while a page is open; the touchscreen's full-screen notice is PushUi's). Nothing here
+// touches the card: the text is the update code's memory copy.
+void CKernel::UpdateNoticeStep (void)
+{
+	char L1[33], L2[33];
+	// not while the thermal popup is owed: the Rytm's count of shown popups is shared, and an update popup drawn would
+	// count as the thermal one shown (thermal.h popup_due)
+	if (!thermal::popup_owed (m_ThermalPopup) && update_pi::Notice (L1, L2, sizeof L1)) bridge::rui_popup (L1, L2);
+}
+
 // The temperature warning (thermal.h): on at 80 C, off below 75 C, from the second's one reading. Logged once per
 // crossing (the clock the unit runs at then: one mailbox call, at the crossing only). The Rytm's popup is owed once
 // per crossing: sent each second until the Rytm's remote UI has shown it (it cannot while a page is open, the connect
@@ -2004,6 +2499,61 @@ void CKernel::ThermalStep (unsigned nTempC)
 		bridge::rui_popup (L1, L2);
 	}
 }
+
+#if RASPPI >= 5
+// The fan header (fan.h, fan_pi.h, docs/pi5.md "The fan"). fan= in /.rytm/display.txt (auto, on, off), cmdline.txt's
+// wins; the default AUTO. The pin starts here, before the bench, and is set from a first reading at once (the
+// firmware's boot check leaves it as it was: often off). A pin that fails to start is logged and the rest goes on.
+void CKernel::LoadFan (boolean bCard)
+{
+	if (bCard)
+	{
+		static char Text[1536];
+		FIL f;
+		UINT n = 0;
+		Text[0] = 0;
+		if (f_open (&f, "SD:/.rytm/display.txt", FA_READ) == FR_OK)
+		{
+			f_read (&f, Text, sizeof Text - 1, &n);
+			f_close (&f);
+		}
+		Text[n] = 0;
+		const char *p = strstr (Text, "fan=");
+		while (p != 0 && p != Text && p[-1] != '\n') p = strstr (p + 4, "fan=");
+		if (p != 0)
+		{
+			if (fan::parse (p + 4, &m_FanStored)) m_FanMode = m_FanStored, m_nFanFrom = 1;
+			else m_Logger.Write (From, LogWarning, "fan: fan= in /.rytm/display.txt: auto, on or off");
+		}
+	}
+	const char *pCmd = m_Options.GetAppOptionString ("fan", 0);
+	if (pCmd != 0)
+	{
+		if (fan::parse (pCmd, &m_FanMode)) m_nFanFrom = 2;
+		else m_Logger.Write (From, LogWarning, "fan: cmdline fan=%s: auto, on or off", pCmd);
+	}
+	m_bFanPin = fan_pi::Start ();
+	unsigned nTemp;
+	{ mbtrace::Scope Mb (3); nTemp = m_CPUThrottle.GetTemperature (); }
+	FanStep (nTemp, "boot");
+	fan_pi::SetDuty (fan::duty (m_Fan.level));	// level 0 too: the pin's boot state replaced either way
+	m_Logger.Write (From, m_bFanPin ? LogNotice : LogError, "fan: %s (%s), %s, level %d (duty %u/255) at SoC %u C",
+			fan::name (m_FanMode), m_nFanFrom == 2 ? "cmdline" : m_nFanFrom == 1 ? "/.rytm/display.txt" : "default",
+			m_bFanPin ? "pin GPIO45 PWM1 running" : "the PWM did NOT start", m_Fan.level, fan::kPwm[m_Fan.level], nTemp);
+}
+
+// One reading (LogStats: once a second; a mode change: the last reading), the pin set and logged when the level moves
+void CKernel::FanStep (unsigned nTempC, const char *pWhy)
+{
+	const int nWas = m_Fan.level;
+	const boolean bChanged = fan::step (m_Fan, m_FanMode, (int) nTempC);
+	if (!bChanged) return;
+	fan_pi::SetDuty (fan::duty (m_Fan.level));
+	m_Logger.Write (From, LogNotice, "fan: level %d -> %d (duty %u/255), SoC %d C, %s%s%s%s", nWas, m_Fan.level, fan::kPwm[m_Fan.level],
+			m_Fan.last_c, fan::name (m_FanMode), m_FanMode == fan::kOff && m_Fan.guard ? " (over 80 C: full)" : "",
+			pWhy != 0 ? ", " : "", pWhy != 0 ? pWhy : "");
+}
+#endif
 
 // The voice budget follows the ARM clock the cores really run at, read back once a second here (one mailbox call, as
 // the temperature above). The setting is not enough: at 1500 Circle's CCPUThrottle::Update (the main loop) drops the
@@ -2047,7 +2597,30 @@ void CKernel::BootStep (unsigned nStep)
 #ifdef SIDECAR_PI5_TESTMODE
 	if (m_nTestSecs != 0) m_Watchdog.Start (15);	// fed through the boot
 #endif
+	if (m_bUpdTrial) m_Watchdog.Start (15);		// the web update's trial: fed through the boot as well
 	if (m_pDisplay != 0) m_pDisplay->SplashStep (nStep);
+}
+
+// The card's work before a restart the owner asked for, as the power-off's drain (StopAndPowerOff): a take ends, core 3's saves
+// settle, the posted writes go out - at most pwrbtn::kDrainCapUs. FALSE: it did not settle (the caller does not reboot).
+boolean CKernel::DrainForRestart (void)
+{
+	g_Rec.stop ();						// a take ends: its files closed in the drain
+	if (m_bSaveDisplay) SaveDisplaySettings ();
+	bridge::save_flush (true);				// core 3's idle saves: the settle waits skipped
+	pwrbtn::Drain Drain (m_Timer.GetClockTicks ());
+	rec::Status s;
+	boolean bDone;
+	do
+	{
+		bridge::card_service (8);
+		rec_pi::Poll ();
+		g_Rec.status (&s, false);
+		asm volatile ("dsb sy; sev");			// core 3 out of its wfe: its idle saves run
+		bDone = Drain.Done (s.state == rec::Recorder::kIdle && bridge::save_settled (), m_Timer.GetClockTicks ());
+	}
+	while (!bDone);
+	return !Drain.TimedOut (m_Timer.GetClockTicks ());
 }
 
 void CKernel::StopAndReboot (const char *pWhy, boolean bTryboot)
@@ -2058,6 +2631,8 @@ void CKernel::StopAndReboot (const char *pWhy, boolean bTryboot)
 		core_snprintf (Why, sizeof Why, "a planned reboot: %s", pWhy);
 		crumb::Why (Why);
 	}
+	bridge::going_down ();					// FILL's key claim dropped on the Rytm (core 3's tick)
+	m_Timer.MsDelay (20);
 	m_pTransport->Stop ();
 	if (m_pTransport != &m_Usb) m_Usb.Stop ();		// a Rytm that streams anyway (no-op without one)
 	m_Timer.MsDelay (50);					// the log line out
@@ -2066,6 +2641,61 @@ void CKernel::StopAndReboot (const char *pWhy, boolean bTryboot)
 	m_Watchdog.Stop ();
 	reboot ();
 }
+
+#if RASPPI >= 5
+void CKernel::StopAndPowerOff (const char *pWhy)
+{
+	m_Logger.Write (From, LogNotice, "power-off: %s - the audio faded, the card's work drained, then off", pWhy);
+	{
+		char Why[68];
+		core_snprintf (Why, sizeof Why, "a planned power-off: %s", pWhy);
+		crumb::Why (Why);
+	}
+	if (m_pDisplay != 0) m_pDisplay->PowerOff ();		// dark at once: the press was seen
+	CObUsb::FadeOut ();
+	m_Timer.MsDelay (30);					// the 20 ms fade out to the Rytm: no click
+	g_Rec.stop ();						// a take ends: its files closed in the drain
+	bridge::going_down ();					// FILL's key claim dropped on the Rytm (core 3's next tick sends it, within the 20 ms below)
+	m_Timer.MsDelay (20);
+	m_pTransport->Stop ();
+	if (m_pTransport != &m_Usb) m_Usb.Stop ();
+	if (m_bSaveDisplay) SaveDisplaySettings ();
+	bridge::save_flush (true);				// core 3's idle saves: the settle waits skipped
+	// the drain: the card queue (core 3's posted writes), the recorder's ring and close, until all idle for 100 ms
+	pwrbtn::Drain Drain (m_Timer.GetClockTicks ());
+	rec::Status s;
+	boolean bDone;
+	do
+	{
+		bridge::card_service (8);
+		rec_pi::Poll ();
+		g_Rec.status (&s, false);
+		asm volatile ("dsb sy; sev");			// core 3 out of its wfe: its idle saves run
+		bDone = Drain.Done (s.state == rec::Recorder::kIdle && bridge::save_settled (), m_Timer.GetClockTicks ());
+	}
+	while (!bDone);
+	if (Drain.TimedOut (m_Timer.GetClockTicks ()))
+		m_Logger.Write (From, LogWarning, "power-off: the card's work did not finish in %u s (recorder %d, saves %s): off anyway",
+				pwrbtn::kDrainCapUs / 1000000, s.state, bridge::save_settled () ? "done" : "pending");
+	else
+		m_Logger.Write (From, LogNotice, "power-off: the card's work done in %u ms",
+				(m_Timer.GetClockTicks () - Drain.nStart) / 1000);
+	m_Timer.MsDelay (50);					// the log line out
+	blackbox_pi::Flush ();
+	m_Watchdog.Stop ();
+	poweroff ();
+}
+
+void CKernel::PowerButtonPoll (void)
+{
+	unsigned nNow = m_Timer.GetClockTicks ();
+	if (nNow - m_nButtonAt < pwrbtn::kPollUs) return;
+	m_nButtonAt = nNow;
+	// active low; the 50 ms debounce (Circle's) only once it reads pressed
+	if (m_Button.Poll (!(read32 (ARM_GPIO1_DATA0) & BIT (20)), [] { return is_power_button_pressed () != FALSE; }))
+		StopAndPowerOff ("the power button");
+}
+#endif
 
 #ifdef SIDECAR_PI5_TESTMODE
 void CKernel::UsbTestTick (void)
@@ -2162,6 +2792,7 @@ void CKernel::Run (void)
 		};
 		CardPass ();								// the streams' card requests first (core/msamp/cardq.h)
 		{ mbtrace::Scope Mb (17, 200); rec_pi::Poll (); }			// the recorder's ring to the card: one 64 KB piece a pass at most
+		loop_pi::Poll ();							// the looper's KEEP: one 30 KB piece of a grab to the card a pass at most (core/loop)
 		CardPass ();
 		{					// a project bundle's step: one piece, only while the card queue is idle
 			unsigned nRecSecs;
@@ -2181,54 +2812,22 @@ void CKernel::Run (void)
 #endif
 		blackbox_pi::Poll ();						// the log to /.rytm/blackbox.log (its own crumb section, 42)
 		{ mbtrace::Scope Mb (20, 200); bridge::samp_poll (); }			// SAMPLING / the AUTO-SAMPLER: a take's step (core/samp)
+		if (m_pDisplay != 0 || remote_pi::Running ())		// the remote UI's views: from the engine's state, a screen or none
+		{
+			crumb::Section Cs (23);
+			CKernelRemote Remote;
+			CKernelEngine Engine (this);
+			if (m_pDisplay != 0)
+			{
+				CKernelDisplay Local (this);
+				s_RemoteViews.Run (Remote, Engine, &Local);
+			}
+			else s_RemoteViews.Run (Remote, Engine, 0);	// no screen: nothing is shown, no LVGL call is made
+		}
 		if (m_pDisplay != 0)
 		{
 			crumb::Section Cs (23);
-#if SIDECAR_SEQED
-			{					// the SEQ page: core 3's published view (when new) and the play head
-				static sidecar_seq_view_t s_SeqView;
-				static unsigned s_nSeqSeen;
-				if (seqed_pi::View (&s_SeqView, &s_nSeqSeen))
-				{
-					strncpy (s_SeqView.project, m_Ui.project, sizeof s_SeqView.project - 1);
-					sidecar_seqed_view (&s_SeqView);
-					static unsigned s_nShowReq;
-					if (s_SeqView.show_req != s_nShowReq)	// seq-ux: TRK + TRIG on the Rytm (rui1037; rui1036 FUNC + LFO): the SEQ page
-					{
-						s_nShowReq = s_SeqView.show_req;
-						sidecar_ui_show (4);
-					}
-				}
-				sidecar_seqed_playhead (seqed_pi::Playhead ());
-			}
-			{					// the Rytm pattern view: fetched while open, its age / fetching shown
-				static unsigned s_nPatSeen, s_nPatAt;
-				int nPage = sidecar_rytmpat_shown () ? 1 : sidecar_voice_shown () ? 2 : 0;	// (VOICE: the track's p-locks)
-				int bOpen = nPage != 0;
-				rytmpat_pi::Want (nPage);
-				int nIndex;
-				if (rytmpat_pi::Pattern (&s_RytmPat, &nIndex, &s_nPatSeen))
-				{
-					s_nRytmPatIndex = nIndex;
-					sidecar_rytmpat_set (&s_RytmPat, nIndex, m_Ui.project, "", "from the Rytm");
-				}
-				unsigned nNow = m_Timer.GetClockTicks ();
-				if (bOpen && nNow - s_nPatAt >= 250000)
-				{
-					s_nPatAt = nNow;
-					rytmpat_pi::State St = rytmpat_pi::Get ();
-					CString Where;
-					if (St.age_ms < 0) Where = St.pending ? "fetching..." : St.lost ? "no answer from the Rytm" : "waiting";
-					else if (St.pending) Where = "fetching...";
-					else if (St.lost) Where.Format ("no answer, %d s old", St.age_ms / 1000);
-					else if (St.stale == 2) Where = "edited: updates after STOP";
-					else if (St.stale) Where = "edited: updates when edits settle";
-					else if (St.age_ms < 2000) Where = "from the Rytm";
-					else Where.Format ("from the Rytm %d s ago", St.age_ms / 1000);
-					sidecar_rytmpat_where ((const char *) Where, St.pending || St.lost || St.stale);
-				}
-			}
-#endif
+			remote_pi::Page (sidecar_ui_page ());		// (the remote UI's Follow: a Pi with no screen has no page to send)
 			{					// rui1036b: the Rytm's UP + T1..T5 (the page), VOICE following its track
 				static uint32_t s_nReqSeen, s_nTrkSeen;
 				static int s_bReqInit;
@@ -2239,35 +2838,22 @@ void CKernel::Run (void)
 				}
 				int nCur = sidecar_ui_page ();
 				static int s_nHeldPg = -1;
-				int nPg = voice_pi::Request (&s_nReqSeen, voice_pi::FollowsTrack (nCur), &s_nTrkSeen);	// (CHOP too: it follows the track as VOICE does)
+				// (CHOP too: it follows the track as VOICE does; SAMPLE EDIT never: it is not in FollowsTrack)
+				int nPg = voice_pi::Request (&s_nReqSeen, voice_pi::FollowsTrack (nCur), &s_nTrkSeen);
+				// a marker of CHOP or SAMPLE EDIT under the finger: the page asked for waits for the release
+				int bDrag = (nCur == 17 && sidecar_chop_dragging ()) || (nCur == seditview_pi::kPage && sidecar_sedit_dragging ());
 				if (nPg >= 0)
 				{
-					if (nCur == 17 && sidecar_chop_dragging ()) { s_nHeldPg = nPg; nPg = -1; }	// a marker under the finger: its release is sent first
+					if (bDrag) { s_nHeldPg = nPg; nPg = -1; }	// a marker under the finger: its release is sent first
 					else s_nHeldPg = -1;
 				}
-				else if (s_nHeldPg >= 0 && !sidecar_chop_dragging ())
+				else if (s_nHeldPg >= 0 && !bDrag)
 				{
-					if (nCur == 17) nPg = s_nHeldPg;
+					if (nCur == 17 || nCur == seditview_pi::kPage) nPg = s_nHeldPg;
 					s_nHeldPg = -1;
 				}
 				if (nPg >= 0 && nPg != nCur) sidecar_ui_show (nPg);
 				sidecar_ui_combo_map (voice_pi::ComboMap ());	// UX review N3: UP held on the Rytm: the map here too
-			}
-			if (sidecar_voice_shown ())		// the VOICE page: ~10 frames a second, redrawn only on a change
-			{
-				static sidecar_voice_view_t s_VoiceView;
-				static unsigned s_nVoiceAt;
-				unsigned nNow = m_Timer.GetClockTicks ();
-				if (nNow - s_nVoiceAt >= 100000)
-				{
-					s_nVoiceAt = nNow;
-#if SIDECAR_SEQED
-					voice_pi::Fill (&s_VoiceView, s_RytmPat.valid ? &s_RytmPat : 0, s_nRytmPatIndex);
-#else
-					voice_pi::Fill (&s_VoiceView, 0, -1);
-#endif
-					sidecar_voice_set (&s_VoiceView);
-				}
 			}
 			{					// the SONG page: core 3's view (~10 a second while it shows), a replay to confirm shows it
 				song_pi::Want (sidecar_song_shown ());
@@ -2317,37 +2903,6 @@ void CKernel::Run (void)
 					sidecar_scope_set (&s_ScopeView);
 				}
 			}
-			if (sidecar_status_shown ())		// touch2: SIDECAR STATUS, twice a second (labels redrawn only on a change)
-			{
-				static unsigned s_nStatusAt;
-				unsigned nNow = m_Timer.GetClockTicks ();
-				if (nNow - s_nStatusAt >= 500000)
-				{
-					s_nStatusAt = nNow;
-					sidecar_status_view_t &sv = s_StatusView;
-					status_pi::Core (&sv);
-					lib_pi::ui_fill (&sv);
-					sv.underruns = m_Ui.underruns, sv.rytm = m_Ui.rytm, sv.mac = m_Ui.mac;
-					memcpy (sv.fx_type, m_Ui.fx_type, sizeof sv.fx_type);
-					memcpy (sv.fx_post, m_Ui.fx_post, sizeof sv.fx_post);
-					memcpy (sv.ip, m_Ui.ip, sizeof sv.ip);
-					memcpy (sv.host, m_Ui.host, sizeof sv.host);
-					memcpy (sv.link, m_Ui.link, sizeof sv.link);
-					memcpy (sv.gadget, m_Ui.gadget, sizeof sv.gadget);
-					if (!strcmp (sv.gadget, "0")) sv.gadget[0] = 0;
-					memcpy (sv.build, m_Ui.build, sizeof sv.build);
-					memcpy (sv.circle, m_Ui.circle, sizeof sv.circle);
-					rec_pi::CardSpace (&sv.card_free_mb, &sv.card_total_mb);
-					stor_pi::UiFill (&sv);	// the USB drive, the NVMe SSD
-					paircode_pi::UiFill (&sv);	// the PAIR CODE row (the code is on the screen, not in a log)
-					sv.ui_max_us = m_pDisplay->PeekMaxUpdateUs ();
-					u32 h = 2166136261u;
-					const u8 *b = (const u8 *) &sv;
-					for (unsigned i = 0; i < __builtin_offsetof (sidecar_status_view_t, gen); i++) h = (h ^ b[i]) * 16777619u;
-					sv.gen = h;
-					sidecar_status_set (&sv);
-				}
-			}
 			if (sidecar_project_shown ())		// PROJECT (bundles): the feed five times a second (labels redrawn only on a change)
 			{
 				static sidecar_project_view_t s_ProjView;
@@ -2360,31 +2915,27 @@ void CKernel::Run (void)
 					sidecar_project_set (&s_ProjView);
 				}
 			}
-			if (sidecar_insfx_shown ())		// fx-ins: the INSERT FX page, ~10 frames a second, redrawn only on a change
-			{
-				static sidecar_insfx_view_t s_InsView;
-				static unsigned s_nInsAt;
-				unsigned nNow = m_Timer.GetClockTicks ();
-				if (nNow - s_nInsAt >= 100000)
-				{
-					s_nInsAt = nNow;
-					float Pk[8][2];
-					g_Output.TakeVoicePeaks (Pk);	// the OUT route's meters (PRE / POST voices)
-					insfx_pi::Fill (&s_InsView, Pk);
-					sidecar_insfx_set (&s_InsView);
-				}
+			{	// 0.5.0: the MORPH page, its view built on core 3 (morph_pi), the newest taken here
+				static sidecar_morph_view_t s_MorphView;
+				static unsigned s_nMorphSeen;
+				morph_pi::Want (sidecar_morph_shown (), sidecar_morph_top ());
+				if (sidecar_morph_shown () && morph_pi::View (&s_MorphView, &s_nMorphSeen))
+					sidecar_morph_set (&s_MorphView);
 			}
-			if (sidecar_mfx_shown ())		// the MASTER FX page, the same way
-			{
-				static sidecar_mfx_view_t s_MfxView;
-				static unsigned s_nMfxAt;
-				unsigned nNow = m_Timer.GetClockTicks ();
-				if (nNow - s_nMfxAt >= 100000)
-				{
-					s_nMfxAt = nNow;
-					insfx_pi::FillMaster (&s_MfxView);
-					sidecar_mfx_set (&s_MfxView);
-				}
+			{	// 0.5.0: the LOOP page, the same way (loopview_pi)
+				static sidecar_loop_view_t s_LoopView;
+				static unsigned s_nLoopSeen;
+				loopview_pi::Want (sidecar_loop_shown (), sidecar_loop_sel ());
+				if (sidecar_loop_shown () && loopview_pi::View (&s_LoopView, &s_nLoopSeen))
+					sidecar_loop_set (&s_LoopView);
+			}
+			{	// 0.5.0: the XY page, the same way (xypad_pi)
+				static sidecar_xy_view_t s_XyView;
+				static unsigned s_nXySeen;
+				xypad_pi::Want (sidecar_xy_wanted () != 0, sidecar_xy_picking () >= 0);	// (the picker: its names; HOME's Overview and Perform too)
+				xypad_pi::Slow (sidecar_xy_wanted () == 2);	// (Overview's tile alone: a view a second)
+				if (sidecar_xy_wanted () && xypad_pi::View (&s_XyView, &s_nXySeen))
+					sidecar_xy_set (&s_XyView);
 			}
 			if (sidecar_wgview_shown ())		// the machine view: ~10 frames a second, redrawn only on a change
 			{
@@ -2422,6 +2973,29 @@ void CKernel::Run (void)
 					sidecar_chop_set (&s_ChopView);
 				}
 			}
+			{					// SAMPLE EDIT: shown while an edit is open (the Rytm's page, the console, the web),
+				static sidecar_sedit_view_t s_SeditView;	// back to the page the display was on when it closes; ~10
+				static unsigned s_nSeditAt;		// frames a second, redrawn only on a change
+				static int s_nSeditBack = -1;		// the page to go back to (-1: not shown for an open edit yet)
+				unsigned nNow = m_Timer.GetClockTicks ();
+				if (nNow - s_nSeditAt >= 100000)
+				{
+					s_nSeditAt = nNow;
+					seditview_pi::Fill (&s_SeditView);
+					int nCur = sidecar_ui_page ();
+					if (s_SeditView.valid && s_nSeditBack < 0 && !(nCur == 17 && sidecar_chop_dragging ()))
+					{					// (a CHOP marker under the finger: after its release)
+						s_nSeditBack = nCur == seditview_pi::kPage ? 0 : nCur;
+						sidecar_ui_show (seditview_pi::kPage);
+					}
+					else if (!s_SeditView.valid && s_nSeditBack >= 0)
+					{
+						if (nCur == seditview_pi::kPage) sidecar_ui_show (s_nSeditBack);	// (left by hand: stays there)
+						s_nSeditBack = -1;
+					}
+					sidecar_sedit_set (&s_SeditView);	// (shown or not: the VOICE key comes back to an open edit)
+				}
+			}
 			m_pDisplay->Update (bPlugAndPlay);	// a redraw at most every 10 ms, dirty areas only
 			if (m_bUiPending && (int) (m_Timer.GetClockTicks () - m_nUiAt) >= 0)
 			{
@@ -2448,9 +3022,31 @@ void CKernel::Run (void)
 		if (m_pSidecar != 0 && m_pSidecar->TakeReboot ()) StopAndReboot ("asked on the USB-C MIDI port (usbreboot=1)");
 		if (g_Guard.FatalWhy () != 0) StopAndReboot (g_Guard.FatalWhy ());
 		if (m_pWifi->TakeReboot ()) StopAndReboot ("the Wi-Fi settings (a join, or a failed one's revert)");
+		if (usbnet_pi::TakeReboot ()) StopAndReboot ("the page's reboot onto USB-C (a computer started its USB-C network late)");
+		if (m_bLateAsk)				// a computer's USB network driver came up after the boot chose Wi-Fi / Ethernet
+		{
+			if (m_LatePrompt.step ((unsigned) (CTimer::GetClockTicks64 () / 1000), usbnet_pi::Late () != FALSE, m_pDisplay != 0 && m_pDisplay->HasTouchScreen (), m_pDisplay != 0 ? sidecar_ui_latenet_take () : 0))
+			{
+				if (DrainForRestart ())
+					StopAndReboot ("RESTART on the touchscreen: a computer started its USB-C network after the boot (net=auto: the cable takes the network on the next boot)");
+				else
+				{
+					m_Logger.Write (From, LogWarning, "network: RESTART asked for a computer on USB-C, but the card's work did not settle in %u s: not restarting",
+							pwrbtn::kDrainCapUs / 1000000);
+					m_LatePrompt.drain_failed ();
+				}
+			}
+			if (m_pDisplay != 0) sidecar_ui_latenet (m_LatePrompt.mode ());
+		}
 		if (bridge::take_restart ()) StopAndReboot ("another device's state folder");
 		CSdFiles::TReboot SdReboot = CSdFiles::TakeReboot ();
 		if (SdReboot != CSdFiles::RebootNone) StopAndReboot ("asked on the SD file port", SdReboot == CSdFiles::RebootTry);
+		upd::Reboot UpdReboot = update_pi::TakeReboot ();	// the web page's update (update_pi.h): a trial boot, or "previous"
+		if (UpdReboot != upd::kNone) StopAndReboot ("the web page's update", UpdReboot == upd::kTry);
+#if RASPPI >= 5
+		if (m_bPowerOff) StopAndPowerOff ("asked on the console (poweroff=1)");
+		PowerButtonPoll ();
+#endif
 		if (m_Timer.GetTicks () - m_nLastStats >= HZ || m_Console.TakeStatsNow ())
 		{
 			m_nLastStats = m_Timer.GetTicks ();

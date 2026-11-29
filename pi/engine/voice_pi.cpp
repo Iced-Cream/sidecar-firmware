@@ -1,9 +1,11 @@
 // pi/engine/voice_pi.cpp - see voice_pi.h. Hosted (the core's flags); core 0.
 #include "voice_pi.h"
+#include "seditview_pi.h"
 
 #include <math.h>
 #include <stddef.h>
 #include "platform.h"
+#include "sidecar_features.h"
 #include <string.h>
 
 #include "lib/srclib.h"
@@ -17,14 +19,18 @@
 namespace voice_pi {
 
 namespace {
-constexpr int kPgHome = 0, kPgSound = 1, kPgSeq = 4, kPgRytm = 5, kPgVoice = 8, kPgIns = 9, kPgSong = 10, kPgRec = 11,
-              kPgScope = 12, kPgStatus = 13, kPgProject = 14, kPgPool = 15;
+constexpr int kPgHome = 0, kPgSound = 1, kPgFx = 2, kPgSeq = 4, kPgRytm = 5, kPgVoice = 8, kPgSong = 10, kPgRec = 11,
+              kPgScope = 12, kPgStatus = 13, kPgProject = 14, kPgPool = 15, kPgMorph = 20;
 // the touchscreen's pages by the device table's names (ui/page_keys.h; sidecar_ui.h's page numbers); a name not here
 // (SAMPLE) is the Rytm's screen's alone. VOICE: VoicePage (the machine view or VOICE).
 struct TouchPage { const char* name; int page; };
 constexpr TouchPage kTouch[] = {{"HOME", kPgHome}, {"SEQ", kPgSeq}, {"PAT", kPgRytm}, {"VOICE", kPgVoice}, {"SET", kPgSound},
-                                {"INSERT FX", kPgIns}, {"REC", kPgRec}, {"SCOPE", kPgScope}, {"STATUS", kPgStatus},
-                                {"SONG", kPgSong}, {"PROJECT", kPgProject}, {"POOL", kPgPool}};
+                                {"FX", kPgFx}, {"REC", kPgRec}, {"SCOPE", kPgScope}, {"STATUS", kPgStatus},
+                                {"SONG", kPgSong}, {"PROJECT", kPgProject}, {"POOL", kPgPool}
+#if SIDECAR_MORPH
+                                , {"MORPH", kPgMorph}   // 0.5.0: off (core/sidecar_features.h)
+#endif
+};
 int touch_page(const char* name) {
   for (const TouchPage& t : kTouch) if (sc_streq(t.name, name)) return t.page;
   return -1;
@@ -123,7 +129,7 @@ void fill_daisy(sidecar_voice_view_t& v) {
 int VoicePage() {
   int t = core::ui::remote_selected_track(nullptr);
   int vb = t >= 0 ? core::ui::remote_track_machine(t) : -1;
-  return PageForMachine(vb);
+  return VoiceTarget(PageForMachine(vb), seditview_pi::Open());
 }
 
 void Seen(uint32_t* seen, uint32_t* track_seen) {
@@ -147,7 +153,7 @@ int Request(uint32_t* seen, bool voice_mode, uint32_t* track_seen) {
   int vb = selected_vb();
   if (tg != *track_seen || vb != g_vb) {   // another track selected, or its machine changed on the Rytm (33 / 49 2):
     *track_seen = tg, g_vb = vb;           // VOICE follows it, and its kind of view (the machine view or VOICE)
-    if (voice_mode) return VoicePage();
+    if (voice_mode) return PageForMachine(vb);   // (not SAMPLE EDIT: only VOICE's key leads back to an open edit)
   }
   return -1;
 }
@@ -157,7 +163,26 @@ void Pick(int track) {
   core::ui::remote_selected_track(&g_pick_sel);
 }
 
-void Fill(sidecar_voice_view_t* o, const rytm_pattern_t* pat, int pattern) {
+// the knobs a finger may turn (sidecar_voice.h wedit): a Sidecar track the Rytm has selected, a knob in use (a label), written
+// as the Rytm's P(wk + 1) (SAMPLER's page maps its knobs); not a list cell (a model, a pattern, a bank list: the Rytm's own
+// pick), not the banked SRC knob (P1 of the machines with a source list, DSP SAMPLE's / SAMPLER's SMP P11: its value is
+// index << 7 | bank, a 7-bit write would drop the bank), not MIDI's. No default is known for a machine's knob: no double tap.
+void EditGate(bool sidecar, bool picked, int mm, bool smpl, int vi, const char (*label)[5], unsigned char* wedit, unsigned char* wk) {
+  *wedit = 0;
+  for (int e = 0; e < 8; ++e) wk[e] = (unsigned char)e;
+  if (!sidecar || picked || vi < 0) return;
+  const core::ui::Page* sp = smpl ? core::ui::src_view_page(core::ui::page_for_voice(core::kSmplMachine, vi)) : nullptr;
+  const bool src_p1 = mm == core::kMultiMachine || mm == core::kWaveMachine || mm == core::kGranMachine || mm == core::kChopMachine ||
+                      mm == core::kLiveMachine || mm == core::kJuno || mm == core::kFm;
+  for (int e = 0; e < 8; ++e) {
+    const int k = sp ? sp->enc[e] & 15 : e;
+    wk[e] = (unsigned char)k;
+    const bool banked = (k == 0 && src_p1) || (k == 10 && (smpl || core::sample_machine(mm)));
+    if (label[e][0] && mm != core::kMidiMachine && !banked && !core::ui::remote_is_list(vi, k)) *wedit |= (unsigned char)(1u << e);
+  }
+}
+
+void Fill(sidecar_voice_view_t* o, const rytm_pattern_t* pat, int pattern, bool scope) {
   int t = -1, m = -1;
   char name[13];
   uint8_t val[8];
@@ -166,18 +191,42 @@ void Fill(sidecar_voice_view_t* o, const rytm_pattern_t* pat, int pattern) {
   uint32_t sel = 0;
   core::ui::remote_selected_track(&sel);
   if (g_pick >= 0 && sel != g_pick_sel) g_pick = -1;   // the Rytm selected a track since: follow it again
+  bool picked = false;   // a tile's track the Rytm has not selected: shown, not edited (its SRC records are the selected track's)
   if (g_pick >= 0 && g_pick != t) {   // a tile's track: a Sidecar machine's P1..P8 as the host has them, its labels
-    t = g_pick, m = -1;
+    t = g_pick, m = -1, picked = true;
     int vb = core::ui::remote_track_machine(t), vi = core::ui::remote_track_voice(t);
     memset(name, 0, sizeof name), memset(val, 0, sizeof val), memset(label, 0, sizeof label);
     if (vb >= 0 && vb != 0x7F)
       for (int k = 0; k < 8; ++k) {
-        const char* l = core::ui::voice_label(vi, k);
+        core::ui::voice_label(vi, k, label[k], sizeof label[k]);
         val[k] = (uint8_t)core::ui::remote_track_param(t, k);
-        if (l) sniprintf(label[k], sizeof label[k], "%.4s", l);
       }
     else
       sniprintf(name, sizeof name, "%s", "TRK+PAD: KNOBS");   // an analog track: its knobs only once the Rytm selects it
+  }
+  // the Rytm reports no labels for many Sidecar machines (PLAITS, DSP SAMPLE, WAVETABLE, CHOP...): then the Sidecar's own
+  // (voice_label, as for a picked tile above), so the touchscreen and the web show their knobs
+  if (t >= 0) {
+    int vb = core::ui::remote_track_machine(t), vi = core::ui::remote_track_voice(t);
+    bool none = true;
+    for (int k = 0; k < 8; ++k) none = none && label[k][0] == 0;
+    if (none && vb >= 0 && vb != 0x7F && vi >= 0)
+      for (int k = 0; k < 8; ++k) {
+        core::ui::voice_label(vi, k, label[k], sizeof label[k]);
+      }
+  }
+  // SAMPLER (0.5.0, machines.h kSmplMachine): its knobs are its page's, SMP STRT END PLAY / TUNE FINE LOOP LEV, not P1..P8,
+  // as the Rytm's encoders there turn them
+  if (t >= 0) {
+    int vi = core::ui::remote_track_voice(t);
+    if (vi >= 0 && core::ui::remote_track_smpl(t)) {
+      const core::ui::Page* p = core::ui::src_view_page(core::ui::page_for_voice(core::kSmplMachine, vi));
+      for (int e = 0; p && e < 8; ++e) {
+        int k = p->enc[e] & 15;
+        val[e] = (uint8_t)core::ui::remote_track_param(t, k);
+        sniprintf(label[e], sizeof label[e], "%.4s", p->label[e]);
+      }
+    }
   }
   sidecar_voice_view_t v;
   memset(&v, 0, sizeof v);
@@ -191,7 +240,7 @@ void Fill(sidecar_voice_view_t* o, const rytm_pattern_t* pat, int pattern) {
   memcpy(v.val, val, 8);
   memcpy(v.label, label, sizeof v.label);
   // the scope and level: the track's stem from the input tap (its voice's channel)
-  if (t >= 0) {
+  if (t >= 0 && scope) {
     int vi = core::ui::remote_track_voice(t);
     core::ui::tap_enable(true);
     core::ui::tap_source(vi + 1);
@@ -225,6 +274,20 @@ void Fill(sidecar_voice_view_t* o, const rytm_pattern_t* pat, int pattern) {
     lev = nl > lev ? nl : lev - 6 < nl ? nl : lev - 6;   // rise at once, fall ~60 a second
     v.level = lev < 0 ? 0 : lev;
   }
+  // the knobs a finger may turn (sidecar_voice.h wedit): a Sidecar track the Rytm has selected, a knob in use (a label), written
+  // as the Rytm's P(wk + 1) (SAMPLER's page maps its knobs); not a list cell (a model, a pattern, a bank list: the Rytm's own
+  // pick), not the banked SRC knob (P1 of the machines with a source list, DSP SAMPLE's / SAMPLER's SMP P11: its value is
+  // index << 7 | bank, a 7-bit write would drop the bank), not MIDI's. No default is known for a machine's knob: no double tap.
+  if (v.sidecar && t >= 0) {
+    EditGate(true, picked, core::machine_of((uint8_t)vb), core::ui::remote_track_voice(t) >= 0 && core::ui::remote_track_smpl(t),
+             core::ui::remote_track_voice(t), label, &v.wedit, v.wk);
+    int kind = 0;
+    v.wgen = core::ui::remote_vparam_gen();   // (first: core 3 publishes it after the mask)
+    const unsigned f = core::ui::remote_vparam_failed(t, &kind);
+    for (int e = 0; e < 8; ++e)
+      if (f >> v.wk[e] & 1) v.wfail |= (unsigned char)(1u << e);
+    v.wkind = (unsigned char)(v.wfail ? kind : 0);
+  }
   // the machine's panel
   int mach = v.sidecar ? core::machine_of((uint8_t)vb) : -1;
   v.mode = mach == core::kFm ? SVV_FM : mach == core::kMultiMachine ? SVV_MULTI : mach == core::kDaisy ? SVV_DAISY : SVV_PLAIN;
@@ -257,7 +320,9 @@ void OwnPages() {
   const sc_keymap_t* m = sc_keymap();
   uint16_t own = 0;
   for (int i = 0; i < m->npages; ++i)
-    if (m->pages[i].rytm && m->pages[i].code < 16 && touch_page(m->pages[i].name) >= 0) own |= (uint16_t)(1u << m->pages[i].code);
+    // 0.5.0: MORPH stays the Rytm's too (its trig keys and knob are the scenes' controls there): UP + T14 shows both
+    if (m->pages[i].rytm && m->pages[i].code < 16 && touch_page(m->pages[i].name) >= 0 && !sc_streq(m->pages[i].rytm, "MORPH"))
+      own |= (uint16_t)(1u << m->pages[i].code);
   core::ui::remote_display_owns(own);
 }
 

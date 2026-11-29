@@ -815,14 +815,26 @@ SOFTWARE.
 
 Its source headers read "Copyright (c) 2016 airwindows, Airwindows uses the MIT license".
 
+The same licence covers plugins/ufx_galactic (the user effect GALACTIC): a port to C of Airwindows' Galactic
+(github.com/airwindows/airwindows, master of 2026-11-15, plugins/LinuxVST/src/Galactic); the changes are listed in
+plugins/ufx_galactic/galactic.c, the licence text is also in plugins/ufx_galactic/LICENSE.airwindows.
+
 ------------------------------------------------------------------------------
 Archivo Black font (the "Sidecar" wordmark: pi/ui/sidecar_wordmark.c bitmaps and the web page's subset)
-Licence: SIL Open Font License 1.1, Copyright 2017 The Archivo Black Project Authors (http://scripts.sil.org/OFL).
+Licence: SIL Open Font License 1.1, Copyright 2017 The Archivo Black Project Authors (http://scripts.sil.org/OFL). The licence text: licenses/OFL-1.1.txt.
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+Arimo font (the SIDECAR and GRID touchscreen themes' text: pi/ui/fonts/sidecar_arb*.c and sidecar_ar*.c, Latin subset as LVGL tables)
+Licence: SIL Open Font License 1.1, Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/Arimo).
+The licence text: licenses/OFL-Arimo.txt. The tables are a conversion (lv_font_conv, pi/ui/fonts/gen-arimo.sh) of the
+unmodified Arimo Bold (sidecar_arb*, the text) and Arimo Regular (sidecar_ar*, which also hold the eleven Font Awesome 5
+Free symbols the pages use, below), not a Modified Version under its own name.
 ------------------------------------------------------------------------------
 
 ------------------------------------------------------------------------------
 Montserrat font (built into LVGL)
-Licence: SIL Open Font License 1.1, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat).
+Licence: SIL Open Font License 1.1, Copyright 2011 The Montserrat Project Authors (https://github.com/JulietaUla/Montserrat). The licence text: licenses/OFL-1.1.txt.
 ------------------------------------------------------------------------------
 
 ------------------------------------------------------------------------------
@@ -990,6 +1002,117 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
+BP303 (plugins/bp303): the BLACKPYRAMIDS_303 voice of OT Kyoti FW by Zac Kyoti and contributors (Zac-Kyoti/octatrack-kyoti-fw 109f54c), built on Open303 by Robin Schmidt (RobinSchmidt/Open303 313bf0d9)
+Licence: MIT, both. bp303.c is a rewrite in float C of the voice's reference code; bp303_tables.h holds six of its tables (plugins/bp303/NOTICE).
+------------------------------------------------------------------------------
+MIT License
+
+Copyright (c) 2026 Zac Kyoti and the OT Kyoti FW contributors
+
+WHAT THIS LICENSE COVERS
+
+Everything in this repository is offered under the MIT terms below, EXCEPT the
+items listed under "What it does not cover". That includes the reverse-engineering
+notes and knowledge base, the analysis, emulation and diagnostic scripts, the
+ColdFire and DSP patch sources, the build tooling, and the documentation. A file
+does not need an "SPDX-License-Identifier: MIT" tag to be covered; the tag is a
+convenience. Where a file carries its own license tag or header, that tag or
+header takes precedence over this default.
+
+WHAT IT DOES NOT COVER
+
+  1. Elektron material. This repository contains no Elektron firmware, firmware
+     image, or binary (.bin / .syx / .zip), and no Elektron user manual. You
+     supply your own copy of the official OS. Firmware built with these tools is
+     derived from Elektron's software and is not distributed here; it is not
+     licensed by this file.
+
+  2. Files inherited from https://github.com/mxldyn/octamax, which ships no license
+     file: fetch-os.sh, analyze.sh, setup.sh, tools/entropy.py and
+     tools/bin_decode.py. They remain the property of their author. They are kept
+     because the one-time setup and the flashing checks use them, and are offered
+     under GitHub's Terms of Service in the same educational spirit as upstream
+     (see CREDITS.md). tools/elektron-firmware-tool.patch, also inherited, falls
+     under item 3.
+
+  3. Patches to third-party tools, and everything fetched at build time. The
+     *.patch files under tools/ (for example tools/elektron-firmware-tool.patch,
+     tools/dsp56300_xcore/vendor.patch and tools/refs/local-patches/) modify
+     other projects' code and stay under the license of the project they modify.
+     Anything fetched into vendor/ or refs/ keeps its own license (for example
+     dsp56300/dsp56300 is GPLv3, and octabam is MIT). Neither directory is
+     tracked here beyond its manifests.
+
+  4. Third-party sources are never copied into this repository unless their
+     license is compatible with MIT and they carry their own notice. Code under
+     GPL-family licenses (including other Paulstretch implementations) may be
+     read as a reference but is not to be copied in.
+
+ABOUT THE FIRMWARE FACTS, DISASSEMBLY AND DECOMPILER EXCERPTS
+
+Factual information about the Elektron firmware (memory addresses, byte values,
+field offsets, and behavioural descriptions) is stated as fact, and is claimed as
+no one's copyrightable expression.
+
+This repository does not include a disassembly or decompilation of the firmware
+as a whole, or wholesale listings of it. It does include behavioural pseudocode
+restated in our own notation, a small number of closer excerpts of decompiler
+output (in NOTES.md), and a few two-instruction "displaced prologue" listings in
+reference/, quoted as evidence for individual findings or to document a patch
+site. To the extent that any such excerpt is Elektron's expression, it is not
+licensed by this file and remains subject to whatever rights Elektron holds in
+it. The patch sources in
+this repository are our own code and are covered by the MIT terms.
+
+"Elektron" and "Octatrack" are trademarks of Elektron Music Machines MAV AB, used
+only to identify the hardware under study. This project is independent and
+unofficial, and is not affiliated with or endorsed by Elektron.
+
+MIT TERMS
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+------------------------------------------------------------------------------
+The Open303 source code is released under the terms of the MIT license:
+
+The MIT License
+
+Copyright (c) 2009 Robin Schmidt (www.rs-met.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+------------------------------------------------------------------------------
 SOPHIE (plugins/sophie): Sophie by Matt Estela (mestela/schwung-sophie 5682295, v0.5.1)
 Licence: MIT. sophie.c is a rewrite in C of the per-voice DSP (plugins/sophie/NOTICE).
 ------------------------------------------------------------------------------
@@ -1016,6 +1139,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
+MIST (plugins/mist): Beads by Emilie Gillet, and stmlib (pichenettes/eurorack f4cfa76, stmlib e3bd7c9)
+Licence: MIT. Beads' DSP and the stmlib files it needs, vendored with one guarded change (plugins/mist/NOTICE,
+plugins/mist/third_party/eurorack/VENDORED.md); stmlib's notice is the one under "Mutable Instruments Plaits, Rings
+and stmlib" above. Shipped on its own, not in the sidecar-pi-plugins zip.
+------------------------------------------------------------------------------
+Copyright 2016-2021 Emilie Gillet.
+
+Author: Emilie Gillet (emilie.o.gillet@gmail.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+See http://creativecommons.org/licenses/MIT/ for more information.
+
+------------------------------------------------------------------------------
 MD (plugins/mdkit): mdkit by Soejrd (commit 96157fe)
 Licence: CC0 1.0 Universal: see "mdkit" above (plugins/mdkit/NOTICE). Not in the sidecar-pi-plugins zip since 0.4.1: MD is
 a built-in machine (core/md); plugins/mdkit stays for its tables (md_tables.h, gen.py) and for building the package.
@@ -1024,6 +1177,41 @@ a built-in machine (core/md); plugins/mdkit stays for its tables (md_tables.h, g
 ------------------------------------------------------------------------------
 MODEL E (plugins/modele): the oscillator bank of ModelDigi (https://github.com/simonjohansson/ModelDigi, commit c412bdf2ab3b0b5b62484e8195c2f880d1964c67)
 Licence: GNU GPL version 2 or later: licenses/GPL-2.0.txt, and the upstream LICENSE unchanged in plugins/modele/third_party/modeldigi/LICENSE. Vendored unchanged: dsp/oscillator.c, oscillator.h, edge_kernel.h, mixer_curve.h (SPDX lines in each file). The whole package is GPL-2.0-or-later (plugins/modele/LICENSE, NOTICE); in the sidecar-pi-plugins zip since 0.4.1, outside the zip's MIT LICENSE.txt: modele.a64.rmp with modele-LICENSE.txt (the GPL), modele-NOTICE.txt and modele-source.tar.gz (its complete source, which goes with the binary; make package).
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+WAVETABLE's warps and filters (core/wavetable/wavetable.cpp): derived from Vital by Matt Tytel (https://github.com/mtytel/vital, commit 636ca0e)
+Licence: GNU GPL version 3 or later: licenses/GPL-3.0.txt (Vital's LICENSE is that text). Copyright 2013-2019 Matt Tytel. Pi and Mac builds only (the Teensy has no WAVETABLE). Ported to float C from Vital's synthesis code: the phase warps (synth_oscillator.cpp: syncPhase, halfSinWindow, quantizePhase, bendPhase, squeezePhase, fmPhase, rmWindow, setDistortionValues' amount laws), the digital SVF (filters/digital_svf.cpp: setupFilter, tickBasic, tick, tick24), the ladder filter (filters/ladder_filter.cpp, one_pole_filter.h) and futils' tanh / hardTanh. No wavetable, preset or other data of Vital is included. A Pi engine binary with them is distributed under GPL version 3 (as with Circle, above); the complete source goes with it.
+------------------------------------------------------------------------------
+
+##############################################################################
+# NEW WEB APP (web-next; served from the SD card at /next, not built into the kernel)
+##############################################################################
+
+------------------------------------------------------------------------------
+Space Grotesk (fonts, weights 400 500 700, latin; @fontsource/space-grotesk 5.3.0)
+Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk)
+Licence: SIL Open Font License 1.1. Full text: web-next/public/licenses/OFL-SpaceGrotesk.txt, shipped with the app
+as licenses/OFL-SpaceGrotesk.txt. The font files are unmodified.
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+Doto (fonts, weights 600 900, latin; @fontsource/doto 5.3.0)
+Copyright 2024 The Doto Project Authors (https://github.com/oliverlalan/Doto)
+Licence: SIL Open Font License 1.1. Full text: web-next/public/licenses/OFL-Doto.txt, shipped with the app as
+licenses/OFL-Doto.txt. The font files are unmodified.
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+Vue 3.5.45 and Vue Router 4.6.4 (bundled into the app's JavaScript)
+Licence: MIT. Vue: Copyright (c) 2018-present, Yuxi (Evan) You; Vue Router: Copyright (c) 2019-present Eduardo San
+Martin Morote. Full texts: web-next/public/licenses/MIT-vue.txt and MIT-vue-router.txt, shipped with the app.
+------------------------------------------------------------------------------
+
+------------------------------------------------------------------------------
+vue-sonner 2.0.9 (the toasts; bundled into the app's JavaScript and CSS)
+Copyright (c) 2022 Yunwei Xiao. Licence: MIT. Full text: web-next/public/licenses/MIT-vue-sonner.txt, shipped with the
+app.
 ------------------------------------------------------------------------------
 
 

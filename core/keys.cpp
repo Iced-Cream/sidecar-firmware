@@ -174,7 +174,7 @@ CORE_COLD void close_gesture(Src& s) {
     poly::Detected d = poly::keys_view(s.g_vi, s.g_notes, s.g_n);
     bool words = true;
 #if CORE_MSAMP
-    words = !v[s.g_vi].mi;   // MIDI: P13..P16 are its CC numbers, no chord words
+    words = !v[s.g_vi].mi && nm::of(s.g_vi) != kWaveMachine;   // MIDI: P13..P16 are its CC numbers; WAVETABLE's TBL B ... FTYPE: no chord words
 #endif
     {
       int vb = s.g_track >= 0 ? ui::remote_track_machine(s.g_track) : -1;
@@ -297,6 +297,7 @@ CORE_COLD void forward_note(uint8_t st, uint8_t d1, uint8_t d2) { if (fwd_fn) fw
 CORE_COLD bool computer_on() { return mac_on; }
 
 CORE_COLD int auto_channel() { return auto_ch; }
+CORE_COLD const char* source_name(int src) { return src >= 0 && src < kSrcs && srcs[src].present ? srcs[src].name : ""; }
 CORE_COLD int selected() {
   int t = ui::remote_src_track();
   if (t >= 0 && t < 12) return t;

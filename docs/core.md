@@ -91,9 +91,19 @@ wet only, soft-limited at -6 dBFS on the 2/3 return (the Rytm adds it at ~0.16) 
   15 STUTTER (only with `RYTM_SENDFX_LARGE`, the default on the Pi and the Mac, not on the Teensy), the other ids of 3..63 reserved built-ins (named, silent,
   reported MISSING), 64..67
   UFX1..UFX4, user-effect slots per project like the user machines (`/.rytm/fxslots/<project>.txt`, loaded on 0x10;
-  the kit's tag must match the slot's; no user-effect plugins exist yet, so they are MISSING).
+  the kit's tag must match the slot's). A line is `<tag> <name>` and, for an effect put there by `um=fx`, the
+  package after a tab (`\t<id> <a.b.c>`): it is written when `um=fx` changes a slot and read with the slot map
+  at boot and on a project change; a package not installed leaves the slot MISSING and the file untouched
+  (docs/plugin-api-3-plan.md item 11).
 - **To the Rytm:** 0x21 SENDFX NAMES (the TYPE knob's list) and 0x22 SENDFX STATE (per FX: id, READY/MISSING, name,
   for `!NAME`) on 0x23 ASK, on a project change, and 0x22 when an FX's id or state changes.
+- **BASE / WIDTH (0x22 ver 2, both ways, 0.5.0, the Pi only):** `F0 7D 52 54 22 02 <fx 0|1> <base> <width> F7` is
+  each send FX's return filter (bus 1 / 2's post EQ HPF and LPF seen as a band, docs/INSERT-FX.md "BASE / WIDTH"),
+  shown and turned on the Rytm's SEND FX 1 / 2 knobs G / H (0029). The host sends both on 0x23 ASK, on the first 0x20
+  and on a 0x35 hello, both again every 2 s (a dropped message or a crossed turn heals), and one when a value changes
+  (at most every 20 ms, `sendfx_step`); a pair from the Rytm is set on the bus and not echoed. All of it only while the
+  Rytm listens: `core::link_lost()` (the Pi's `rytm_gone`, its USB MIDI removed) stops it until its next hello, ASK, 0x20
+  or turn. An older 0029 drops ver 2 (it reads ver 1 only); an older host ignores it.
 - **Labels to the Rytm (0x24 SENDFX LABELS, 2026-10-16):** after the 0x21s, one message per TYPE this build plays: the
   four P2..P5 labels (<= 4 chars) and the zones of zoned knobs (<= 12: knob, lo, base, show, step, 5-char name), from the
   table next to each effect (`fx/knob_labels.h`; `kChorusLabels`, `kCombLabels` in `send_fx.h`, `kRingsLabels`,
@@ -140,7 +150,8 @@ wet only, soft-limited at -6 dBFS on the 2/3 return (the Rytm adds it at ~0.16) 
     tempo after it stops); a delay the tape cannot hold is clamped (H3 <= 2.72 s).
   - **The record path:** input + REPEAT x (the selected heads' sum / their count, so 100 % is the edge in every MODE)
     -> 45 Hz high-pass -> AGE's low-pass (the loss per pass) -> saturation (`soft_limit` toward 0.7). Above 100 % a
-    faint hiss (-80 dB x (REPEAT - 100 %)) seeds the runaway; at or below it silence in is silence out. A multi-head
+    faint hiss (-80 dB x (REPEAT - 100 %)) seeds the runaway, but only once the tape has heard a signal (a fresh or cleared tape with nothing in stays silent
+    even at 127; once SPACE has heard a signal the hiss stays armed until KILL, a clear or a TYPE change); at or below 100 % silence in is silence out. A multi-head
     runaway fades while TIME is swept (each head is pitched by its own delay's change) and builds again when TIME
     rests; H1 howls through a sweep (the dub siren).
   - **Wow and flutter:** 0.55 Hz sine + a slow random drift, and 6.4 Hz; the depth set from the pitch deviation (the
@@ -207,6 +218,55 @@ wet only, soft-limited at -6 dBFS on the 2/3 return (the Rytm adds it at ~0.16) 
   against P3 per preset and its L/R decorrelation, the TYPE and structure-zone fades, P1 ROUTE (0 -> 2/3, 127 -> 0/1 for every TYPE incl. STUTTER, the override, the crossfade step), the spread clear, limits, NaN/subnormals,
   every knob at 0, the CPU per block for each effect),
   `sim/tests/test_core_sendfx.py` (the core against `protocol.py`), `pi/engine/tests/test_sendfx_pi.cpp`.
+
+## The Rytm's hello and the re-hello (`core/ui/remote.cpp`, rytm-mods 0026)
+
+The Rytm says hello (`35 1 <up hi> <up lo> <caps> <caps2>`) only at its USB port-up: 3 times within about 2.5 s. A host that
+starts later never hears one, so caps and caps2 stay 0 and everything gated on them stays off (the host command `5A`, QPERF,
+the edit arm, the `36` splash and popups, the label tables). Two things heal that:
+
+- **The claim fallback (0.5.1.2):** `fill_claim()` treats "no hello yet" as unknown and claims UP + LEFT / RIGHT anyway (never
+  for a box). This works for any mod, old or new.
+- **The re-hello request (0.5.2):** the host sends `3C 1 01 F7`, the keepalive with a flags byte, bit 0 = "hello
+  again". It goes out when the link has seen Rytm traffic but no hello (`stats.hellos == 0`, `/status` `capsKnown` false):
+  once, then at most every 5 s, 3 tries at most; a hello (any) ends it. Never for a box (A4 / Digitakt), never while going
+  down. One log line, once. A Rytm whose hello has caps2 bit 4 answers with exactly one hello (the same bytes as at port-up,
+  the uptime current; at most one a second; it also owes the machine / kit / pattern reports again, as at port-up). The
+  hello sets caps, caps2, caps36 and runs the same code as any hello, so everything gated on them turns on.
+- **An older Rytm mod:** every 0026 build so far handles `3C` as `case 0x3c: break;` and never reads the payload: the request
+  is a plain keepalive. Nothing is counted (not even `rx_bad`), no reply. The host asks 3 times (about 10 s) and stops; the 0.5.1.2
+  claim fallback stays for such a mod.
+
+The hello's **caps2** bit table (the 4th data byte; a bit says "this build has it", 0 = an older Rytm):
+
+| bit | value | name | meaning |
+|---|---|---|---|
+| 0 | 1 | `kCaps2Arrows` | UP + LEFT / RIGHT forwarded as `49 1 1 15 / 16` once claimed (`4A 7E 1`) |
+| 1 | 2 | `kCaps2QpMute` | the QPERF report's flags bit 2 = the macros muted |
+| 2 | 4 | `kCaps2Capture` | the MORPH scene edit on the Rytm's own pages (`5A 01 0B`) |
+| 3 | 8 | `kCaps2Morph` | the Rytm-side morph, `5A 01 09` MORPH-SET / `0A` FADER |
+| 4 | 16 | `kCaps2Rehello` | answers `3C` with flags bit 0 by one hello again |
+| 5 | 32 | `kCaps2ListP13` | opens the host's bank list for WAVETABLE's table B (P13): `4A`'s optional 6th byte; the host announces `4A 7D 1` |
+
+The P13 list (TBLB's pool browser, `core/ui/remote.cpp`, `core/ui/page_wavegrain.cpp`):
+
+- **`4A`'s 6th byte.** The Rytm's `4A 01 <track> <on> <hi> <lo> <why>` may carry one more byte, the list's parameter. `12` (P13,
+  WAVETABLE's table B) is the only value; any other value, or `12` on a track that is not WAVETABLE (on an open), is a bad
+  message and opens no list. Without the byte nothing changes: the list is the machine's own (P1, DSP SAMPLE / SAMPLER P11). The
+  list opened with the byte keeps it for its life: its YES writes P13 (`48 01 <track> 12 <index> <bank<<4> 1`, the bank kept, flags
+  1 as for P1), never P1; its page is titled TABLE B. The list's turns come from encoder 0 or, for this list, encoder 4 (the SMPL
+  page's knob E).
+- **The announce `4A 7D 1`** (host -> Rytm, 9 bytes: `F0 7D 52 54 4A 01 7D 01 F7`) goes out after every hello, and only to a Rytm
+  whose hello's caps2 has bit 5 (value 32). The Rytm opens a P13 list only after it: an older host would read the frame as P1's.
+  An older mod would count the `4A 7D` as a bad message, so it is never sent without the bit.
+- **The names bank.** TBL and TBLB share the Rytm's list 1 names (`47`, one bank): the host sends the bank of whichever of P1 or
+  P13 was touched last (the SRC view's `2A`, a list's commit, a touchscreen pick). The knob not in hand can read a placeholder
+  until touched.
+- **The touchscreen** (host only): `wt=pickb:V:ROW` writes P13 (`48` k = 12) and selects table B; the Rytm's own pick of P13 on an
+  idle voice (`2A` k = 12) selects it as P1's does. Table B is silent at MIX 0 unless WARP is FM or RM (`select_b`).
+
+Tests: `core/tests/test_lockfill.cpp` (the FILL block: no request without traffic, once, the 5 s rate, 3 tries, a simulated
+reply turns the claim and the edit arm on, none for a box, going down, or once caps are known).
 
 ## Ports
 Each board has a `core_port.h`: `core::File` with SdFat's names (the Teensy's *is* `FsFile`), `core::Fs`,

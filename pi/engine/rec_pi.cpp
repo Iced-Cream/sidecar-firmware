@@ -603,13 +603,14 @@ void ClockSync (void)
 	if (T->GetTimeZone () == nZone && nNow + 2 >= ep && nNow <= ep + 2) return;
 	T->SetTimeZone (nZone);
 	if (T->SetTime (ep, FALSE))
-		CLogger::Get ()->Write (From, LogNotice, "clock: %s time set (UTC%+d:%02d): take names and file dates from now",
-					core::projects::clock_name (nSrc), nZone / 60, (nZone < 0 ? -nZone : nZone) % 60);
+		CLogger::Get ()->Write (From, LogNotice, "clock: %s time set (UTC%s%d:%02d): take names and file dates from now",
+					core::projects::clock_name (nSrc), nZone < 0 ? "-" : "+", (nZone < 0 ? -nZone : nZone) / 60, (nZone < 0 ? -nZone : nZone) % 60);
 }
 
 }  // namespace
 
 namespace rec_pi {
+const rec::Backend *CardBackend (void) { return &s_Card; }	// the card through FatFs, for KEEP (loop_keep.h)
 
 // the mods' transport report (core/seq: whatever the Rytm's MIDI TRANSPORT SEND is): the recorder's arm only - the
 // other Transport () users keep the MIDI messages (the sampler's PLAY starts, the send FX's clock)

@@ -29,7 +29,23 @@ struct ExtraPage {
   // kLed*), or false: stock (null: never)
   bool (*leds_now)(uint8_t c[16]);
   bool off_ring;   // UX review R3: not on the LEFT / RIGHT ring (in the page list only while it is the page shown)
+  // 0.5.0 (spec-050 2.6): the release of a key whose press `key` took (true), to the page that took it, also after the
+  // page changed; a hello or the page closing releases every key still held (the Rytm's releases are lost with the
+  // link). Null: releases dropped, as before (aggregate initialisation leaves it null on the other pages)
+  bool (*key_up)(int code);
+  // 0.5.0 (spec-050 2.6, EDIT): the modulation target (core/mod/target.h Tid) encoder e edits now, 0 none: with a scene
+  // key held and the scenes' EDIT on, a turn of it locks that target into the scene instead of editing it. Null: the
+  // page locks nothing (its trig keys stay its own)
+  uint16_t (*enc_tid)(int e);
+  // updown044 (0.4.4, the owner: the Sidecar takes UP / DOWN only on a page that uses them): a page that stands alone
+  // (off the ring, or only its keys open it: remote.cpp standalone) catches UP / DOWN only when this is set (its rows,
+  // its banks); else they are the Rytm's (CHRO's octave on the pads). A ring page always takes them (DOWN: its next
+  // page); the SEQ page decides per moment (seq::updown_wanted)
+  bool updown;
 };
+#if CORE_UI_TOOLS
+void extra_test_page(const ExtraPage* p);   // tests: one more page at the end of the order (null: none)
+#endif
 // UX review R3 / N3 (page_menu.cpp): MENU (YES on SIDECAR: every page with its shortcut) and KEYS (every combo; also
 // while UP is held alone on the stock screen: rui1044's 49 1 4)
 extern const ExtraPage kMenuPage, kKeysPage, kWebUiPage, kUsbPage;   // WEB UI, USB-C: the MENU's rows (remote_webui, remote_usb)
@@ -135,6 +151,35 @@ bool remote_play_take(PlayInput* in);   // false: nothing since the last call
 extern const ExtraPage kRecPage;
 // ---- the LFO page (page_lfo.cpp, core/lfo.h): first of the pages drawn by code (LFO, REC, SCOPE)
 extern const ExtraPage kLfoPage;
+// ---- the MORPH page (page_morph.cpp, core/mod/scene.h, spec-050 2.6): the scenes, A / B, the fader, a scene's locks
+extern const ExtraPage kMorphPage;
+// ---- the LOOP page (page_loop.cpp, core/loop/loop.h, spec-050 3.12): the master looper's grabs, BAL / LEV, STOP, KEEP
+extern const ExtraPage kLoopPage;
+void loop_page_reset();   // the page's own state (the grab shown, a note) cleared (tests)
+int loop_page_sel();      // the grab shown on it (0 newest)
+// 0.5.0 (the owner): MIDI (page_midi.cpp, CORE_POLY), the SIDECAR MENU's row: the keyboards' route, auto channel and
+// computer notes (core/keys.h), the MIDI-learn routes (core/mod/learn.h), the USB-A devices and the last key's way
+extern const ExtraPage kMidiPage;
+void midi_page_open();    // shown (the MENU's YES on its row)
+void midi_page_reset();   // tests
+// 0.5.0 FILL (page_fill.cpp, core/seq/lockfill.h, notes/design sampler-lock-fill): p-locks the selected track's trigs
+// with a range of its machine's values (samples, engines, presets) or VELOCITY. Opened by UP + RIGHT (remote.h
+// kPageFill: the 0.5.0 0026) and by the SIDECAR MENU's FILL row (older mods); off the LEFT / RIGHT ring (CORE_POLY).
+extern const ExtraPage kFillPage;
+void fill_page_open(int track);   // track -1: the Rytm's selected track
+void fill_page_reset();           // tests
+// The FILL page's state for the tests: its track, target, FROM / TO (indexes), options, the last note
+struct FillView { bool on; int track, target, ntargets, from, to, order, trigs, every, offset, seed; bool undo; const char* note; };
+FillView fill_page_view();
+// the console's "fill": "fill" (state), "fill=yes|clear|undo", "fill=playing:on|off" (E4: writes while playing allowed)
+bool fill_command(const char* p, char* out, int cap);
+// page_wavegrain.cpp: the last quick-load batch (RIGHT in a list, one opening) of track t in list kind (0 samples,
+// 1 wavetables, 2 instruments): its first and last code; false none
+bool fill_batch(int t, int kind, int* first, int* last);
+void morph_page_reset();   // the page's own state (holds, the question) cleared (tests)
+int morph_page_held();     // the scene key held on it (0..11), -1 none
+void morph_value_text(uint16_t tid, uint16_t v, char* b, int cap);   // a lock's value (x 128) as the page shows it
+bool morph_stale(uint16_t tid);   // a lock's target no longer resolves (an unused P, an RT word the track lacks; v2 Task 7)
 #if CORE_POLY
 extern const ExtraPage kSeqPage;   // the Sidecar sequencer's page (page_seq.cpp, core/seq/seq.h)
 // fix1028: NOTE EDIT's roll (page_seq.cpp) gives each pitch its lane and, when the page has more pitches than lanes
@@ -150,8 +195,19 @@ struct NeRoll {   // the last NOTE EDIT frame's roll (tests)
 };
 NeRoll ne_roll_shown();
 extern const ExtraPage kSongPage;  // SONG RECORD (page_song.cpp, core/song/song.h), last
+bool ins_wants_updown();   // the INSERT page takes UP / DOWN now (its EQ / SIDECHAIN view: DOWN in and out of SIDECHAIN)
 extern const ExtraPage kInsPage;   // fx-ins: the INSERT page (page_ins.cpp, core/fx/insert.h), after SEQ
 extern const ExtraPage kMasterPage;   // the master FX (page_mfx.cpp, core/fx/master.h), after INSERT
+// 0.5.0 SIDECHAIN view of chain ch (insert.h), drawn / turned by the INSERT page and the MASTER FX page; nav: the footer's hint
+void sc_view_draw(Canvas& c, int page, int npages, int ch, const char* title, const char* right, const char* nav);
+void sc_view_enc(int ch, int e, int d, bool func, int list_delta);
+uint16_t sc_view_tid(int ch, int e);   // the mod target the turn of knob e edits (0 none)
+// 0.5.2 MON (DUCK plays its filtered key): T1 in the view, taken only while the chain's stage is DUCK; its LED shows it. The view
+// left, another chain, or the page left (remote.cpp: sc_mon_page_left) turns it off
+bool sc_view_key(int ch, int code);
+uint16_t sc_view_trigs(int ch);
+bool sc_view_leds(int ch, uint8_t c[16]);
+void sc_mon_page_left();   // the shown page changed or closed, or a hello: MON off on every chain
 void ins_open_out();   // rui1047: the INSERT page on its OUT view of the Rytm's selected track (UP + AMP: 30 page 3)
 // rui1048: POLY CONFIG (page_poly.cpp): a track's poly config (seq.h PolyCfg) on the Rytm's screen. poly_page_open: the
 // device's page request for track t (the Rytm's track menu item: 30 page 0x20 + t, from_menu: NO goes back to the stock
@@ -168,16 +224,45 @@ uint32_t chop_key(const Cell& c, const Source& s);
 void chop_draw(Canvas& cv, const Rect& r, const Cell& c, const Source& s, int slot);
 bool chop_src_push(int track, int code, bool down);
 void chop_page_open(int track);
+// 0.5.0 screens: the SRC view's picture of CHOP as a whole screen (voice_screen, page_wave.cpp, calls it)
+void chop_src_screen(Canvas& c, const Page& p, const Source& s, const char* right, int page, int npages, int touched, bool src_view);
+// 0.5.0 screens: a voice page drawn whole by code (SAMPLER, GRAIN, CHOP's SRC view): true when `p` is one (it did the page's
+// draw and the bottom bar), false: the caller draws it as before. touched: the encoder turned last (0..7) and still new, else -1
+bool voice_screen(Canvas& c, PageView& view, const Page& p, const Source& s, const char* right, int page, int npages, int touched,
+                  bool src_view, int* drawn);
+// the text slot the Rytm's local echo of encoder e's value goes to on that page (the bottom bar's value box), 0: no echo
+// (a page drawn as before has the old bottom bar's slot, kSlotFoot)
+int voice_screen_echo_slot(const Page* p, int e);
+// the encoder (0..7) a page puts a parameter on, -1 when none does (0.5.0 screens: the SRC view names only a knob it has)
+inline int enc_of_param(const Page& p, int param) {
+  for (int i = 0; i < 8; ++i)
+    if (param >= 0 && p.enc[i] == param) return i;
+  return -1;
+}
+void chop_page_up_cancel();   // a UP combo reached the host (49 / 30 / 29): the tap in the making is no tap
+// SAMPLE EDIT (page_sedit.cpp, core/samp/sedit.h): the sample editor on the Rytm's screen (off the ring; shown while an
+// edit is open). sedit_src_push: a push of encoder B on a DSP SAMPLE track's SRC view (31 0x71) opens the track's sample
+// (true: taken); sedit_page_open the same from elsewhere: track t's sample, else (t -1) SAMPLES pool code `code` (the
+// POOL page's EDIT), else (both -1, the MENU) the Rytm's selected track's, or the edit open already
+extern const ExtraPage kSeditPage;
+bool sedit_src_push(int track, int code, bool down);
+void sedit_page_open(int track, int code);
+bool sedit_page_leaves();   // remote_tick: true once when a table made for a voice has closed the editor (the page goes back)
+// The POOL page on the SAMPLES list with EDIT chosen, to pick a sample to make a wavetable of (the WAVETABLE SRC view's push of B on
+// a built-in or OFF table A: page_sedit.cpp; sedit::set_wt_voice first)
+void pool_page_pick_sample();
 #if CORE_UI_TOOLS
-void chop_page_set(int view, int sel, int zoom);   // tests and the renderer: the editor's view (0 EDIT 1 SLICE 1 2 SLICE 2)
+void chop_page_set(int view, int sel, int zoom);   // tests and the renderer: the editor's view (0 EDIT 1 SLICE 1 2 SLICE 2 3 SLICE 3)
 int chop_page_sel();
+bool chop_page_all();   // the edit target is ALL slices (an UP tap toggles ONE <-> ALL)
 void chop_page_reset();
+void sedit_page_reset();   // tests
 #endif
 void poly_page_closed();
 int poly_page_track();   // the track it shows (tests)
 #if CORE_UI_TOOLS
 // tests and the renderer: the view (track -1: the Rytm's; out: the OUT view; eq: ins1112's EQ view, RIGHT)
-void ins_page_set(bool bus, int slot, int busel, int track, bool out = false, bool eq = false);
+void ins_page_set(bool bus, int slot, int busel, int track, bool out = false, bool eq = false, bool sc = false);
 void mfx_page_set(int slot, bool eq);
 #endif
 #endif
@@ -187,7 +272,7 @@ void source_meter_update(uint32_t ms);   // the tap's peaks into the source mete
 void source_meter_draw(Canvas& c, int y, int ch0, int n, int thr_db, int slot);   // n bars of tap channels ch0.., thr_db < 0: its tick
 int source_meter_level(int ch);          // tap channel ch's level now, 0..127 (a footer's box)
 extern const ExtraPage kPoolPage;      // POOL, after AUTO: the project's three POOL lists (page_pool.cpp, core/lib/pools.h)
-void pool_page_set(int list, int bank, int row, int act);   // tests: the view (act: SELECT UNUSED ALL NONE UNLOAD REPLACE UNDO)
+void pool_page_set(int list, int bank, int row, int act);   // tests: the view (act: SELECT UNUSED ALL NONE UNLOAD REPLACE UNDO EDIT)
 bool pool_page_browsing();
 int pool_page_selected();
 void pool_page_reset();
@@ -195,7 +280,10 @@ extern const ExtraPage kProjectPage;   // PROJECT, after SONG: project bundles (
 void project_page_reset();             // tests: the page's own state cleared
 extern const ExtraPage kAutoPage;  // AUTO, after SAMPLE: the auto-sampler's plan, run and result (page_auto.cpp)  // SAMPLE, after SCOPE (shown where REC is): the sampler and the auto-sampler (page_samp.cpp, core/samp)
 #endif
-const char* voice_label(int vi, int k);   // voice vi's P(k+1) as its machine page labels it (null: none)
+// voice vi's P(k+1) (k 0..15) as the Rytm labels it for the machine the voice plays now, into b ("" none: unused);
+// returns b. machine_label: a machine's P(k+1) that no code page names (null none). (page_lfo.cpp)
+const char* voice_label(int vi, int k, char* b, int cap);
+const char* machine_label(int machine, int k);
 #if CORE_UI_TOOLS
 void lfo_page_set(int sel, bool design, int step, uint32_t ms);   // tests and the renderer: the view
 #endif
@@ -219,6 +307,27 @@ enum DrawId : uint8_t {
   kDrawChop,       // CHOP's sample with its slices, SLC's inverted, the playheads (page_chop.cpp): in SRC SLC MRPH
 };
 uint32_t draw_key(const Cell& c, const Source& s);   // what it shows besides its inputs (PageView redraws on a change)
+// 0.4.3 (rytm-lag): a picture that moves by itself (WAVETABLE's POS, DSP SAMPLE's and CHOP's playheads) changes its key
+// at most every kLiveMs: every new key is a redraw and a commit, and each commit costs the Rytm its whole stock redraw
+// (rytm-mods 0026). `id` (what it shows: the table, the sample, the map) changes it at once; `live` (the moving part)
+// at most every kLiveMs, the latest value always follows. A change held in the window gives a new key when the window
+// ends even if the value came back meanwhile (`pend`): the cell may have been redrawn in between by something this key
+// does not see (an input, an invalidate), with the value of that moment. One per picture and voice: it assumes one
+// live view per voice (only the remote's PageView, remote.cpp `view`, draws these keys).
+constexpr uint32_t kLiveMs = 100;
+struct LiveKey {
+  uint32_t ms = 0, id = 0, live = 0, gen = 0;
+  bool set = false, pend = false;
+  uint32_t get(uint32_t i, uint32_t l, uint32_t now) {
+    if (!set || i != id) {
+      set = true, id = i, live = l, ms = now, pend = false, ++gen;
+    } else if (l != live || pend) {
+      if (now - ms >= kLiveMs) live = l, ms = now, pend = false, ++gen;
+      else pend = true;
+    }
+    return (id ^ gen * 2654435761u) | 1;
+  }
+};
 void draw_custom(Canvas& cv, const Rect& r, const Cell& c, const Source& s, int slot);   // slot: its text item
 // The machine pages declared here (page_for_machine's fallback: DSP SAMPLE), and a voice's page: GRAIN for a DSP SAMPLE
 // voice whose MOD is in GRAIN's zone (with the sample RAM), else page_for_machine (remote.cpp's page list).
@@ -257,11 +366,20 @@ void src_names_resend();
 // the host answers 4A 01 <track> 1 (the Rytm's YES / NO then the browser's, 31) and 4A 01 <track> 0 when the browser
 // ends (a file set into the row through the pool's rules - core/lib/pools.h set_file / set_special: one entry per hash,
 // P3's ask on a row in use, refused while the Rytm plays - or NO / LEFT at its top).
-void src_bank_list(int t, int vi, int machine, int code, int on, int why);
-bool src_bank_key(int code, bool down);
+// 2026-11-24 TBLB: param 12 (4A's optional 6th byte, only on WAVETABLE) aims the list at P13, table B: its YES writes P13 (48 k = 12) and
+// the names bank follows P13 while it was the knob touched last; 0 (no byte) the machine's own P1 / P11.
+void src_bank_list(int t, int vi, int machine, int code, int on, int why, int param = 0);
+// 0.5.0 (the sample browser, docs/SRC-BANKS.md "0.5.0"): down 0 a release, 1 a press, 2 a press with FUNC held (the 0.5.0
+// 0026 inside its open list / browser; an older 0026 never sends 2). The new keys (RIGHT quick load and re-entry, FUNC +
+// LEFT / RIGHT banks, FUNC + YES preview, FUNC + RIGHT the file menu, FUNC + UP OFF) only with a Rytm that has them:
+// its hello's kCapsBrowseFunc, or a 2 seen since the hello; else every key as before.
+// kCapsBrowseFunc: hello caps bit 5, the 0.5.0 0026's FUNC-in-browser forwarding (no bit 64: SAMPLER is machine 43).
+constexpr int kCapsBrowseFunc = 32;
+bool src_bank_key(int code, int down);
+bool src_bank_new_keys();   // the new keys are on (above)
 bool src_bank_enc(int e, int delta, bool func);
 const Page* src_bank_page(int t, int machine);
-struct BankListState { bool on; int track, machine, bank, row, commits; bool browse; int cur, assigns, refusals; };
+struct BankListState { bool on; int track, machine, bank, row, commits; bool browse; int cur, assigns, refusals, menu, param; };
 BankListState src_bank_state();   // tests
 // P1's value as a name on those machines' pages (the bottom bar, no echo): null on any other page / parameter.
 const char* src_value_name(const Page& p, int param, const Source& s);

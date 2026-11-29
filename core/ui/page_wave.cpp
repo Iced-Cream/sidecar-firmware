@@ -21,6 +21,7 @@
 #include "msamp/cardq.h"
 #endif
 #include "pool/pool.h"
+#include "ui/widgets.h"
 #include "ui/extra.h"
 #include "ui/remote.h"
 #include "voices.h"
@@ -273,9 +274,9 @@ namespace {
 CORE_COLD int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 // MOD's mode (voices.cpp dsp_mode's rule, here so the Teensy keeps that one inlined in its ITCM callers); -1: streamed.
 // mod: MOD's value as the page reads it (the Source's P12: the SRC view's is the Rytm's own, not the voice's yet)
-CORE_COLD int mode_of(int vi, float mod) {
+CORE_COLD int mode_of(int vi, float mod, bool smpl) {
   if (!psram) return -1;
-  return v[vi & 7].grain ? (int)rytm::SampleModes::kGrain : rytm::SampleModes::Zone(mod, rytm::SampleModes::kModes);
+  return v[vi & 7].grain ? (int)rytm::SampleModes::kGrain : core::dsps_mode_of(smpl, mod);   // (SAMPLER's PLAY zones or MOD's)
 }
 
 // The waveform in rows k.y..k.y+k.h-1, x0..x0+w-1, normalised; columns outside [a, b] dithered (a > b: none)
@@ -316,25 +317,40 @@ CORE_COLD void bracket(Canvas& c, int x, int y, int h, int dir) {   // a loop en
 }
 
 // DSP SAMPLE: in[0] STA, in[1] END, in[2] LOP, in[3] MOD
-CORE_COLD void draw_sample(Canvas& c, const Rect& r, const Cell& cell, const Source& s, int slot) {
+// slot < 0: no mode name (the caller boxes the returned one); wd: the waveform's width (0: the cell's, less 28 for the name)
+CORE_COLD const char* draw_sample(Canvas& c, const Rect& r, const Cell& cell, const Source& s, int slot, int wd_in = 0) {
   int vi = s.voice() < 0 ? 0 : s.voice();
   int st = 0, prog = 0;
   const Overview* w = (const Overview*)wave_of_slot(smp_slot(s), &st, &prog);
   // rows 11..24 of the top row; the waveform in x 1..100, the mode's name in the column right of it
-  int x0 = r.x + 1, wd = r.w - 28, y0 = r.y + 2, h = kLabelDy - 3;
+  int x0 = r.x + 1, wd = wd_in ? wd_in : r.w - 28, y0 = r.y + 2, h = kLabelDy - 3;
   int sta = s.param(cell.in[0]), end = s.param(cell.in[1]), lop = s.param(cell.in[2]);
   int xs = xpos(x0, wd, sta), xe = xpos(x0, wd, end);
-  bool rev = end < sta;
-  int a = rev ? xe : xs, b = rev ? xs : xe;
+  // SAMPLER (remote_voice_smpl): PLAY's REV / RLP reverse (END < STA then forward), FLP / RLP loop, from LOOP's point
+  // when it lies inside the region (else, and 0 OFF, the whole region); DSP SAMPLE: MOD's LOOP, or ONE / streamed with
+  // LOP >= 1, and END < STA reversed
+  const bool smpl = remote_voice_smpl(vi);
+  const int z = v[vi & 7].grain ? -1 : core::dsps_play_zone(smpl, (float)s.param(11));
+  const bool zrev = z == core::kPlayRev || z == core::kPlayRlp;
+  bool rev = (end < sta) != zrev;
+  int a = end < sta ? xe : xs, b = end < sta ? xs : xe;
   plot(c, w, x0, y0, wd, h, a, b);
-  int mode = mode_of(vi, (float)s.param(11));
-  bool loop = mode == rytm::SampleModes::kLoop || (mode <= 0 && lop >= 1);
+  int mode = mode_of(vi, (float)s.param(11), smpl);
+  bool loop = z >= 0 ? z == core::kPlayFlp || z == core::kPlayRlp : mode == rytm::SampleModes::kLoop || (mode <= 0 && lop >= 1);
   c.vline(a, y0, y0 + h - 1, kOn);
   c.vline(b, y0, y0 + h - 1, kOn);
   if (loop) {   // the loop: brackets at both ends, a dotted line over the region (LOOP's ping-pong: both ways)
-    bracket(c, a, y0 - 1, h + 2, 1);
-    bracket(c, b, y0 - 1, h + 2, -1);
-    c.hline(a + 2, b - 2, y0 - 1, kDither);
+    int la = a, lb = b;
+    if (z >= 0 && lop >= 1) {   // LOOP's point inside the region: the loop from it to the far end (reversed: the near)
+      int xl = xpos(x0, wd, lop);
+      if (xl > a && xl < b) {
+        (rev ? lb : la) = xl;
+        for (int y = y0; y < y0 + h; y += 2) c.pixel(xl, y, kOn);
+      }
+    }
+    bracket(c, la, y0 - 1, h + 2, 1);
+    bracket(c, lb, y0 - 1, h + 2, -1);
+    c.hline(la + 2, lb - 2, y0 - 1, kDither);
   }
   if (mode == rytm::SampleModes::kSlice) {
     int n = rytm::SampleModes::SliceCount((float)lop);
@@ -348,19 +364,21 @@ CORE_COLD void draw_sample(Canvas& c, const Rect& r, const Cell& cell, const Sou
     c.hline(x, x + 4, y, kXor);
     c.pixel(x + 1, y - 1, kXor), c.pixel(x + 1, y + 1, kXor);
   }
-  const char* name = mode < 0 ? (lop >= 1 ? "LOOP" : "ONE") : rytm::SampleModes::Name(mode);
-  c.put_text(slot, kRSmall, r.x + r.w - 13, y0 + h / 2 - 2, name, kAlignCentre);
+  const char* name = z >= 0 ? core::dsps_play_name(true, (float)s.param(11))
+                     : mode < 0 ? (lop >= 1 ? "LOOP" : "ONE") : rytm::SampleModes::Name(mode);
+  if (slot >= 0) c.put_text(slot, kRSmall, r.x + r.w - 13, y0 + h / 2 - 2, name, kAlignCentre);
   status(c, w, s, x0, wd, y0, h, kSlotStatus);
   int ph = core::dsp_playhead(vi);   // the playhead: as CHOP's, an inverted column
   if (ph >= 0) c.vline(x0 + ph * (wd - 1) / 65534, y0, y0 + h - 1, kXor);
+  return name;
 }
 
 // GRAIN: in[0] POS (STA), in[1] SIZE (END), in[2] DENS (LOP)
-CORE_COLD void draw_grain(Canvas& c, const Rect& r, const Cell& cell, const Source& s, int slot) {
+CORE_COLD void draw_grain(Canvas& c, const Rect& r, const Cell& cell, const Source& s, int slot, int wd_in = 0) {
   int vi = s.voice() < 0 ? 0 : s.voice();
   int st = 0, prog = 0;
   const Overview* w = (const Overview*)wave_of_slot(smp_slot(s), &st, &prog);
-  int x0 = r.x + 1, wd = r.w - 2, y0 = r.y + 2, h = kLabelDy - 3;
+  int x0 = r.x + 1, wd = wd_in ? wd_in : r.w - 2, y0 = r.y + 2, h = kLabelDy - 3;
   plot(c, w, x0, y0, wd, h, 1, 0);
   int pos = s.param(cell.in[0]), size = s.param(cell.in[1]);
   int xc = xpos(x0, wd, pos);
@@ -439,6 +457,36 @@ UI_ROM const Page kDspsSrcPage = {
     {10, 1, 2, 3, 4, 5, 6, 7},
     {"SMP", "STR", "BRI", "DMP", "MIX", "SEED", "TUN", "LEV"},   // rui1050: P6 (never read: FB fixed) SEED MOD's slot
 };
+// 0.5.0: SAMPLER (machines.h kSmplMachine; DSP SAMPLE's engine, no resonator): page 1 (SRC, the waveform's) SMP STRT
+// END PLAY / TUNE FINE LOOP LEV - P11 P13 P14 P12 / P9 P10 P15 P16, DSP SAMPLE's words - page 2 empty (the Rytm's knob
+// order since rytm-mods feature/sampler-layout, owner 2026-11-12: STRT / END show in the waveform, so TUNE / FINE take
+// the knob cells under it). The P-numbers are the words, so sounds, locks and targets are unchanged; only the knobs moved.
+// The same page as the voice's own and as the SRC view (src_view_page: itself); PLAY in GRAIN's zone: POS SIZE (B C)
+// and DENS (G) under GRAIN's picture.
+UI_ROM const Cell kSmplCells[] = {
+    {kDraw, 0, 0, 4, 1, {12, 13, 14, 11}, kDrawSample, nullptr},
+    {kKnobBi, 0, 1, 1, 1, {8, kNone, kNone, kNone}, 0, nullptr},
+    {kKnobBi, 1, 1, 1, 1, {9, kNone, kNone, kNone}, 0, nullptr},
+    {kKnob, 2, 1, 1, 1, {14, kNone, kNone, kNone}, 0, nullptr},
+    {kBar, 3, 1, 1, 1, {15, kNone, kNone, kNone}, 0, nullptr},
+};
+UI_ROM const Cell kSmplGrainCells[] = {
+    {kDraw, 0, 0, 4, 1, {12, 13, 14, 11}, kDrawGrain, nullptr},
+    {kKnobBi, 0, 1, 1, 1, {8, kNone, kNone, kNone}, 0, nullptr},
+    {kKnobBi, 1, 1, 1, 1, {9, kNone, kNone, kNone}, 0, nullptr},
+    {kDraw, 2, 1, 1, 1, {13, 14, kNone, kNone}, kDrawCloud, nullptr},   // the cloud: SIZE wide grains, DENS many
+    {kBar, 3, 1, 1, 1, {15, kNone, kNone, kNone}, 0, nullptr},
+};
+UI_ROM const Page kDspsPageDt = {
+    "SAMPLER", kSmplMachine, sizeof kSmplCells / sizeof kSmplCells[0], kSmplCells,
+    {10, 12, 13, 11, 8, 9, 14, 15},
+    {"SMP", "STRT", "END", "PLAY", "TUNE", "FINE", "LOOP", "LEV"},
+};
+UI_ROM const Page kGrainPageDt = {
+    "GRAIN", kSmplMachine, sizeof kSmplGrainCells / sizeof kSmplGrainCells[0], kSmplGrainCells,
+    {10, 12, 13, 11, 8, 9, 14, 15},
+    {"SMP", "POS", "SIZE", "PLAY", "TUNE", "FINE", "DENS", "LEV"},
+};
 // A Rytm before rytm-mods 7h (its 19s say no 36 names, remote_rytm_040): its knob A is still ENG
 UI_ROM const Page kDspsSrcPage030 = {
     "DSP SAMPLE", kDspSample, sizeof kDspsSrcCells / sizeof kDspsSrcCells[0], kDspsSrcCells,
@@ -465,17 +513,105 @@ UI_ROM const Page kGrainSrcPage030 = {
 
 }  // namespace
 
+// ---- the 0.5.0 screens (the UI system, GRAPH): SAMPLER and GRAIN (its PLAY zone), CHOP's SRC view. The page's pieces are as
+// they were (the waveform, the grain window, the cloud, the dials); new are the frame (the touched knob named in full on the
+// title bar), the mode as a boxed word beside the waveform, dials with their marks, the touched label inverted, and the bottom
+// bar (the touched knob's name, a bar and its value; idle on the SRC view the pushes: A the list, B the editor).
+namespace {
+UI_ROM const char* const kFullSmpl[8] = {"SAMPLE", "SAMPLE START", "SAMPLE END", "PLAY MODE", "TUNE", "FINE TUNE", "LOOP POINT", "LEVEL"};
+UI_ROM const char* const kFullGrain[8] = {"SAMPLE", "GRAIN POSITION", "GRAIN SIZE", "PLAY MODE", "TUNE", "FINE TUNE", "GRAIN DENSITY", "LEVEL"};
+constexpr uint32_t kScrTurnMs = 1500;
+
+// A bar's fill for a value as the page shows it: STRT / END span 0..120
+CORE_COLD int smpl_bar(int e, int v) { return (e == 1 || e == 2) ? clampi(v * 127 / 120, 0, 127) : clampi(v, 0, 127); }
+
+CORE_COLD void smpl_screen(Canvas& c, const Page& p, const Source& s, const char* right, int page, int npages, int touched, bool src_view) {
+  const bool grain = &p == &kGrainPageDt;
+  const Cell* cells = grain ? kSmplGrainCells : kSmplCells;
+  c.clear();
+  header(c, touched >= 0 ? fit_title((grain ? kFullGrain : kFullSmpl)[touched], p.label[touched], npages, right) : p.title, page, npages, right);
+  Rect wave = {1, 10, 96, 16};
+  c.clip(wave);
+  const char* mode = "GRAIN";
+  if (grain) draw_grain(c, Rect{0, 9, 96, 22}, cells[0], s, -1, 95);
+  else mode = draw_sample(c, Rect{0, 9, 96, 22}, cells[0], s, -1, 95);
+  c.unclip();
+  box_word(c, kSlotCells, 3, 0, mode, 28);
+  for (int e = 0; e < 4; ++e) cell_label(c, e, 0, p.label[e], touched == e);
+  for (int e = 4; e < 8; ++e) cell_label(c, e - 4, 1, p.label[e], touched == e);
+  dial(c, 0, 1, s.param(8), true);
+  dial(c, 1, 1, s.param(9), true);
+  if (grain) draw_custom(c, cell(2, 1), cells[3], s, kSlotCells + 3);
+  else dial(c, 2, 1, s.param(14));
+  fader(c, 3, 1, s.param(15));
+  int e = touched >= 0 ? touched : (src_view ? -1 : 0);   // (the Sidecar's own page: encoder A's, as it was)
+  if (e < 0) {
+    footer_keys(c, "PUSH A", "LIST", "PUSH B", "EDIT");   // the SRC view's pushes (31 0x70 the list, 0x71 SAMPLE EDIT)
+    return;
+  }
+  const int k = p.enc[e], v = s.param(k);
+  char b[16];
+  if (e == 3) sniprintf(b, sizeof b, "%s", grain ? "GRAIN" : mode);
+  else if (e == 4 || e == 5) sniprintf(b, sizeof b, CORE_STR("%s%d"), v < 64 ? "-" : "+", v < 64 ? 64 - v : v - 64);
+  else sniprintf(b, sizeof b, CORE_STR("%d"), v);
+  footer_value(c, p.label[e], smpl_bar(e, v), e == 4 || e == 5, b);
+}
+}  // namespace
+
+// The voice page `p` drawn whole by code when it is one of the 0.5.0 screens (true), else not touched (false). PageView keeps
+// its cache: it draws first, and the screen is drawn again when it drew anything or the knob / track / page changed.
+// touched: the encoder turned last (0..7) within the last moments, else -1; src_view: the Rytm's SRC page (its pushes)
+CORE_COLD bool voice_screen(Canvas& c, PageView& view, const Page& p, const Source& s, const char* right, int page, int npages,
+                            int touched, bool src_view, int* drawn) {
+  const bool smpl = &p == &kDspsPageDt || &p == &kGrainPageDt;
+#if CORE_POLY && CORE_MSAMP
+  const bool chop = &p == &kChopSrcPage;
+#else
+  const bool chop = false;
+#endif
+  if (!smpl && !chop) return false;
+  *drawn = view.draw(c, p, s, right, page, npages);
+  static const Page* last_p = nullptr;
+  static uint32_t last_h = 0;
+  uint32_t h = 2166136261u;
+  auto mix = [&](uint32_t x) { h = (h ^ x) * 16777619u; };
+  for (const char* q = right ? right : ""; *q; ++q) mix((uint8_t)*q);
+  mix((uint32_t)page), mix((uint32_t)npages), mix((uint32_t)(touched + 1)), mix(src_view);
+  for (int i = 0; i < 16; ++i) mix((uint32_t)s.param(i));
+  mix((uint32_t)s.code(0)), mix((uint32_t)(s.voice() + 1));
+  if (!*drawn && last_p == &p && last_h == h) return true;
+  last_p = &p, last_h = h;
+  ++*drawn;
+  if (smpl) smpl_screen(c, p, s, right, page, npages, touched, src_view);
+#if CORE_POLY && CORE_MSAMP
+  else chop_src_screen(c, p, s, right, page, npages, touched, src_view);
+#endif
+  return true;
+}
+
+CORE_COLD int voice_screen_echo_slot(const Page* p, int e) {
+  if (p == &kDspsPageDt || p == &kGrainPageDt) return e == 3 ? 0 : kSlotFoot + 1;   // (PLAY: a mode word, not a number)
+#if CORE_POLY && CORE_MSAMP
+  if (p == &kChopSrcPage) return e == 1 ? 0 : kSlotFoot + 1;   // (SLC's value is 6/16, not a number the Rytm can echo)
+#endif
+  return kSlotFoot;
+}
+
 CORE_COLD const Page* src_view_page(const Page* p) {
   bool now = remote_rytm_040();
   return p == &kDspsPage ? (now ? &kDspsSrcPage : &kDspsSrcPage030) : p == &kGrainPage ? (now ? &kGrainSrcPage : &kGrainSrcPage030) : p;
 }
 
 CORE_COLD const Page* code_page_for_machine(int machine) {
-  return machine == kDspSample ? &kDspsPage : gfx_page_for_machine(machine);
+  if (machine == kDspSample) return &kDspsPage;
+  if (machine == kSmplMachine) return &kDspsPageDt;
+  return gfx_page_for_machine(machine);
 }
 
 CORE_COLD const Page* page_for_voice(int machine, int vi, int mod) {
-  if (machine == kDspSample && mode_of(vi, mod < 0 ? v[vi & 7].p[11] : (float)mod) == rytm::SampleModes::kGrain) return &kGrainPage;
+  if (sample_machine(machine) &&
+      mode_of(vi, mod < 0 ? v[vi & 7].p[11] : (float)mod, machine == kSmplMachine) == rytm::SampleModes::kGrain)
+    return machine == kSmplMachine ? &kGrainPageDt : &kGrainPage;
   if (machine == kGrainMachine) return &kGrainMachinePage;
   return page_for_machine(machine);
 }
@@ -483,13 +619,16 @@ CORE_COLD const Page* page_for_voice(int machine, int vi, int mod) {
 CORE_COLD uint32_t draw_key(const Cell& c, const Source& s) {
   uint32_t h = 0;
   if (c.arg == kDrawSample || c.arg == kDrawGrain) {
-    int vi = s.voice() < 0 ? 0 : s.voice(), st = 0, prog = 0;
+    int vi = s.voice() < 0 ? 0 : s.voice() & 7, st = 0, prog = 0;
     const void* w = wave_of_slot(smp_slot(s), &st, &prog);
-    h = (uint32_t)(w ? (uintptr_t)w : 1) ^ (uint32_t)st << 8 ^ (uint32_t)(prog / 16) << 12 ^ (uint32_t)(mode_of(vi, (float)s.param(11)) + 1) << 20 ^
-        (uint32_t)(smp_slot(s) < 1) << 28;
+    const bool smpl = remote_voice_smpl(vi);
+    h = (uint32_t)(w ? (uintptr_t)w : 1) ^ (uint32_t)st << 8 ^ (uint32_t)(prog / 16) << 12 ^ (uint32_t)(mode_of(vi, (float)s.param(11), smpl) + 1) << 20 ^
+        (uint32_t)(smp_slot(s) < 1) << 28 ^ (uint32_t)smpl << 29 ^
+        (uint32_t)(core::dsps_play_zone(smpl, (float)s.param(11)) + 1) << 24;   // (REV / FLP: the same engine mode as FWD)
     if (c.arg == kDrawSample) {   // the playhead moves the picture: 2 px steps of the ~100 (a tile or two a frame)
+      static LiveKey keys[8];     // 0.4.3: at most every kLiveMs
       int ph = core::dsp_playhead(vi);
-      h = (h ^ (uint32_t)(ph < 0 ? 0 : 1 + ph / 1311)) * 16777619u;
+      h = keys[vi].get(h, (uint32_t)(ph < 0 ? 0 : 1 + ph / 1311), now_ms());
     }
   } else if (c.arg == kDrawGran || c.arg == kDrawWt || c.arg == kDrawGrList || c.arg == kDrawWtList || c.arg == kDrawMsList ||
              c.arg == kDrawBankList) {
