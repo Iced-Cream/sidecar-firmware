@@ -4,7 +4,9 @@
 //           a listed file gone from the card in "missing";
 //   import: everything already there (reused; the list under the new ID, the pool switched to it finds every index),
 //           then a changed and a removed file (one relocated under /Samples/Projects/<project>/, one written back);
-//   refusals: one flipped byte in a sample (nothing written), CANCEL in the middle of a restore (what it wrote removed).
+//   refusals: one flipped byte in a sample (nothing written), CANCEL in the middle of a restore (what it wrote removed);
+//   export ends: CANCEL while hashing / writing, HELLO, a file changed between hash and write (no bundle, no .tmp);
+//   a pool row a bundle cannot carry left out; a project ID held only by a pool list not reused.
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -217,7 +219,7 @@ int main() {
   CHECK(r.code == 0 && r.text == "POOL SET.sidecar.zip");
   const std::string z = slurp("/Bundles/POOL SET.sidecar.zip");
   CHECK(z.size() == r.size && z.size() > sizeof job);   // a bundle past the job buffer
-  CHECK(!exists("/Bundles/POOL SET.sidecar.zip.part"));
+  CHECK(!exists("/Bundles/POOL SET.sidecar.zip.tmp"));
   using namespace core::bundle;
   Manifest m{};
   m.alloc(2000, 300, 200);
@@ -274,7 +276,7 @@ int main() {
   CHECK(slurp("/Samples/Projects/POOL SET/Drums/kick.wav") == kick && slurp("/Samples/Pads/pad.wav") == pad);
   CHECK(list_of(id2) == "0 /Samples/Projects/POOL SET/Drums/kick.wav\n1 /Samples/Drums/kick copy.wav\n2 /Samples/Pads/pad.wav\n"
                         "3 /Samples/Projects/POOL SET/loop.wav\n4 /Samples/gone.wav\n");
-  CHECK(count("find . -name '*.part'") == 0);
+  CHECK(count("find . -name '*.tmp'") == 0);
 
   // ---- one flipped byte inside a sample entry: refused, nothing written
   unlink((g_card + "/Samples/Pads/pad.wav").c_str());
@@ -310,8 +312,76 @@ int main() {
   pump();
   auto d = take(svc::kDone);
   CHECK(d.size() == 1 && done_of(d[0]).code == svc::kCancelled && !svc::stats().busy);
-  CHECK(files_now() == files_c && count("find . -name '*.part'") == 0);
+  CHECK(files_now() == files_c && count("find . -name '*.tmp'") == 0);
   CHECK(!exists("/Samples/Projects/POOL SET/Drums/kick.wav") && !exists("/Samples/Pads/pad.wav"));
+
+  // ---- export: CANCEL while hashing, CANCEL and HELLO while writing, a file changed between its hash and its write:
+  // each ends the job with no bundle and no .tmp left
+  put("/Samples/Pads/pad.wav", pad);
+  auto export_until = [&](int seq, int zero_progress) {   // the export started and stepped until its n-th PROGRESS 0
+    g_out.clear();
+    send(text_op(svc::kExport, seq, 3, "STOPPED"));
+    pump(2);
+    take(svc::kProgress);
+    upload(3, box);
+    int seen = 0;
+    for (int i = 0; i < 5000 && seen < zero_progress; ++i) {
+      kv::link::host_step(32);
+      for (auto& m : take(svc::kProgress))
+        if (g32(&m[10]) == 0) ++seen;
+    }
+    CHECK(seen == zero_progress && svc::stats().busy);
+  };
+  const int files_e = files_now();
+  export_until(30, 1);   // hashing
+  for (int i = 0; i < 20; ++i) kv::link::host_step(32);
+  send(msg(svc::kCancel, {31, 3}));
+  r = wait_done();
+  CHECK(r.code == svc::kCancelled && files_now() == files_e);
+  export_until(32, 2);   // writing
+  for (int i = 0; i < 20; ++i) kv::link::host_step(32);
+  CHECK(count("find . -name '*.tmp'") == 1);
+  send(msg(svc::kCancel, {33, 3}));
+  r = wait_done();
+  CHECK(r.code == svc::kCancelled && files_now() == files_e && count("find . -name '*.tmp'") == 0);
+  export_until(34, 2);
+  for (int i = 0; i < 20; ++i) kv::link::host_step(32);
+  g_out.clear();
+  hello(0x91);
+  CHECK(!svc::stats().busy && done_of(take(svc::kDone).at(0)).code == svc::kCancelled && files_now() == files_e);
+  export_until(35, 2);
+  put("/Samples/Pads/pad.wav", noise(pad.size(), 55));   // the same size, another content
+  r = wait_done();
+  CHECK(r.code == svc::kBad && files_now() == files_e && !exists("/Bundles/STOPPED.sidecar.zip"));
+  put("/Samples/Pads/pad.wav", pad);
+
+  // ---- a pool row a bundle cannot carry ("//") is left out, the export goes on
+  {
+    FILE* f = fopen((g_card + "/.rytm/samples/00000091.lst").c_str(), "ab");
+    fputs("9 /Samples//odd.wav\n", f);
+    fclose(f);
+  }
+  send(text_op(svc::kExport, 36, 3, "ODD"));
+  pump(2);
+  upload(3, box);
+  r = wait_done();
+  CHECK(r.code == 0 && r.text == "ODD.sidecar.zip");
+
+  // ---- a project ID held only by a pool list (no records) is not reused by an import
+  hello(0xaa);
+  samples::on_project(0, 0xaa);
+  for (int i = 0; i < 4; ++i) samples::card_poll();
+  CHECK(sadd(40, "/Samples/Pads/pad.wav") == 0);
+  CHECK(!list_of(0xaa).empty() && count("ls .rytm/store/000000aa") == 0);
+  send(text_op(svc::kExport, 41, 3, "LIST ONLY"));
+  pump(2);
+  upload(3, box);
+  r = wait_done();
+  CHECK(r.code == 0 && r.project == 0xaa);
+  send(text_op(svc::kImport, 42, 3, "LIST ONLY.sidecar.zip"));
+  r = wait_done();
+  CHECK(r.code == 0 && r.project != 0xaa && list_of(r.project) == "0 /Samples/Pads/pad.wav\n");
+  CHECK(list_of(0xaa) == "0 /Samples/Pads/pad.wav\n");
 
   system(("rm -rf '" + g_card + "'").c_str());
   printf("test_bundle_pool: PASS\n");

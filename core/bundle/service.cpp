@@ -2,6 +2,7 @@
 #include "service.h"
 
 #include <string.h>
+#include <strings.h>
 
 #include "../bulk/bulk.h"
 #include "../code/code.h"
@@ -147,23 +148,24 @@ void done_msg(int seq, int owner, int code, uint32_t project, uint32_t size, con
   b[14] = (uint8_t)k;
   answer(b, 15 + k);
 }
+bool path_ok(const char* p) { return p[0] == '/' && strlen(p) < (size_t)kCardPath && name_ok(p + 1); }   // manifest.cpp's
 void say(const char* what, const char* detail) { log("bundle: %s%s%s", what, detail ? ": " : "", detail ? detail : ""); }
 
-// a half-done job's card files go: the export's .part, the import's restored samples and the one being written
+// a half-done job's card files go: the export's .tmp, the import's restored samples and the one being written
 void undo() {
   Fs fs;
   char p[kCardPath + 8];
   if (s_job.kind == kJobExport) {
     if (s_zf.isOpen()) s_zf.close();
     if (s_job.dest[0]) {
-      sniprintf(p, sizeof p, "%s.part", s_job.dest);
+      sniprintf(p, sizeof p, "%s.tmp", s_job.dest);
       if (fs.exists(p)) fs.remove(p);
     }
-  } else if (s_job.kind == kJobImport && s_ch) {
+  } else if (s_job.kind == kJobImport && s_ch && s_job.phase == kRestoring) {   // (s_ch is the plan's from kPlan on)
     if (s_of.isOpen()) {
       s_of.close();
       if (s_job.step == kCopy && s_job.cur >= 0 && s_job.cur < s_m.np) {
-        sniprintf(p, sizeof p, "%s.part", s_ch[s_job.cur].dest);
+        sniprintf(p, sizeof p, "%s.tmp", s_ch[s_job.cur].dest);
         fs.remove(p);
       }
     }
@@ -323,6 +325,7 @@ int collect(const uint8_t* d, uint32_t n) {
       static samples::Row r[kPool];
       const int nr = samples::parse_list((const char*)s_buf + at, s_list_n, r, kPool);
       for (int i = 0; i < nr; ++i) {
+        if (!path_ok(r[i].path)) { say("a pool path a bundle cannot carry, left out", r[i].path); continue; }
         PRow& w = s_rows[s_nrows++];
         w = PRow{};
         w.index = r[i].index;
@@ -397,7 +400,7 @@ int build() {
     if (k == 100) return kFull;
     if (k == 1) sniprintf(s_job.dest, sizeof s_job.dest, "%s/%s.sidecar.zip", kDir, base);
     else sniprintf(s_job.dest, sizeof s_job.dest, "%s/%s %d.sidecar.zip", kDir, base, k);
-    sniprintf(part, sizeof part, "%s.part", s_job.dest);
+    sniprintf(part, sizeof part, "%s.tmp", s_job.dest);
     if (!fs.exists(s_job.dest) && !fs.exists(part)) break;
   }
   if (!s_zf.open(part, kWrite)) return kFull;
@@ -443,7 +446,7 @@ void export_poll() {
     if (s_job.pos < s_L.total) return;
   }
   char part[kCardPath + 8];
-  sniprintf(part, sizeof part, "%s.part", s_job.dest);
+  sniprintf(part, sizeof part, "%s.tmp", s_job.dest);
   const bool closed = s_zf.close();
   File f;
   const bool sized = closed && f.open(part, kRead) && f.fileSize() == s_L.total;
@@ -546,7 +549,6 @@ int open_import(const char* file) {
 // a restored sample's candidate card paths, in order: its own path (under /Samples, no '.' folder), then under
 // /Samples/Projects/<project>/ (its path below /Samples, or its file name), then "<name> 2" .. "<name> 9" there.
 // false: no candidate k (past the last); out "" for one that does not make a pool path (too long): skip it
-bool path_ok(const char* p) { return p[0] == '/' && strlen(p) < (size_t)kCardPath && name_ok(p + 1); }   // manifest.cpp's
 bool hidden(const char* p) {
   for (const char* c = p; *c; ++c)
     if (*c == '.' && (c == p || c[-1] == '/')) return true;
@@ -693,7 +695,7 @@ void import_poll() {
     if (!candidate(mp.path, s_job.cand, cand, sizeof cand)) { say("no place for", mp.path); return finish(kFull); }
     if (!cand[0]) { ++s_job.cand; return; }
     for (int i = 0; i < s_job.cur; ++i)   // a place this import already gave out
-      if (!strcmp(s_ch[i].dest, cand)) {
+      if (!strcasecmp(s_ch[i].dest, cand)) {   // (FAT ignores case)
         if (s_ch[i].entry == mp.entry) {
           sniprintf(c.dest, sizeof c.dest, "%s", cand), c.entry = mp.entry, c.write = false;
           ++s_job.cur, s_job.cand = 0;
@@ -720,13 +722,13 @@ void import_poll() {
     ++s_job.cand;
     return;
   }
-  // kCopy: each sample to write, from the bundle to <dest>.part, then renamed
+  // kCopy: each sample to write, from the bundle to <dest>.tmp, then renamed
   while (s_job.cur < s_m.np && !s_ch[s_job.cur].write) ++s_job.cur;
   if (s_job.cur >= s_m.np) return commit();
   Chosen& c = s_ch[s_job.cur];
   const MEntry& e = s_m.e[c.entry];
   char part[kCardPath + 8];
-  sniprintf(part, sizeof part, "%s.part", c.dest);
+  sniprintf(part, sizeof part, "%s.tmp", c.dest);
   if (!s_of.isOpen()) {
     if (!parents(c.dest) || !s_of.open(part, kWrite)) { say("not written", c.dest); return finish(kFull); }
     s_job.off = 0;
@@ -756,8 +758,8 @@ bool begin(uint8_t* job, uint32_t bytes, Describe d) {
   if (!s_z) s_z = new ZEntry[kEntries];
   if (!s_at) s_at = new uint32_t[kEntries];
   if (!s_src) s_src = new int[kEntries];
-  if (!s_rows) s_rows = new PRow[kPool];
-  if (!s_ch) s_ch = new Chosen[kPaths];
+  if (!s_rows) s_rows = new PRow[kPool]();
+  if (!s_ch) s_ch = new Chosen[kPaths]();
   s_m.alloc(kEntries, kPaths, kPool);
   bulk::set_kind(0, bulk::Kind{kBoxMax, box_committed, box_source});
   return job && bytes;

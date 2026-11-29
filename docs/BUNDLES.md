@@ -61,11 +61,11 @@ the old library's hashes:
   pool list under it), each row's path changed to where its sample went. The box's sounds find their samples by the
   same index once it takes that ID.
 - **Streaming:** samples never sit in the 32 MB job buffer. The export renders the zip a 64 KB piece at a time into
-  `<bundle>.part` (each sample read again from the card, its hashes checked as it goes: a file changed since it was
+  `<bundle>.tmp` (each sample read again from the card, its hashes checked as it goes: a file changed since it was
   hashed fails the export) and renames it when whole; the import reads the bundle by ranges, hashes every entry before
-  writing anything, copies each sample to `<dest>.part` and renames it. The buffer holds the box stream (4 MB at most),
+  writing anything, copies each sample to `<dest>.tmp` and renames it. The buffer holds the box stream (4 MB at most),
   the records, the list, the manifest and one piece.
-- **Cancel / HELLO:** the files the job wrote go (the `.part`, restored samples); records and the list are written in
+- **Cancel / HELLO:** the files the job wrote go (the `.tmp`, restored samples); records and the list are written in
   the last step, so a cancelled import leaves none.
 - **Not covered:** a power cut in the middle of a restore (the old line's staging folder and commit log are not
   here); content already elsewhere on the card is written again (no library to look it up); an instrument (`.sfz`)

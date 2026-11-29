@@ -31,10 +31,10 @@
 //     written under the project's ID with each row's path changed to where its sample went, so the box's sounds find
 //     their samples by the same index.
 // Streaming: samples never sit in the job buffer. The export renders the zip a 64 KB piece a card_poll (zip.h render)
-//   into <bundle>.part, reading each sample again from the card with its hashes checked as it goes (a file changed
+//   into <bundle>.tmp, reading each sample again from the card with its hashes checked as it goes (a file changed
 //   since it was hashed fails the export, 5), then renames it. The import reads the bundle by ranges: structure and
 //   manifest first, then every entry hashed (nothing written on one wrong byte), the restore plan, the samples copied
-//   (<dest>.part, renamed), the records and the pool list last. The job buffer holds the box stream (kBoxMax), the
+//   (<dest>.tmp, renamed), the records and the pool list last. The job buffer holds the box stream (kBoxMax), the
 //   records, the pool list, the manifest (1 MB) and one piece: a project past it is refused 3.
 // Not covered: power cuts in the middle of a restore (no staging folder and commit log as the old line's); a sample
 //   whose content sits elsewhere on the card is written again (no library to look it up); an instrument (.sfz) moved
