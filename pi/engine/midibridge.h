@@ -373,7 +373,7 @@ class ToRytm {
   // SysEx that does not fit goes in pieces of whole packets (open() until its last one). Returns the packets' bytes.
   unsigned take(uint8_t* out, unsigned cap, unsigned budget) {
     unsigned o = 0;
-    while (rd_ != wr_ && o + 4 <= cap && budget > 0) {
+    while (rd_ != wr_ && o + 4 <= cap && budget > 0 && !(held_ && off_ == 0)) {	// held: only a half-sent SysEx's rest
       unsigned len = head_len(), base = rd_ + 4;
       uint8_t s = at(base);
       if (s != 0xF0) {						// a short message: one packet, whole
@@ -412,6 +412,10 @@ class ToRytm {
   }
 
   bool open() const { return off_ != 0; }			// a SysEx is half sent: nothing else may go to the Rytm
+  // The destination box is being switched (S8, Q4): take() sends only the rest of a half-sent SysEx (to the box it
+  // started on), then nothing until the hold ends; feed() goes on queueing (for the new box).
+  void hold(bool on) { held_ = on; }
+  bool held() const { return held_; }
   bool pending() const { return rd_ != wr_; }
   unsigned queued_bytes() const { return wr_ - rd_; }
   // Drops every queued message but a half-sent one (that one is finished, so the Rytm's parser is not left inside
@@ -468,7 +472,7 @@ class ToRytm {
   uint8_t sx_[kMaxMsg];					// the SysEx being received
   bool insx_ = false;
   unsigned sxn_ = 0;
-  bool over_ = false, os_ = false, data_ = false;
+  bool over_ = false, os_ = false, data_ = false, held_ = false;
   uint8_t msg_[3] = {0}, run_ = 0;
   int need_ = 0;
   int have_ = 0;
@@ -543,6 +547,9 @@ class FromRytm {
     __atomic_store_n(&rd_, r + n, __ATOMIC_RELEASE);
     sent_ += n;
   }
+  // The producer, when the bytes now come from another box (S8: the destination box switched): a message staged from
+  // the last box is dropped (not counted), so nothing of one box's message is glued to the next box's bytes.
+  void restart() { if (sx_ || status_ || stage_ != __atomic_load_n(&wr_, __ATOMIC_RELAXED)) abort_staged(false); npend_ = 0; }
   void clear() {							// the consumer, at a new client: no backlog
     __atomic_store_n(&rd_, __atomic_load_n(&wr_, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
   }
@@ -604,6 +611,93 @@ class FromRytm {
 };
 
 
+// ---- which box the bridge serves (S8; Q4, decided 2026-11-28). One port, one client, one destination box at a time:
+// the console's / web's midibridge=box:<word>, or the client's optional "box=<word>" after its answer on the hello line.
+// A word is a box type by its folder's name (rytm, a4, dt; rytm2 the second of a type, as the console's box= selector) or a
+// box's UID (8 hex digits, or the last 4 as its name shows them); "auto" (or nothing chosen): the first box attached (slot 0's
+// holder, else slot 1's). The choice stays while boxes come and go: with its box away and one box attached the bridge
+// follows that box, with two the first attached; its box back, the bridge goes back to it. Two boxes of one type: "rytm"
+// is the first of them, so name the other by "rytm2" or its UID.
+constexpr unsigned kBoxWord = 9;		// a word at most (a UID's 8 hex digits)
+struct BoxPick {
+  char word[kBoxWord + 1] = {0};		// "" none chosen
+  // v: "auto" or "" clears; false: not a box word or UID (nothing changed)
+  bool set(const char* v) {
+    unsigned n = (unsigned)strlen(v);
+    if (n == 0 || !strcmp(v, "auto")) { word[0] = 0; return true; }
+    if (n > kBoxWord) return false;
+    char w[kBoxWord + 1];
+    for (unsigned i = 0; i <= n; i++) w[i] = (char)(v[i] >= 'A' && v[i] <= 'Z' ? v[i] - 'A' + 'a' : v[i]);
+    if (!valid(w, n)) return false;
+    memcpy(word, w, n + 1);
+    return true;
+  }
+  bool chosen() const { return word[0] != 0; }
+  static bool hex(const char* w, unsigned n) {
+    for (unsigned i = 0; i < n; i++)
+      if (!((w[i] >= '0' && w[i] <= '9') || (w[i] >= 'a' && w[i] <= 'f'))) return false;
+    return true;
+  }
+  static bool valid(const char* w, unsigned n) {
+    if ((n == 8 || n == 4) && hex(w, n)) return true;
+    static const char* const kTypes[] = {"rytm", "a4", "dt"};
+    for (const char* t : kTypes) {
+      unsigned tn = (unsigned)strlen(t);
+      if (n == tn && !memcmp(w, t, tn)) return true;
+      if (n == tn + 1 && !memcmp(w, t, tn) && w[tn] >= '1' && w[tn] <= '9') return true;
+    }
+    return false;
+  }
+};
+// One box slot as the bridge sees it: type null when free; uid its DeviceUID as 8 hex digits ("" not known)
+struct SlotSeen { const char* type; const char* uid; };
+// The slot the bridge serves now (-1: no box attached); *named: it is the chosen box (or none was chosen)
+inline int pick_slot(const BoxPick& p, const SlotSeen* s, int n, bool* named = nullptr) {
+  int first = -1, held = 0, want = -1;
+  for (int k = 0; k < n; k++) {
+    if (!s[k].type) continue;
+    held++;
+    if (first < 0) first = k;
+  }
+  if (p.chosen()) {
+    const unsigned wn = (unsigned)strlen(p.word);
+    int seen[4] = {0, 0, 0, 0};				// the boxes of each type so far (rytm2: the second)
+    for (int k = 0; k < n && want < 0; k++) {
+      if (!s[k].type) continue;
+      const char* t = s[k].type;
+      const unsigned tn = (unsigned)strlen(t);
+      const int ti = !strcmp(t, "rytm") ? 0 : !strcmp(t, "a4") ? 1 : !strcmp(t, "dt") ? 2 : 3;
+      ++seen[ti];
+      if (wn == tn && !memcmp(p.word, t, tn) && seen[ti] == 1) want = k;
+      else if (wn == tn + 1 && !memcmp(p.word, t, tn) && p.word[tn] == '0' + seen[ti]) want = k;
+      else if (s[k].uid && strlen(s[k].uid) == 8 &&
+               ((wn == 8 && !memcmp(p.word, s[k].uid, 8)) || (wn == 4 && !memcmp(p.word, s[k].uid + 4, 4)))) want = k;
+    }
+  }
+  if (named) *named = !p.chosen() ? held > 0 : want >= 0;
+  return want >= 0 ? want : first;			// its box away: the one attached, or the first of two
+}
+// The hello line's options after the answer ("BRIDGE <mac> box=a4"): cut off at the space after the MAC (so the gate sees
+// the answer alone) and returned; "" none. A space anywhere else is the gate's to refuse.
+inline const char* hello_options(char* line) {
+  const unsigned at = 7 + kMacHex;
+  if (strncmp(line, "BRIDGE ", 7) != 0 || strlen(line) <= at || line[at] != ' ') return "";
+  line[at] = 0;
+  return line + at + 1;
+}
+// One option out of the options: "box=<word>" into *pick (true); "": none given (true); false: anything else, or a word
+// that is not a box
+inline bool hello_box(const char* opts, BoxPick* pick, bool* given) {
+  *given = false;
+  if (!opts[0]) return true;
+  if (strncmp(opts, "box=", 4) != 0 || strchr(opts, ' ')) return false;
+  BoxPick p;
+  if (!opts[4] || !p.set(opts + 4)) return false;
+  *pick = p;
+  *given = true;
+  return true;
+}
+
 // ---- the state as JSON: /status's (no address, no token: /status is open to the network) and GET /midibridge's
 // (paired, same-origin: the client's address, and the token while the bridge is on). No printf on the Pi.
 struct Snapshot {
@@ -611,6 +705,11 @@ struct Snapshot {
   const char* client;		// the client's address ("" none)
   unsigned connects, replaced, refused, locked, drops, drop_bytes, rytm_fail, queued;
   uint64_t from_rytm;
+  // S8: the box chosen ("" none: the first attached), the slot served now (-1 no box), named: it is the chosen box,
+  // switching: a half-sent SysEx is finishing on the last box
+  const char* pick = "";
+  int slot = -1;
+  bool named = false, switching = false;
 };
 class Json {
  public:
@@ -644,6 +743,12 @@ inline int status_json(char* out, unsigned cap, const Gate& g, const ToRytm& t, 
   j.ks("state", x.state);
   if (with_private) j.ks("client", x.client);
   j.kv("port", kPort);
+  j.ks("box", x.pick && x.pick[0] ? x.pick : "auto");		// (a box word: [a-z0-9] only)
+  j.s(",\"slot\":");
+  if (x.slot < 0) j.s("null");
+  else j.u((unsigned)x.slot);
+  j.kb("named", x.named);
+  j.kb("switching", x.switching);
   j.kv("connects", x.connects);
   j.kv("replaced", x.replaced);
   j.kv("refused", x.refused);

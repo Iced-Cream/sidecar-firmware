@@ -75,7 +75,8 @@ struct BlockInfo {
   size_t bytes;                // sizeof the block
   proc::Proc* (*make)(void* mem, const void* ctx);   // built into mem (kSlotBytes, 64-byte aligned); null: refused
   const void* ctx = nullptr;   // make's own (a shipped block: its loaded blob, core/code)
-  int owner = -1;              // -1 any owner may PLACE it; -2 none; else only this owner (a shipped block's offerer)
+  int owner = -1;              // -1 any owner may PLACE it; -2 none; else only this owner (a shipped block's offerer, as
+                               // kv::owner_key(box, owner): only that box's owner, S8)
   size_t shared = 0;           // of bytes, what a POLY's copies after the first leave out (proc.h share: the first's)
 };
 int library_size();                       // the built-ins, then the shipped blocks loaded now (core/code)

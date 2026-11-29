@@ -104,5 +104,16 @@ struct Stats { uint32_t opens, closes, frames, tiles, keepalives, keys, encs, he
 Stats stats();
 struct StackStats { uint32_t tops, closed, lists, wants, mode_ignored, bad, pi_display; };
 StackStats stack_stats();
+// One slot's screen by its index, whichever slot is in hand (S8: /status shows every box's screen, not the base box's
+// alone). Any core: plain reads of the control core's state, a stale value at worst. client: the one drawing now (the
+// stack's top client, else set_client's), null none; registered: its registered clients; slot out of range: all zero.
+struct View {
+  bool open, greeted, stack;
+  int caps, registered;
+  uint8_t top, keys_table;
+  const char* client;
+  uint32_t hellos, opens, frames, popups, bad;
+};
+View view(int slot);
 }  // namespace screen
 }  // namespace core

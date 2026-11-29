@@ -80,19 +80,24 @@ void set_cache_cap(uint64_t bytes);
 bool is_code_op(uint8_t op);
 // control core: a whole 51 message with a code op. 0: done here (answered or dropped); 1: for the card core
 // (kv::link queues it to card_op); -1: malformed (dropped, counted).
-int from_host(const uint8_t* m, int n);
-void hello();                               // control core: the companion's HELLO
+// Per box (S8): box is the link slot the message came in on. An owner is that box's owner byte keyed by its slot
+// (kv::owner_key): a blob one box's owner offered is PLACEd only by that box's owner, each answer goes to the box that
+// asked (take_answer's box), and a box's HELLO forgets only its own owners and pending OFFERs. The blobs and the card cache
+// stay shared (by hash: the same blob offered by both boxes is loaded once, and the second box's OFFER answers 75 12 while
+// the first box's owner holds it).
+int from_host(int box, const uint8_t* m, int n);
+void hello(int box);                        // control core: box's companion HELLO (or its link reset)
 void poll();                                // control core, often: loads what the card core read, drops, crash marks
-int take_answer(uint8_t* out, int cap);     // control core: the next answer, whole F0..F7; 0: none
+int take_answer(uint8_t* out, int cap, int* box = nullptr);   // control core: the next answer, whole F0..F7; 0: none
 
 // card core
 bool card_can_take(const uint8_t* m, int n);   // false: the op must wait (the load buffer is still the control core's)
-void card_op(const uint8_t* m, int n);
-void card_hello();                             // the companion's HELLO reached the card core: a transfer is dropped
+void card_op(int box, const uint8_t* m, int n);
+void card_hello(int box);                      // box's companion HELLO reached the card core: its OFFERs are dropped
 void card_poll();                              // often: crash marks, the index, a stalled transfer asked again
 
 // /status, tests
-struct BlobView { const char* name; const uint8_t* hash; int owner; int users; uint32_t bytes; };
+struct BlobView { const char* name; const uint8_t* hash; int owner; int users; uint32_t bytes; };   // owner: a key, -1 none
 int loaded();
 bool blob(int i, BlobView* v);
 struct Stats {

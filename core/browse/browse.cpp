@@ -5,6 +5,7 @@
 #include <strings.h>
 
 #include "core_port.h"
+#include "device/device.h"
 #include "hooks.h"
 #include "msamp/cardq.h"
 #include "platform.h"
@@ -34,6 +35,7 @@ int g_pos = 0;   // the control side's: entries sent
 // the control side's ask
 uint32_t g_req = 0;
 int g_req_folder = 0;
+int g_req_box = 0;   // the box that asked (S8: either box's link; its answer goes back on it)
 bool g_card = false;
 Stats g_st;
 
@@ -135,7 +137,8 @@ bool sysex(const uint8_t* d, int len) {
   if (len < 8 || d[4] != kCmdList) return false;
   int f = (d[5] & 0x7F) << 7 | (d[6] & 0x7F);
   ++g_st.asks;
-  if (!g_card) { empty(f); return true; }
+  if (!g_card) { empty(f); return true; }   // (in the asking box's Scope: its own link)
+  __atomic_store_n(&g_req_box, device::cur().index, __ATOMIC_RELAXED);
   __atomic_store_n(&g_req_folder, f, __ATOMIC_RELAXED);
   __atomic_store_n(&g_req, g_req + 1, __ATOMIC_RELEASE);
   return true;
@@ -190,6 +193,8 @@ int host_step(int max_msgs) {
   }
   int k = 0;
   uint8_t m[kMsgMax];
+  const int b = __atomic_load_n(&g_req_box, __ATOMIC_RELAXED);   // the asking box (its ask is the newest: checked above)
+  device::Scope sc(device::g_links[b >= 0 && b < device::kLinks ? b : 0]);
   while (k < max_msgs) {
     int count = g_n - g_pos < kPerMessage ? g_n - g_pos : kPerMessage;
     to_rytm(m, message(m, g_answer_folder, g_answer_parent, g_pos, g_n, g_ent + g_pos, count));

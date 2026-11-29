@@ -1,12 +1,14 @@
 // pi/engine/link1.cpp - see link1.h.
 #include "link1.h"
 
+#include <circle/timer.h>
 #include <circle/usb/usbmidi.h>
 #include <circle/util.h>
 
 #include "bridge.h"
 #include "device/device.h"
 #include "devfwd.h"
+#include "midibridge_pi.h"
 #include "usbmidi_pack.h"
 
 namespace link1 {
@@ -26,6 +28,32 @@ static Spsc<uint32_t, kKeys> s_Keys;		// control core -> core 0's loop: the USB-
 static devfwd::OpenSysEx s_EngineOpen;		// core 0's loop: an engine SysEx sent in pieces is half out: the keys wait
 static unsigned s_nLastKeys;			// the transfer in flight holds this many keys' packets (lost if it fails)
 static boolean s_bKeysTurnUsed;			// the last transfer was the keys': the computer's and the engine's go next
+static boolean s_bLastBridge;			// the transfer in flight holds the MIDI bridge's bytes (S8)
+static const unsigned kTxBytesBridge = 512;	// a transfer at most (kTxBytes below: the async send's buffer)
+
+// The MIDI bridge's client's bytes for this box while the bridge serves it (S8, midibridge_pi.h): one transfer of whole
+// packets, paced as on the host link (midibridge::kRate). A failed send drops the rest (a broken SysEx is not finished
+// with a hole in it), as usbmidi_merge.h does. True: a transfer went.
+static boolean SendBridge (CUSBMIDIDevice *p, midibridge::ToRytm *q)
+{
+	static uint8_t s_Bridge[4 * ((midibridge::kPollBytes + 2) / 3) + 4];
+	midibridge::Pacer *pPace = midibridge_pi::Pace ();
+	unsigned nBudget = pPace->avail (CTimer::GetClockTicks ());
+	if (nBudget > midibridge::kPollBytes) nBudget = midibridge::kPollBytes;
+	const uint64_t nBefore = q->stats ().sent;
+	unsigned n = q->take (s_Bridge, sizeof s_Bridge < kTxBytesBridge ? sizeof s_Bridge : kTxBytesBridge, nBudget);
+	pPace->spend ((unsigned) (q->stats ().sent - nBefore));
+	if (n == 0) return FALSE;
+	if (!p->SendEventPacketsAsync (s_Bridge, n))
+	{
+		s_Stats.nSendFail++;
+		q->flush (false);
+		midibridge_pi::Link1Failed ();
+		return TRUE;
+	}
+	s_bLastBridge = TRUE;
+	return TRUE;
+}
 
 bool Key (uint32_t w)
 {
@@ -105,6 +133,9 @@ void Send (void)
 		s_nLastKeys = 0;
 		s_bKeysTurnUsed = FALSE;
 		s_nRec = s_nRecOff = 0;
+		midibridge::ToRytm *q = midibridge_pi::QueueFor (1);
+		if (q != 0 && q->pending ()) q->flush (false);	// the bridge's for it too (until it serves another box)
+		s_bLastBridge = FALSE;
 		return;
 	}
 	unsigned nState = p->GetSendState ();
@@ -114,8 +145,15 @@ void Send (void)
 		s_Stats.nSendFail++;
 		if (s_bLastComputer) s_nComputerLost++;	// the computer's packets in it (usbmidi=os: aborts an upgrade)
 		s_Stats.nKeysLost += s_nLastKeys;	// the keys' in it
+		if (s_bLastBridge)			// the bridge's: the rest of a SysEx would go with a hole in it
+		{
+			midibridge::ToRytm *q = midibridge_pi::QueueFor (1);
+			if (q != 0) q->flush (false);
+			midibridge_pi::Link1Failed ();
+		}
 	}
 	s_bLastComputer = FALSE;
+	s_bLastBridge = FALSE;
 	s_nLastKeys = 0;
 	// the rest of an engine record first: nothing lands inside it
 	if (s_nRecOff < s_nRec)
@@ -134,6 +172,9 @@ void Send (void)
 		}
 		return;
 	}
+	// the MIDI bridge's SysEx half sent (S8): its rest before anything else, so nothing lands inside it
+	midibridge::ToRytm *pBridge = midibridge_pi::QueueFor (1);
+	if (pBridge != 0 && pBridge->open () && SendBridge (p, pBridge)) return;
 	static uint32_t s_Batch[kTxBytes / 4];
 	unsigned nBatch = 0;
 	uint32_t w;
@@ -174,6 +215,8 @@ void Send (void)
 	{
 		s_EngineOpen.quiet ();			// a half-sent engine SysEx whose next piece never came: the keys go again
 		s_Stats.nEngineStalls = s_EngineOpen.stalls;
+		// last, the MIDI bridge's (S8), between whole messages of the Sidecar's own
+		if (pBridge != 0 && !s_EngineOpen.open && pBridge->pending ()) SendBridge (p, pBridge);
 		return;
 	}
 	int n = usbmidi_pack_sysex (pRec, nLen, s_Packets);

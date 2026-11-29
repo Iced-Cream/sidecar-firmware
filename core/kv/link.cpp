@@ -24,9 +24,9 @@ namespace link {
 
 #ifndef ARDUINO   // Sidecar Mini (Teensy): no record store (its 51 messages are dropped; the Rytm sees no HELLO answer)
 namespace {
-// box: the link slot it came in on (its store, its sample pool); flags: kFromBase (the base box's at the time: a HELLO
-// then ends the Pi-wide transfers too), kClose (no message: the box's store closes, its slot's box left)
-enum : uint8_t { kFromBase = 1, kClose = 2 };
+// box: the link slot it came in on (its store, its sample pool, its shipped code, BULK transfers and bundle jobs: S8);
+// flags: kClose (no message: the box's store closes, its slot's box left)
+enum : uint8_t { kClose = 2 };
 struct Msg { uint16_t n; uint8_t box, flags; uint8_t d[kMsgMax]; };
 // a single-producer single-consumer ring (acquire/release on the indices, as pi/engine/spsc.h)
 template <uint32_t N>
@@ -62,7 +62,6 @@ template <int B> void out(const uint8_t* m, int n) {
 Service s_svc[kBoxes] = {Service(&s_store[0], out<0>), Service(&s_store[1], out<1>)};
 static_assert(kBoxes == device::kLinks, "a store per box slot");
 inline int box_of(int b) { return b >= 0 && b < kBoxes ? b : 0; }
-inline bool is_base() { return &device::cur() == device::g_base; }
 }  // namespace
 
 namespace {
@@ -121,7 +120,7 @@ bool from_host(const uint8_t* m, int n) {
   if (route::is_route_op(m[6])) return route::sysex(device::cur().index, m, n);   // the box in hand's route: answers in host_step
   if (dsp::is_dsp_op(m[6])) return dsp::sysex(device::cur().index, m, n);         // its graphs' blocks (core/dsp)
   if (code::is_code_op(m[6])) {                              // shipped code (core/code): the card core's but the fast path
-    int r = code::from_host(m, n);
+    int r = code::from_host(box, m, n);   // the asking box's owners (S8)
     if (r != 1) return r == 0;
     if (!s_in.push(m, n, box)) { ++s_st.dropped_in; return false; }
     return true;
@@ -145,13 +144,9 @@ bool from_host(const uint8_t* m, int n) {
   if (m[6] == kOpName) return name(m, n);                    // the control core's too: nothing on the card
   // the companion's HELLO starts its session: the sets it declared before are gone with it (it declares them again
   // once answered). Here and not at the screen's 35, which may come after the HELLO and would wipe the new sets. The box's
-  // own: its sets, route points, graphs; shipped code's owners only for the base box (code is the base box's service).
-  const bool base = is_base();
-  if (m[6] == kOpHello) {
-    locks::reset(box), route::reset(box), dsp::reset(box);
-    if (base) code::hello();
-  }
-  if (!s_in.push(m, n, box, base ? kFromBase : 0)) { ++s_st.dropped_in; return false; }   // its store, in its folder
+  // own: its sets, route points, graphs, and its owners of shipped code (S8: code per box, either slot alike).
+  if (m[6] == kOpHello) locks::reset(box), route::reset(box), dsp::reset(box), code::hello(box);
+  if (!s_in.push(m, n, box)) { ++s_st.dropped_in; return false; }   // its store, in its folder
   return true;
 }
 
@@ -165,9 +160,9 @@ int card_step(int max_ops) {
       s_store[box_of(m->box)].open(0);
     } else if (code::is_code_op(m->d[6])) {
       if (!code::card_can_take(m->d, m->n)) break;   // the load buffer is still the control core's: next time
-      code::card_op(m->d, m->n);
+      code::card_op(box_of(m->box), m->d, m->n);
     } else if (bulk::is_bulk_op(m->d[6])) {
-      bulk::card_op(m->d, m->n);
+      bulk::card_op(box_of(m->box), m->d, m->n);
     } else if (bundle::service::is_bundle_op(m->d[6])) {
       bundle::service::card_op(m->box, m->d, m->n);
     } else if (samples::is_samples_op(m->d[6])) {
@@ -175,8 +170,8 @@ int card_step(int max_ops) {
     } else {
       const int b = box_of(m->box);
       device::CardScope cs(b);   // "/.rytm/store/..." in the box's own folder (core/device state_path)
-      // the base box's HELLO: a transfer under way goes with its session (bulk, code and bundles are the base box's)
-      if (m->d[6] == kOpHello && (m->flags & kFromBase)) code::card_hello(), bulk::card_hello(), bundle::service::card_hello();
+      // a box's HELLO: its own transfer under way goes with its session (code, BULK and bundles per box, S8)
+      if (m->d[6] == kOpHello) code::card_hello(b), bulk::card_hello(b), bundle::service::card_hello(b);
       s_svc[b].sysex(m->d, m->n);
     }
     s_in.pop();
@@ -202,10 +197,16 @@ int host_step(int max_msgs) {
     for (int an; k < max_msgs && (an = dsp::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
     for (int an; k < max_msgs && (an = samples::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   }
-  // bulk before code: an upload's 6E DONE goes out before the 74 / 75 its blob's load brings (core/code)
-  for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
-  for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
-  for (int an; k < max_msgs && (an = bundle::service::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  // bulk before code: an upload's 6E DONE goes out before the 74 / 75 its blob's load brings (core/code). Each answer to
+  // the box that asked (S8: its owner's link slot), in that box's Scope
+  const auto to_box = [](int b, const uint8_t* d, int n) {
+    device::Scope sc(device::g_links[box_of(b)]);
+    core::to_rytm(d, n);
+  };
+  int ab = 0;
+  for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
+  for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
+  for (int an; k < max_msgs && (an = bundle::service::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
   while (k < max_msgs) {
     Msg* m = s_out.front();
     if (!m) break;
@@ -225,7 +226,7 @@ void hello() {
   locks::reset(box);
   route::reset(box);
   dsp::reset(box);
-  code::hello();
+  code::hello(box);
 }
 Stats stats() { return s_st; }
 StoreStats store_stats(int box) {
@@ -245,7 +246,7 @@ static bool store_fn(const uint8_t* d, int len) { return d[4] == kCmd && (from_h
 static void link_fn(const char* why) {
   if (why && (!strcmp(why, "hello") || !strcmp(why, "base"))) return;
   if (why && !strcmp(why, "device")) locks::reset(box_of(device::cur().index));
-  code::hello();
+  code::hello(box_of(device::cur().index));   // the box whose link it is (in its Scope; the base box's outside any)
 }
 // A box left slot s (core/generic slot_left): its sets go, its name, and its store closes on the card core (a box that
 // takes the slot next opens its own with its HELLO, in its own folder)

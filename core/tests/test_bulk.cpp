@@ -63,7 +63,7 @@ std::vector<uint8_t> two(uint8_t op, int seq, int owner) { return msg(op, {(uint
 // one message as the link runs it (control core, then the card core)
 int send(const std::vector<uint8_t>& m) {
   int r = bulk::from_host(m.data(), (int)m.size());
-  if (r == 1) bulk::card_op(m.data(), (int)m.size());
+  if (r == 1) bulk::card_op(0, m.data(), (int)m.size());
   return r;
 }
 struct Ans { uint8_t op, seq, owner; std::vector<uint8_t> b; };
@@ -197,7 +197,7 @@ int main() {
   a = answers();
   CHECK(a.size() == 1 && a[0].op == bulk::kData && a[0].b.size() == 5);
   CHECK(refused(pull(23, 4, 1001), bulk::kBad));
-  bulk::card_hello();   // the link's HELLO ends it
+  bulk::card_hello(0);   // the link's HELLO ends it
   CHECK(!bulk::stats().on);
 
   // ---- through kv::link as the Pi runs it (no card core here: host_step runs the card side)

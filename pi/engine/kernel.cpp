@@ -547,6 +547,9 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		for (unsigned i = 0; i < 2; i++) Stream[i] = CObUsb::Box (i) != 0 && CObUsb::Box (i)->Audio () != 0 ? CObUsb::Box (i)->Audio ()->name : 0;
 		const boolean bRytm = RytmPresent (k->m_pMIDI);	// the host link's USB MIDI: a Rytm's, or a lone A4's (UpdateMIDI)
 		if (bridge::slots_json (Slots, sizeof Slots, Stream, bRytm) > 0) { pOut->Append (","); pOut->Append (Slots); }
+		// every box's services in one shape a slot (S8): its clock, screen, store, locks, route, DSP, processor slots, bridge
+		static char Boxes[2048];
+		if (bridge::boxes_json (Boxes, sizeof Boxes, Stream, bRytm, midibridge_pi::Slot ()) > 0) { pOut->Append (","); pOut->Append (Boxes); }
 		const link1::TStats &L1 = link1::Stats ();	// the second box's USB MIDI (link1.h)
 		s.Format (",\"link1\":{\"device\":%s,\"sysex\":%u,\"bad\":%u,\"sent\":%u,\"sendFail\":%u,\"inLost\":%u,\"outFull\":%u,"
 			  "\"keys\":%u,\"keysLost\":%u,\"keysFull\":%u,\"engineStalls\":%u}",
@@ -809,6 +812,7 @@ static void HelloPacketHandler (unsigned nCable, u8 *pPacket, unsigned nLength)
 		pSidecar->FromBoxMIDI (1, pPacket - 1);
 	for (unsigned i = 0; i < nLength; i++)
 		if (s_HelloGate.feed (pPacket[i]) != 0) s_bHelloHeard = TRUE;
+	midibridge_pi::FromBox (1, pPacket, nLength);	// to the MIDI bridge's client while it serves this box (S8)
 	if (!CObUsb::Active ()) return;			// the TCP link is the host: a real box's MIDI is not the engine's
 	link1::Packet (nCable, pPacket, nLength);
 }
@@ -1437,6 +1441,7 @@ void CKernel::Run (void)
 			if (m_pSidecar != 0 && m_pSidecar->Mirror ())
 				while (link1::FromComputerRoom () != 0 && m_pSidecar->ForRytm (&w)) link1::FromComputer ((const u8 *) &w);
 		}
+		midibridge_pi::Retarget (m_pMIDI != 0, link1::Device () != 0);	// the MIDI bridge's box (S8): follows the boxes
 		link1::Send ();				// the engine's replies to the second box (link1.h)
 		CObUsb::PollTargets ();			// each box's own mirror target besides the gadget (mirror_target.h)
 		// (a capped clock is held: Update would raise it again when cool.) CCPUThrottle::Update acts once every 4 s
