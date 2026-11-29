@@ -97,7 +97,7 @@ build/test_fsweb: test_fsweb.cpp ../fsweb.cpp ../fsweb.h $(CORE)/lib/sha256.cpp 
 GENERIC_CORE := $(addprefix $(CORE)/,generic/generic.cpp screen/screen.cpp pistatus/pistatus.cpp clock/clock.cpp proc/proc.cpp device/device.cpp device/sidecar_dir.cpp device/a4.cpp \
                 device/digitakt.cpp store/store.cpp msamp/cardq.cpp hooks.cpp ui/canvas.cpp lib/sha256.cpp \
                 host/platform_host.cpp browse/browse.cpp devmidi/devmidi.cpp) \
-                $(wildcard $(CORE)/fmt/*.cpp) $(wildcard $(CORE)/kv/*.cpp) $(wildcard $(CORE)/locks/*.cpp) $(CORE)/route/route.cpp $(CORE)/dsp/dsp.cpp $(CORE)/noteroute/noteroute.cpp                 $(CORE)/bulk/bulk.cpp $(wildcard $(CORE)/bundle/*.cpp) $(CORE)/code/loader.cpp $(CORE)/code/code.cpp $(wildcard $(CORE)/pidisplay/*.cpp)
+                $(wildcard $(CORE)/fmt/*.cpp) $(wildcard $(CORE)/kv/*.cpp) $(wildcard $(CORE)/locks/*.cpp) $(CORE)/route/route.cpp $(CORE)/dsp/dsp.cpp $(CORE)/noteroute/noteroute.cpp                 $(CORE)/bulk/bulk.cpp $(wildcard $(CORE)/bundle/*.cpp) $(CORE)/code/loader.cpp $(CORE)/code/code.cpp $(CORE)/webmods/webmods.cpp $(wildcard $(CORE)/pidisplay/*.cpp)
 GENERIC_CORE += $(addprefix $(CORE)/,usbaout/usbaout.cpp msamp/sfz.cpp msamp/elmulti.cpp wavetable/tables.cpp samples/samples.cpp)   # S8b, S8f
 GENERIC_CORE += $(CORE)/recstream/recstream.cpp   # S8g
 build/test_generic_pi: test_generic_pi.cpp ../bridge.cpp ../audio_return.cpp ../audio_return.h ../bridge.h $(GENERIC_CORE) check.h

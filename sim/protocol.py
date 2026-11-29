@@ -478,7 +478,7 @@ NOTE_ROUTES, NOTE_SLOTS, NOTE_NAME_LEN = 8, PROC_SLOTS, 24
 # The 51 op space as used and reserved across the generic line (box -> Pi low, Pi -> box high): kv 00-04 / 40-43 7F,
 # locks 10-15, S8h screen stack 18-1C / 58-5C (reserved, design-s8h), route 20-24 / 60-61, note routes 28-2B / 68-6B,
 # dsp 30-32 37-39 / 70-72, code 33-36 / 73-75 (34 35 retired 2026-11-29: kept reserved, dropped by the Pi), samples
-# 3A-3D / 76-77, bulk 2C-2F / 6C-6F, bundles 25 3E 3F / 79 7A.
+# 3A-3D / 76-77, bulk 2C-2F / 6C-6F, bundles 25 3E 3F / 79 7A, mods' web bundles 26 27 / 7B-7D.
 STORE_OPS = {
     "kv": (list(range(0x00, 0x05)) + list(range(0x40, 0x44)) + [0x7F]),
     "locks": list(range(0x10, 0x16)),
@@ -490,6 +490,7 @@ STORE_OPS = {
     "samples": [0x3A, 0x3B, 0x3C, 0x3D, 0x76, 0x77],
     "bulk": [0x2C, 0x2D, 0x2E, 0x2F, 0x6C, 0x6D, 0x6E, 0x6F],
     "bundles": [0x25, 0x3E, 0x3F, 0x79, 0x7A],
+    "web bundles (S8j)": [0x26, 0x27, 0x7B, 0x7C, 0x7D],
 }
 
 # 51 bundles (2026-11-29, generic-two-box S8n; core/bundle/service.h): one bundle per box project, packed and unpacked
@@ -627,6 +628,66 @@ def decode_code_answer(payload):
     if op == CODE_LOADED and len(b) == 10:
         return {"op": "loaded", "seq": b[0], "owner": b[1], "name": bytes(b[2:]).split(b"\0")[0].decode("ascii")}
     if op == CODE_REFUSED and len(b) == 3:
+        return {"op": "refused", "seq": b[0], "owner": b[1], "code": b[2]}
+    return None
+
+
+# 51 mods' web bundles (2026-11-29, generic-two-box S8j; core/webmods/webmods.h): a client mod's own web page, shipped
+# through code shipping's transport as a non-executable kind, stored on the Pi's card (/.sidecar/www-mods/<name>/) and
+# served at /next/mods/<name>/; the list of the bundles a box's mods shipped is per box (a box's HELLO empties it).
+#   box -> Pi  26 WEB OFFER <seq> <owner> <sha256 37> <size 5> <name 8>: 7B, 7C or 7D
+#              27 WEB DROP  <owner> <name 8>: off this box's list, no answer
+#   Pi -> box  7B WEB READY   <seq> <owner> <name 8>: on the card, listed for this box
+#              7C WEB SEND    <seq> <owner>: upload it over BULK kind 2 (the OFFER's name, size, SHA-256); DONE 0 then 7B
+#                             (or 7D 3: the card write failed); DONE non-zero ends the OFFER (3 full, 5 bad format,
+#                             6 no such OFFER, 10 not the OFFER's hash, 12 clash)
+#              7D WEB REFUSED <seq> <owner> <code>: 3 full (over the cap), 5 bad (name, size), 12 the other box lists
+#                             the name with another hash
+# The bundle: "SCWB" 1 0 <count u16 LE>, then per file <path len> <path> <size u32 LE>, then the files' bytes in order;
+# paths a-z A-Z 0-9 - _ . /, no segment starting with '.', "index.html" required; at most 64 files, 1 MB.
+WEB_OFFER, WEB_DROP, WEB_READY, WEB_SEND, WEB_REFUSED = 0x26, 0x27, 0x7B, 0x7C, 0x7D
+BULK_KIND_WEB = 2
+WEB_FULL, WEB_BAD, WEB_UNKNOWN, WEB_HASH_BAD, WEB_CLASH = 3, 5, 6, 10, 12
+WEB_MAX_FILES, WEB_MAX_BUNDLE, WEB_PATH_MAX = 64, 1 << 20, 100
+
+
+def web_bundle(files) -> bytes:
+    """files: [(path, bytes)] -> the SCWB bundle."""
+    assert 1 <= len(files) <= WEB_MAX_FILES and any(p == "index.html" for p, _ in files)
+    out = bytearray(b"SCWB" + bytes([1, 0, len(files) & 0xFF, len(files) >> 8]))
+    for p, d in files:
+        pb = p.encode("ascii")
+        assert 1 <= len(pb) <= WEB_PATH_MAX
+        out += bytes([len(pb)]) + pb + len(d).to_bytes(4, "little")
+    for _, d in files:
+        out += d
+    return bytes(out)
+
+
+def web_offer(seq, owner, sha256, size, name) -> bytes:
+    assert len(sha256) == 32
+    return _store(WEB_OFFER, [seq, owner] + pack7(list(sha256)) + _u32_5(size) + _name8(name))
+
+
+def web_drop(owner, name) -> bytes:
+    return _store(WEB_DROP, [owner] + _name8(name))
+
+
+def web_upload_open(seq, owner, size, name, sha256) -> bytes:
+    """The BULK OPEN that answers a 7C WEB SEND: up, kind 2, the OFFER's name and size, the hash."""
+    return bulk_open(seq, owner, BULK_UP, BULK_KIND_WEB, size, name, sha256)
+
+
+def decode_web_answer(payload):
+    """A 7B / 7C / 7D's payload after the command byte (<ver> <op> ...) -> dict, or None."""
+    if len(payload) < 4 or payload[0] != PROTO_VER:
+        return None
+    op, b = payload[1], list(payload[2:])
+    if op == WEB_READY and len(b) == 10:
+        return {"op": "ready", "seq": b[0], "owner": b[1], "name": bytes(b[2:]).split(b"\0")[0].decode("ascii")}
+    if op == WEB_SEND and len(b) == 2:
+        return {"op": "send", "seq": b[0], "owner": b[1]}
+    if op == WEB_REFUSED and len(b) == 3:
         return {"op": "refused", "seq": b[0], "owner": b[1], "code": b[2]}
     return None
 

@@ -9,6 +9,7 @@
 #include "../dsp/dsp.h"
 #include "../code/code.h"
 #include "../bulk/bulk.h"
+#include "../webmods/webmods.h"
 #include "../bundle/service.h"
 #include "../route/route.h"
 #include "../samples/samples.h"
@@ -132,6 +133,12 @@ bool from_host(const uint8_t* m, int n) {
     if (!s_in.push(m, n, box)) { ++s_st.dropped_in; return false; }
     return true;
   }
+  if (webmods::is_web_op(m[6])) {                           // mods' web bundles (core/webmods, S8j): the card core's
+    int r = webmods::from_host(box, m, n);
+    if (r != 1) return r == 0;
+    if (!s_in.push(m, n, box)) { ++s_st.dropped_in; return false; }
+    return true;
+  }
   if (bundle::service::is_bundle_op(m[6])) {                 // bundles (core/bundle/service): the card core's
     if (bundle::service::from_host(m, n) != 1) return false;
     if (!s_in.push(m, n, box)) { ++s_st.dropped_in; return false; }   // the asking box's pool
@@ -158,11 +165,14 @@ int card_step(int max_ops) {
     if (m->flags & kClose) {   // its slot's box left: nothing refers to its project any more
       device::CardScope cs(box_of(m->box));
       s_store[box_of(m->box)].open(0);
+      webmods::card_slot_gone(box_of(m->box));   // its mods' pages leave its list
     } else if (code::is_code_op(m->d[6])) {
       if (!code::card_can_take(m->d, m->n)) break;   // the load buffer is still the control core's: next time
       code::card_op(box_of(m->box), m->d, m->n);
     } else if (bulk::is_bulk_op(m->d[6])) {
       bulk::card_op(box_of(m->box), m->d, m->n);
+    } else if (webmods::is_web_op(m->d[6])) {
+      webmods::card_op(box_of(m->box), m->d, m->n);
     } else if (bundle::service::is_bundle_op(m->d[6])) {
       bundle::service::card_op(m->box, m->d, m->n);
     } else if (samples::is_samples_op(m->d[6])) {
@@ -171,7 +181,7 @@ int card_step(int max_ops) {
       const int b = box_of(m->box);
       device::CardScope cs(b);   // "/.rytm/store/..." in the box's own folder (core/device state_path)
       // a box's HELLO: its own transfer under way goes with its session (code, BULK and bundles per box, S8)
-      if (m->d[6] == kOpHello) code::card_hello(b), bulk::card_hello(b), bundle::service::card_hello(b);
+      if (m->d[6] == kOpHello) code::card_hello(b), bulk::card_hello(b), bundle::service::card_hello(b), webmods::card_hello(b);
       s_svc[b].sysex(m->d, m->n);
     }
     s_in.pop();
@@ -180,6 +190,7 @@ int card_step(int max_ops) {
   }
   code::card_poll();
   bulk::card_poll();
+  webmods::card_poll();   // after BULK's: an upload's 7B goes after its 6E DONE
   bundle::service::card_poll();
   samples::card_poll();
   return k;
@@ -206,6 +217,7 @@ int host_step(int max_msgs) {
   int ab = 0;
   for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
   for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
+  for (int an; k < max_msgs && (an = webmods::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
   for (int an; k < max_msgs && (an = bundle::service::take_answer(a, sizeof a, &ab)) > 0; ++k, ++s_st.out) to_box(ab, a, an);
   while (k < max_msgs) {
     Msg* m = s_out.front();
