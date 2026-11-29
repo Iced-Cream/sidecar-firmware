@@ -85,20 +85,20 @@ int main() {
   for (int i = 0; i < 8; ++i) in0[i] = 1.0f, out0[i] = 0.0f;
   proc::Block blk = {};
   blk.in[0] = in0, blk.out[0] = out0, blk.frames = 8;
-  CHECK(!proc::any() && !proc::set_param(0, 0, 100));   // empty slot: dropped
-  proc::process(blk);
+  CHECK(!proc::any(0) && !proc::set_param(0, 0, 0, 100));   // empty slot: dropped
+  proc::process(0, blk);
   CHECK(out0[0] == 0.0f);                               // nothing registered: OUT untouched
   Gain g;
-  CHECK(proc::register_slot(1, &g) && !proc::register_slot(1, &g) && !proc::register_slot(proc::kSlots, &g));
-  CHECK(proc::any() && proc::slot(1) == &g);
-  CHECK(proc::set_param(1, 0, 16383) && !proc::set_param(1, proc::kParams, 1) && !proc::set_param(1, 0, 16384));
+  CHECK(proc::register_slot(0, 1, &g) && !proc::register_slot(0, 1, &g) && !proc::register_slot(0, proc::kSlots, &g));
+  CHECK(proc::any(0) && proc::slot(0, 1) == &g);
+  CHECK(proc::set_param(0, 1, 0, 16383) && !proc::set_param(0, 1, proc::kParams, 1) && !proc::set_param(0, 1, 0, 16384));
   CHECK(g.g == 0.0f);                                   // queued, not applied until the render side runs
-  proc::link_reset();
-  proc::process(blk);
+  proc::link_reset(0);
+  proc::process(0, blk);
   CHECK(g.g == 1.0f && g.resets == 1 && out0[0] == 1.0f && out0[7] == 1.0f);
-  proc::clear_slot(1);
-  proc::process(blk);
-  CHECK(out0[0] == 1.0f && !proc::any());
+  proc::clear_slot(0, 1);
+  proc::process(0, blk);
+  CHECK(out0[0] == 1.0f && !proc::any(0));
   printf("test_clock_proc: ok\n");
   return 0;
 }

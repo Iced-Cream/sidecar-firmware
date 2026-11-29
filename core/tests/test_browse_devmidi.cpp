@@ -81,7 +81,7 @@ static void run_slots() {   // the render side: the queue drained
   proc::Block b;
   for (int c = 0; c < proc::kChannels; ++c) b.in[c] = z[c], b.out[c] = z[c];
   b.frames = 8;
-  proc::process(b);
+  proc::process(0, b);
 }
 
 int main() {
@@ -147,7 +147,7 @@ int main() {
   CHECK(g_heard.size() == 2);
   // a slot filled: it hears nothing until a note route points at it (decided 2026-11-29), then what the route carries
   static Probe probe;
-  CHECK(proc::register_slot(0, &probe));
+  CHECK(proc::register_slot(0, 0, &probe));
   devmidi::midi(0, 0x90, 61, 90);
   run_slots();
   CHECK(probe.got.empty());
@@ -176,7 +176,7 @@ int main() {
   CHECK(!devmidi::present(0) && g_heard.size() == 3);   // 60, 62, 64
   CHECK(probe.got.size() == 4 && (probe.got[2] >> 16 & 0xF0) == 0x80 && (probe.got[3] >> 16 & 0xF0) == 0x80);
   CHECK(g_fwd.size() == 5);   // thru back on: the Rytm gets them too
-  proc::clear_slot(0);
+  proc::clear_slot(0, 0);
 
   printf("test_browse_devmidi: ok\n");
   return 0;

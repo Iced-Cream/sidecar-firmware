@@ -1,21 +1,27 @@
 // core/generic/generic.cpp - see generic.h.
 #include "generic/generic.h"
 
+#include <string.h>
+
 #include "browse/browse.h"
 #include "clock/clock.h"
 #include "core_port.h"
+#include "device/audio.h"
 #include "device/device.h"
 #include "devmidi/devmidi.h"
+#include "dsp/dsp.h"
 #include "fmt/fmt.h"
 #include "hooks.h"
 #include "noteroute/noteroute.h"
 #include "platform.h"
 #include "proc/proc.h"
+#include "route/route.h"
 #include "screen/screen.h"
 
 namespace core {
 // core/host_link.h's link reset, which core/device calls when another box takes the link: here, the generic listeners
 void link_reset(const char* why);
+void slot_gone(int slot);   // a slot's box went: its route, DSP slots and processors reset (below)
 
 namespace gen {
 namespace {
@@ -38,6 +44,27 @@ clock::Clock& clock_slot() {
     c.set_tracks(clock::tracks_for(l.box));
   }
   return c;
+}
+static_assert(device::kLinks == route::kBoxes && device::kLinks == proc::kBoxes, "a route and processor slots per link slot");
+
+// A box with no audio row (a profile without Overbridge audio): its route has no channel to take or give
+constexpr out::Device kNoAudio = {"no audio", 0, {0, 0}, {0, 0}, {0}, {0}, {}, {out::kNoChannel, out::kNoChannel}, 0, 0, out::kPerVoice};
+// The box each slot's route and processor slots are for (S8d): a new box in a slot (a hello, the slot left) closes that
+// slot's points, frees its DSP slots and resets its processors, and gives its route the box's channels.
+const device::Profile* g_seen[device::kLinks];
+bool g_seen_any[device::kLinks];
+void sync_boxes() {
+  for (int b = 0; b < device::kLinks; ++b) {
+    const device::Profile* p = device::g_links[b].box;
+    if (g_seen_any[b] && p == g_seen[b]) continue;
+    const bool had = g_seen_any[b];
+    g_seen[b] = p, g_seen_any[b] = true;
+    route::set_device(b, !p ? &out::kRytmMk2 : p->audio ? p->audio : &kNoAudio);
+    if (!had) continue;   // (boot: nothing open yet)
+    route::reset(b);
+    dsp::reset(b);
+    proc::link_reset(b);
+  }
 }
 template <class F> bool add(F* tab, F f) {
   if (!f) return false;
@@ -91,6 +118,7 @@ void sysex_slot(const uint8_t* d, int len) {
   if (cmd == device::kCmdHello) {
     const device::Profile* was = device::cur().box;
     device::hello(device::cur(), d, len);
+    sync_boxes();
     // another box in this slot: whatever routes it had are another mod's (a box's periodic hello keeps them)
     if (device::cur().box != was) noteroute::reset(device::cur().index);
     clock_slot();   // its slot's clock has the box's track count from its hello on
@@ -108,11 +136,20 @@ void sysex_slot(const uint8_t* d, int len) {
     if (d[6] == 0x00) noteroute::reset(nbox);
   }
   if (cmd == 0x35) noteroute::reset(nbox);
+  sync_boxes();
   // Until the other services are per box (port plan S8, S8d), only the base slot's box reaches them (device::g_base: the Rytm
   // while it is on USB, else slot 1's box): the other box's messages are counted here, so its records and screen never land
   // in the base box's state or folder. Its 35 / 36 (its box restarted, or its screen's hello) still forget its own clock.
+  // The route and the processor slots are per box (S8d): the other box's route / DSP ops and its companion's HELLO (which
+  // closes its points and frees its slots) reach its own instances; answers go out in kv::link::host_step, to its box.
   if (&device::cur() != device::g_base) {
-    if (cmd == 0x35 || cmd == 0x36) clock::slot(device::cur().index).reset();
+    const int b = device::cur().index;
+    if (cmd == 0x35 || cmd == 0x36) clock::slot(b).reset();
+    if (cmd == 0x51 && len >= 8 && d[5] == 1) {
+      if (route::is_route_op(d[6])) { route::sysex(b, d, len); return; }
+      if (dsp::is_dsp_op(d[6])) { dsp::sysex(b, d, len); return; }
+      if (d[6] == 0x00) route::reset(b), dsp::reset(b);   // (kv's HELLO: the rest of it is the base slot's STORE)
+    }
     ++g_st.other_slot;
     return;
   }
@@ -128,6 +165,7 @@ void sysex_slot(const uint8_t* d, int len) {
 }
 
 void tick(uint32_t ms) {
+  sync_boxes();
   screen::tick(ms);
   // the note routes' answers, each on its own box's link (device::Scope: hooks.to_rytm sends to the link in hand)
   uint8_t a[160];
@@ -149,13 +187,22 @@ void set_store(StoreFn f) { g_store = f; }
 Stats stats() { return g_st; }
 }  // namespace gen
 
+// A slot's box went (its transport gone): its route points close, its DSP slots are freed, its processors' tails cleared
+// (per box, S8d). Not rate-limited: core/device and the platform call it once per loss, for the slot whose link went.
+void slot_gone(int slot) {
+  if (slot < 0 || slot >= device::kLinks) return;
+  route::reset(slot);
+  dsp::reset(slot);
+  proc::link_reset(slot);
+}
+
 // Rate-limited as the engine's was (100 ms): an attach's several edges reset once
 void link_reset(const char* why) {
   uint32_t ms = now_ms();
   if (gen::g_reset_any && ms - gen::g_reset_ms < 100) return;
   gen::g_reset_any = true, gen::g_reset_ms = ms;
   clock::reset();
-  proc::link_reset();
+  if (!why || strcmp(why, "base")) proc::link_reset(device::cur().index);   // (a base move: no box's link changed)
   for (gen::LinkFn f : gen::g_link_fn) if (f) f(why);
 }
 }  // namespace core

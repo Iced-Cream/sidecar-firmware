@@ -56,7 +56,7 @@ int main() {
         !memcmp(back, data, 3));
   // a lock set on the FX track into slot 0's params 0..1; a 2C tick (5 bytes, trig) plays the lock
   Probe pr;
-  CHECK(proc::register_slot(0, &pr));
+  CHECK(proc::register_slot(0, 0, &pr));
   in({0x51, 1, locks::kSet, 0, 12, 0, 0, 2});
   in({0x51, 1, locks::kBase, 0, 0, 2, 0, 1, 0, 2});
   in({0x51, 1, locks::kLock, 0, 7, 1, 0, 99});
@@ -65,7 +65,7 @@ int main() {
   proc::Block b;
   for (int c = 0; c < proc::kChannels; ++c) { b.in[c] = buf[c]; b.out[c] = buf[c]; }
   b.frames = 32;
-  proc::process(b);
+  proc::process(0, b);
   CHECK(pr.v[0] == 1 && pr.v[1] == 99);
   // the Rytm's hello (35) leaves the set (it may come after the companion's HELLO); the companion's HELLO drops it
   CHECK(locks::declared(0));

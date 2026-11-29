@@ -76,21 +76,5 @@ bool released(int box, int slot);
 struct Stats { uint32_t params, dropped, blocks, midi; };
 Stats stats(int box);
 
-// ---- box 0's, for the callers not yet per box (core/dsp, core/locks/locks_bind, core/devmidi, core/generic, the Pi's
-// audio_return / bridge). Temporary: deleted with the audio_return.h hookup after S2 (two links), so the compiler lists
-// every caller left. ----
-inline bool register_slot(int s, Proc* p) { return register_slot(0, s, p); }
-inline void clear_slot(int s) { clear_slot(0, s); }
-inline Proc* slot(int s) { return slot(0, s); }
-inline bool any() { return any(0); }
-inline bool set_param(int s, int param, int value14) { return set_param(0, s, param, value14); }
-inline void link_reset() { link_reset(0); }
-inline bool midi(int src, uint8_t status, uint8_t d1, uint8_t d2) { return midi(0, src, status, d1, d2); }
-inline void begin() { begin(0); }
-inline void run(int s, const Block& b, float* const* slot_in, float* const* slot_out) { run(0, s, b, slot_in, slot_out); }
-inline void end() { end(0); }
-inline void process(const Block& b, float* const* slot_in = nullptr, float* const* slot_out = nullptr) { process(0, b, slot_in, slot_out); }
-inline bool released(int s) { return released(0, s); }
-inline Stats stats() { return stats(0); }
 }  // namespace proc
 }  // namespace core

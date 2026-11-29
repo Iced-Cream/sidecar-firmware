@@ -869,8 +869,9 @@ boolean CObUsb::Configure (void)
 
 	// the completions run in the xHCI IRQ: start everything with it held off, so the
 	// TRB order on each ring is the submit order and the counters stay consistent
-	if (s_bActive && Primary ()) aret::Reset (), g_nStreams = g_nStreams + 1, g_nFramesSinceReset = 0;	// a new stream: the processors' IN frames start over
-	if (!Primary ()) CLogger::Get ()->Write (From, LogNotice, "%s streams beside %s: its own clock, OUT silent for now", m_pAudio->name,
+	if (s_bActive && s_pBox[m_nSlot] == this) aret::Reset (m_nSlot);		// a new stream of this box: its processors' IN frames start over (audio_return.h, per box)
+	if (s_bActive && Primary ()) g_nStreams = g_nStreams + 1, g_nFramesSinceReset = 0;
+	if (!Primary ()) CLogger::Get ()->Write (From, LogNotice, "%s streams beside %s: its own clock, OUT its own route and slots", m_pAudio->name,
 						s_pThis != 0 ? s_pThis->m_pAudio->name : "?");
 	EnterCritical (IRQ_LEVEL);
 	m_nStartUs = m_nLastInUs = m_nLastOutUs = m_nLastLogUs = CTimer::GetClockTicks ();
@@ -1372,6 +1373,7 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		{
 			s32 F[ob::kFramesPerBlock][ob::kChannels] = {};
 			if (pTarget != 0) pTarget->ToBox (F, ob::kFramesPerBlock);	// the computer's OUT, when it mirrors this box
+			if (s_bActive && s_pBox[m_nSlot] == this) aret::Fill (m_nSlot, F, ob::kFramesPerBlock);	// its own route and processor slots (S8d)
 			for (int f = 0; f < ob::kFramesPerBlock; f++)
 				Be32 (pBlock + ob::kHeaderBytes + 4 * m_nOutCh * f, F[f], m_nOutCh);
 			continue;
@@ -1383,7 +1385,7 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		memset (F, 0, sizeof F);
 		if (pTarget != 0)				// the computer's OUT (UAC2 OUT 1-12)
 			pTarget->ToBox (F, ob::kFramesPerBlock);
-		if (s_bActive) aret::Fill (F, ob::kFramesPerBlock), g_nFramesSinceReset = g_nFramesSinceReset + ob::kFramesPerBlock;
+		if (s_bActive && s_pBox[m_nSlot] == this) aret::Fill (m_nSlot, F, ob::kFramesPerBlock), g_nFramesSinceReset = g_nFramesSinceReset + ob::kFramesPerBlock;
 #if RASPPI >= 5
 		if (s_bFading)					// FadeOut: every channel, a frame at a time
 			for (int f = 0; f < ob::kFramesPerBlock; f++)
@@ -1537,21 +1539,21 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 			m_nInBlocks++;
 			good++;
 			if (IMirrorTarget *pT = Target ()) pT->FromBoxBlock (pBlk);	// UAC2 IN 1-12, or its mirror
-			if (!Primary ())			// a box beside the primary stream: its audio is not the engine's (yet)
+			if (s_bActive && s_pBox[m_nSlot] == this && aret::Wanted (m_nSlot))	// the box's processor slots' input (audio_return.h, per box;
+										// a second stream on the slot, two Rytms before S6, none): only while needed
+			{
+				s32 I[ob::kFramesPerBlock][ob::kChannels];
+				for (int f = 0; f < ob::kFramesPerBlock; f++)
+					for (int c = 0; c < ob::kChannels; c++) I[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
+				aret::In (m_nSlot, I, ob::kFramesPerBlock);
+			}
+			if (!Primary ())			// a box beside the primary stream: no capture of its own (yet)
 			{
 				int32_t s = ob::block_sample (pBlk, ob::kChannels, 0, 0) >> 8;
 				if (s < 0) s = -s;
 				if (s > m_nInPeak) m_nInPeak = s;
 				continue;
 			}
-			if (s_bActive && aret::Wanted ())	// the processor slots' input (audio_return.h): only while one is filled
-			{
-				s32 I[ob::kFramesPerBlock][ob::kChannels];
-				for (int f = 0; f < ob::kFramesPerBlock; f++)
-					for (int c = 0; c < ob::kChannels; c++) I[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
-				aret::In (I, ob::kFramesPerBlock);
-			}
-
 			int32_t s = ob::block_sample (pBlk, ob::kChannels, 0, 0) >> 8;
 			if (s < 0) s = -s;
 			if (s > m_nInPeak) m_nInPeak = s;

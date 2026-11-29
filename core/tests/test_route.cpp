@@ -53,7 +53,7 @@ static void render(int n) {
     in[c] = g_in[c];
     out[c] = g_out_buf[c];
   }
-  route::process(in, out, n);
+  route::process(0, in, out, n);
 }
 // render n frames in pieces the buffers hold (the last piece's OUT stays in g_out_buf)
 static void advance(int64_t n) {
@@ -66,7 +66,7 @@ int main() {
   CHECK(kv::link::attach_generic());
 
   // nothing open: no work, OUT untouched
-  CHECK(!route::any());
+  CHECK(!route::any(0));
   render(64);
   for (int c = 0; c < 12; ++c) CHECK(g_out_buf[c][63] == 0.0f);
 
@@ -76,11 +76,11 @@ int main() {
   CHECK(rt(3, 6, 3, route::kNodes, 8192) == -route::kBad);
   send({0x20, 4, 6, 3});
   CHECK(answer() == -route::kBad);
-  CHECK(!route::any());
+  CHECK(!route::any(0));
 
   // SD stem (IN 3) -> MAIN L (OUT 0) at unity: point 0, ramps in over kRamp frames, then 0.53 exactly
   CHECK(rt(5, 6, 3, 0, 8192) == 0);
-  CHECK(route::any() && route::point(0).open && route::point(0).src == 3 && route::point(0).dst == 0);
+  CHECK(route::any(0) && route::point(0, 0).open && route::point(0, 0).src == 3 && route::point(0, 0).dst == 0);
   render(route::kRamp / 2);
   CHECK(g_out_buf[0][0] > 0.0f && g_out_buf[0][0] < 0.01f);   // the first frame of the ramp
   render(route::kRamp);
@@ -101,29 +101,29 @@ int main() {
   auto lk = [](std::vector<uint8_t> body) { auto m = msg(body); return kv::link::from_host(m.data(), (int)m.size()); };
   CHECK(lk({0x10, 6, 1, route::kTarget, 0, 1}));      // set 6: track 1 (SD), target 64 (the gains), param 0, n 1
   CHECK(lk({0x11, 6, 0, 1, 4096 >> 7, 4096 & 0x7F}));   // base half
-  CHECK(route::point(0).gain == 4096);
+  CHECK(route::point(0, 0).gain == 4096);
   render(route::kRamp + 8);
   CHECK(near(g_out_buf[0][route::kRamp + 7], 0.265f));
   // a lock of 0 on step 2: played on the step's tick, the point fades to silence
   CHECK(lk({0x12, 6, 2, 0, 0, 0}));
   locks::tick(1, 2, true);
-  CHECK(route::point(0).gain == 0);
+  CHECK(route::point(0, 0).gain == 0);
   render(route::kRamp + 8);
   CHECK(g_out_buf[0][route::kRamp + 7] == 0.0f);
   locks::tick(1, 3, true);   // a step without a lock: back to the base
-  CHECK(route::point(0).gain == 4096);
+  CHECK(route::point(0, 0).gain == 4096);
   render(route::kRamp + 8);
   CHECK(near(g_out_buf[0][route::kRamp + 7], 0.265f));
 
   // stamped gains (the lock sink's, by the tick's block): the Rytm's block b maps to frames by the earliest a tick
   // arrived (frames - 32 b) plus the lead (kLead = 144). A tick arriving now for block b0: lands 144 frames on
   {
-    int64_t now = route::frames();
+    int64_t now = route::frames(0);
     int64_t b0 = now / 32, o = now - 32 * b0;
-    route::stamp(b0);
-    CHECK(route::set_gain(0, 0));
-    route::stamp(-1);
-    CHECK(route::stats().timed == 1 && route::stats().late == 0 && route::stats().lead == route::kLead);
+    route::stamp(0, b0);
+    CHECK(route::set_gain(0, 0, 0));
+    route::stamp(0, -1);
+    CHECK(route::stats(0).timed == 1 && route::stats(0).late == 0 && route::stats(0).lead == route::kLead);
     render(route::kLead / 2);
     CHECK(g_out_buf[0][route::kLead / 2 - 1] > 0.1f && g_out_buf[0][route::kLead / 2 - 1] < 0.16f);   // half way
     render(route::kLead / 2);
@@ -132,10 +132,10 @@ int main() {
     // frames, then takes kRamp
     route::set_lead(400);
     int64_t b1 = b0 + 40;
-    advance(32 * b1 + o - route::frames());
-    route::stamp(b1);
-    CHECK(route::set_gain(0, 4096));
-    route::stamp(-1);
+    advance(32 * b1 + o - route::frames(0));
+    route::stamp(0, b1);
+    CHECK(route::set_gain(0, 0, 4096));
+    route::stamp(0, -1);
     render(400 - route::kRamp);
     CHECK(g_out_buf[0][400 - route::kRamp - 1] == 0.0f);   // still waiting
     render(route::kRamp);
@@ -143,27 +143,27 @@ int main() {
     CHECK(near(g_out_buf[0][route::kRamp / 2 - 1], 0.1325f));
     route::set_lead(route::kLead);
     // a tick arriving 200 frames later than the earliest: due 56 frames ago, so it ramps over kMinRamp, counted late
-    advance(32 * (b0 + 80) + o + 200 - route::frames());
-    route::stamp(b0 + 80);
-    CHECK(route::set_gain(0, 0));
-    route::stamp(-1);
-    CHECK(route::stats().spread == 200);
+    advance(32 * (b0 + 80) + o + 200 - route::frames(0));
+    route::stamp(0, b0 + 80);
+    CHECK(route::set_gain(0, 0, 0));
+    route::stamp(0, -1);
+    CHECK(route::stats(0).spread == 200);
     render(route::kMinRamp);
-    CHECK(route::stats().late == 1);   // (counted where it lands, on the render side)
+    CHECK(route::stats(0).late == 1);   // (counted where it lands, on the render side)
     CHECK(near(g_out_buf[0][route::kMinRamp - 1], 0.0f));
     // a block far off the estimate (a new stream): the estimate starts again from this tick
-    uint32_t rs = route::stats().resyncs;
-    route::stamp(b0 + 100000);
-    CHECK(route::set_gain(0, 4096));
-    route::stamp(-1);
-    CHECK(route::stats().resyncs == rs + 1);
+    uint32_t rs = route::stats(0).resyncs;
+    route::stamp(0, b0 + 100000);
+    CHECK(route::set_gain(0, 0, 4096));
+    route::stamp(0, -1);
+    CHECK(route::stats(0).resyncs == rs + 1);
     render(route::kRamp + 8);   // (due kLead from now: a shortened ramp)
     CHECK(near(g_out_buf[0][route::kRamp + 7], 0.265f));
     // GAIN (the op) is never stamped, even inside a tick
-    route::stamp(b0 + 100100);
+    route::stamp(0, b0 + 100100);
     send({0x23, 6, 0, 4096 >> 7, 4096 & 0x7F});
-    route::stamp(-1);
-    CHECK(route::stats().timed == 4);
+    route::stamp(0, -1);
+    CHECK(route::stats(0).timed == 4);
   }
 
   // MOVE: wrong owner refused; point 0 to MAIN R (OUT 1): fades out of 0, then into 1
@@ -171,16 +171,16 @@ int main() {
   CHECK(answer() == -route::kBad);
   send({0x21, 13, 6, 0, 3, 1});
   CHECK(answer() == 0);
-  CHECK(route::point(0).dst == 1);
+  CHECK(route::point(0, 0).dst == 1);
   render(3 * route::kRamp);
   CHECK(g_out_buf[0][3 * route::kRamp - 1] == 0.0f);
   CHECK(near(g_out_buf[1][3 * route::kRamp - 1], 0.265f));
 
   // GAIN directly (owner 7's point 3, AUDIO IN L -> SD input): 0 -> silent; another owner's GAIN ignored
   send({0x23, 6, 3, 0, 0});
-  CHECK(route::point(3).gain == 4096);
+  CHECK(route::point(0, 3).gain == 4096);
   send({0x23, 7, 3, 0, 0});
-  CHECK(route::point(3).gain == 0);
+  CHECK(route::point(0, 3).gain == 0);
 
   // full: 16 points, the 17th refused
   int k = 0;
@@ -190,21 +190,21 @@ int main() {
 
   // UNROUTE every point of owner 9, then point 1 of owner 6
   send({0x22, 9, 0x7F});
-  CHECK(route::stats().open == 4);
+  CHECK(route::stats(0).open == 4);
   send({0x22, 6, 1});
-  CHECK(!route::point(1).open && route::stats().open == 3);
+  CHECK(!route::point(0, 1).open && route::stats(0).open == 3);
   render(route::kRamp + 1);
 
   // the companion's HELLO closes everything; the points fade out, then no work is left
   send({0x00, 0, 0, 0, 0, 1});
-  CHECK(route::stats().open == 0);
-  CHECK(route::any());   // still fading
+  CHECK(route::stats(0).open == 0);
+  CHECK(route::any(0));   // still fading
   render(route::kRamp + 1);
-  CHECK(!route::any());
+  CHECK(!route::any(0));
   render(16);
   for (int c = 0; c < 12; ++c) CHECK(g_out_buf[c][15] == 0.0f);
   // a gain for a closed point is refused (the lock sink's too)
-  CHECK(!route::set_gain(0, 8192));
+  CHECK(!route::set_gain(0, 0, 8192));
 
   // processor slots' channels (graphs, send FX phase): IN -> a slot's input, chains between slots in graph order, a
   // slot's output -> OUT; stand-in processors: slot 0 doubles its input, slot 3 halves it
@@ -223,15 +223,15 @@ int main() {
         out[c] = g_out_buf[c];
       }
       for (int k = 0; k < route::kSlotChans; ++k) for (int f = 0; f < n; ++f) si[k][f] = so[k][f] = 0.0f;
-      route::process_in(in, out, sip, n);
-      route::order(last_order);
+      route::process_in(0, in, out, sip, n);
+      route::order(0, last_order);
       for (int i = 0; i < route::kSlots; ++i) {
         int s = last_order[i];
         float g = s == 0 ? 2.0f : s == 3 ? 0.5f : 0.0f;
         for (int k = 0; k < 2; ++k) for (int f = 0; f < n; ++f) so[2 * s + k][f] = g * si[2 * s + k][f];
-        route::process_slot(s, sop, out, sip, n);
+        route::process_slot(0, s, sop, out, sip, n);
       }
-      route::end_block(n);
+      route::end_block(0, n);
     };
     auto pos = [&](int s) { for (int i = 0; i < route::kSlots; ++i) if (last_order[i] == s) return i; return -1; };
     kv::link::host_step(8);   // (the HELLO's own answer, out of the way)
@@ -249,7 +249,7 @@ int main() {
     CHECK(rt(67, 8, 10, S0R, 8192) == 4);               // AUDIO IN L -> slot 0 R: no loop
     CHECK(rt(68, 8, 0, S0L, 8192) == -route::kBad);     // MAIN never a source, to a slot neither
     CHECK(rt(69, 8, 3, route::kNodes, 8192) == -route::kBad);
-    CHECK(!strcmp(route::in_name(S0L), "S0 L") && !strcmp(route::out_name(S3R), "S3 R"));
+    CHECK(!strcmp(route::in_name(0, S0L), "S0 L") && !strcmp(route::out_name(0, S3R), "S3 R"));
     block(route::kRamp);
     block(64);
     CHECK(pos(3) < pos(0));                              // graph order: slot 3 feeds slot 0
@@ -259,26 +259,26 @@ int main() {
     CHECK(near(g_out_buf[4][63], 0.53f));                // and at unity onto BD's input
     CHECK(near(si[1][63], 0.60f));                       // AUDIO IN L (0.60) into slot 0 R
     CHECK(g_out_buf[0][63] == 0.0f && g_out_buf[3][63] == 0.0f);
-    CHECK(!route::slot_quiet(3) && !route::slot_quiet(0) && route::slot_quiet(2));
+    CHECK(!route::slot_quiet(0, 3) && !route::slot_quiet(0, 0) && route::slot_quiet(0, 2));
     // a point re-aimed from an IN channel to a slot's output: it fades out of its stage, then runs in the other
     send({0x21, 70, 8, 4, S0R, 3});           // point 4 (AUDIO IN L -> slot 0 R) becomes slot 0 R -> MAIN FX R
     CHECK(answer() == 4);
     for (int i = 0; i < 4; ++i) block(route::kRamp);
     CHECK(si[1][route::kRamp - 1] == 0.0f);              // nothing into slot 0 R any more, so its output is silent
     CHECK(g_out_buf[3][route::kRamp - 1] == 0.0f);
-    CHECK(route::point(4).src == S0R && route::point(4).dst == 3);
+    CHECK(route::point(0, 4).src == S0R && route::point(0, 4).dst == 3);
     // close_slot(3): every point to or from slot 3 fades out, whoever owns it; then the slot is quiet
-    route::close_slot(3);
-    CHECK(!route::point(0).open && !route::point(1).open && route::point(2).open);
-    CHECK(!route::slot_quiet(3));                        // still fading
+    route::close_slot(0, 3);
+    CHECK(!route::point(0, 0).open && !route::point(0, 1).open && route::point(0, 2).open);
+    CHECK(!route::slot_quiet(0, 3));                        // still fading
     block(route::kRamp + 1);
-    CHECK(route::slot_quiet(3));
+    CHECK(route::slot_quiet(0, 3));
     send({0x22, 8, 0x7F});
     for (int i = 0; i < 2; ++i) block(route::kRamp);
-    CHECK(!route::any());
+    CHECK(!route::any(0));
   }
 
-  printf("test_route: OK (%lu routed, %lu refused)\n", (unsigned long)route::stats().routed,
-         (unsigned long)route::stats().refused);
+  printf("test_route: OK (%lu routed, %lu refused)\n", (unsigned long)route::stats(0).routed,
+         (unsigned long)route::stats(0).refused);
   return 0;
 }

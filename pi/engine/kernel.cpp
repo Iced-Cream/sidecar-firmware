@@ -494,7 +494,7 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		  k->m_nWakes[0], k->m_nWakes[1], k->m_nWakes[2], k->m_nWakes[3]);
 	pOut->Append (s);
 	{
-		static char Gen[4096];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points), the slots, dsp, the remote screen
+		static char Gen[4096];		// the host link's router, the Rytm's clock, kv and locks, the route (64 points a box), the slots, dsp, the remote screen
 		if (bridge::generic_json (Gen, sizeof Gen) > 0) { pOut->Append (","); pOut->Append (Gen); }
 		// the box slots (core/device/device.h, port plan S2): slot 0 the Rytm's, slot 1 another box's; each slot's stream
 		char Slots[512];
@@ -510,7 +510,8 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		unsigned long nHeapFree = (unsigned long) CMemorySystem::Get ()->GetHeapFreeSpace (HEAP_LOW);
 		if (bridge::store_json (Store, sizeof Store, nHeapFree) > 0) { pOut->Append (","); pOut->Append (Store); }
 	}
-	s.Format (",\"aret\":{\"inDropped\":%u,\"inMissing\":%u}", aret::InDropped (), aret::InMissing ());
+	s.Format (",\"aret\":{\"inDropped\":%u,\"inMissing\":%u,\"slots\":[[%u,%u],[%u,%u]]}",	// slot 0's, then [dropped, missing] a slot
+		  aret::InDropped (0), aret::InMissing (0), aret::InDropped (0), aret::InMissing (0), aret::InDropped (1), aret::InMissing (1));
 	pOut->Append (s);
 	// Circle's CUSBRequest instances (every driver's; the limit is the allocator's, a LogPanic past it) and the Rytm's
 	// detaches with the URBs in flight freed then (ob_usb.h): live stays flat over Rytm restarts (2026-11-09)
@@ -584,7 +585,7 @@ void CKernel::UseLink (const char *pSpec)
 		// tcp -> usb: the frames the TCP link left go, and the USB stream (already running: no new-stream Reset in
 		// ob_usb.cpp) fades in again instead of a click. No consumer meanwhile: the TCP link stopped, FillOut leaves
 		// g_Output alone until SetActive (TRUE).
-		aret::Reset ();
+		for (int b = 0; b < aret::kBoxes; b++) aret::Reset (b);
 	}
 	CObUsb::SetActive (TRUE);
 	if (m_pTransport == &m_Tcp) m_pTransport = &m_Usb;
