@@ -477,7 +477,7 @@ NOTE_FULL, NOTE_BAD = 3, 5
 NOTE_ROUTES, NOTE_SLOTS, NOTE_NAME_LEN = 8, PROC_SLOTS, 24
 # The 51 op space as used and reserved across the generic line (box -> Pi low, Pi -> box high): kv 00-04 / 40-43 7F,
 # locks 10-15, S8h screen stack 18-1C / 58-5C (reserved, design-s8h), route 20-24 / 60-61, note routes 28-2B / 68-6B,
-# dsp 30-32 37-39 / 70-72, code 33-36 / 73-75, samples 3A-3D / 76-77.
+# dsp 30-32 37-39 / 70-72, code 33-36 / 73-75, samples 3A-3D / 76-77, bulk 2C-2F / 6C-6F.
 STORE_OPS = {
     "kv": (list(range(0x00, 0x05)) + list(range(0x40, 0x44)) + [0x7F]),
     "locks": list(range(0x10, 0x16)),
@@ -487,7 +487,55 @@ STORE_OPS = {
     "dsp": [0x30, 0x31, 0x32, 0x37, 0x38, 0x39, 0x70, 0x71, 0x72],
     "code": [0x33, 0x34, 0x35, 0x36, 0x73, 0x74, 0x75],
     "samples": [0x3A, 0x3B, 0x3C, 0x3D, 0x76, 0x77],
+    "bulk": [0x2C, 0x2D, 0x2E, 0x2F, 0x6C, 0x6D, 0x6E, 0x6F],
 }
+
+# 51 bulk transfer (2026-11-29, generic-two-box S8n; core/bulk/bulk.h): a box's mod moves a whole blob of bytes to the
+# Pi (up) or takes one back (down) in chunks, resumable; a kind names who takes them (0: the box project, the bundle
+# service). One transfer at a time; 32-bit values as 5 bytes; names upper case A-Z 0-9 _ - ., NUL padded to 8.
+#   box -> Pi  2C OPEN <seq> <owner> <dir 0 up / 1 down> <kind> <size 5> <name 8> [<sha256 37, 7-in-8>]   answer 6C / 6F
+#              2D CHUNK <seq> <owner> <offset 5> <data <= 112 bytes 7-in-8> (up, no answer) | <seq> <owner> <offset 5> (down: a pull)
+#              2E COMMIT <seq> <owner> (up: answer 6E, or 6C while short, or 6F) | 2F CLOSE <seq> <owner> (no answer)
+#   Pi -> box  6C WANT <seq> <owner> <offset 5> <size 5> | 6D CHUNK <seq> <owner> <offset 5> <data> (down)
+#              6E DONE <seq> <owner> <result> | 6F REFUSED <seq> <owner> <code>: 3 full / busy, 5 bad, 6 no such kind or
+#              name, 10 hash mismatch
+BULK_OPEN, BULK_CHUNK, BULK_COMMIT, BULK_CLOSE = 0x2C, 0x2D, 0x2E, 0x2F
+BULK_WANT, BULK_DATA, BULK_DONE, BULK_REFUSED = 0x6C, 0x6D, 0x6E, 0x6F
+BULK_UP, BULK_DOWN, BULK_KIND_BOX_PROJECT = 0, 1, 0
+BULK_FULL, BULK_BAD, BULK_UNKNOWN, BULK_HASH_BAD = 3, 5, 6, 10
+
+
+def _u32_5(v):
+    return [(v >> 28) & 0x0F, (v >> 21) & 0x7F, (v >> 14) & 0x7F, (v >> 7) & 0x7F, v & 0x7F]
+
+
+def _name8(name):
+    b = [ord(c) & 0x7F for c in name[:8]]
+    return b + [0] * (8 - len(b))
+
+
+def bulk_open(seq, owner, direction, kind, size, name, sha256=None) -> bytes:
+    body = [seq, owner, direction, kind] + _u32_5(size) + _name8(name)
+    if sha256 is not None:
+        body += pack7(list(sha256))
+    return _store(BULK_OPEN, body)
+
+
+def bulk_chunk(seq, owner, offset, data=None) -> bytes:
+    """data: the bytes of an upload chunk (<= 112); None: a download's pull."""
+    body = [seq, owner] + _u32_5(offset)
+    if data is not None:
+        assert 0 < len(data) <= 112
+        body += pack7(list(data))
+    return _store(BULK_CHUNK, body)
+
+
+def bulk_commit(seq, owner) -> bytes:
+    return _store(BULK_COMMIT, [seq, owner])
+
+
+def bulk_close(seq, owner) -> bytes:
+    return _store(BULK_CLOSE, [seq, owner])
 
 
 def _store(op, body):

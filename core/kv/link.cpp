@@ -8,6 +8,7 @@
 #include "../locks/locks.h"
 #include "../dsp/dsp.h"
 #include "../code/code.h"
+#include "../bulk/bulk.h"
 #include "../route/route.h"
 #include "kv.h"
 #include "kv_card.h"
@@ -110,6 +111,11 @@ bool from_host(const uint8_t* m, int n) {
   }
   for (const OpHandler& h : s_ops)                           // services that registered ops (the screen stack, the
     if (h.fn && m[6] >= h.first && m[6] <= h.last) return h.fn(m, n);   // status: S8h), the control core's too
+  if (bulk::is_bulk_op(m[6])) {                              // bulk transfers (core/bulk): the card core's
+    if (bulk::from_host(m, n) != 1) return false;
+    if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
+    return true;
+  }
   if (m[6] == kOpName) return name(m, n);                    // the control core's too: nothing on the card
   // the companion's HELLO starts its session: the sets it declared before are gone with it (it declares them again
   // once answered). Here and not at the screen's 35, which may come after the HELLO and would wipe the new sets.
@@ -126,8 +132,10 @@ int card_step(int max_ops) {
     if (code::is_code_op(m->d[6])) {
       if (!code::card_can_take(m->d, m->n)) break;   // the load buffer is still the control core's: next time
       code::card_op(m->d, m->n);
+    } else if (bulk::is_bulk_op(m->d[6])) {
+      bulk::card_op(m->d, m->n);
     } else {
-      if (m->d[6] == kOpHello) code::card_hello();   // a transfer under way goes with the session
+      if (m->d[6] == kOpHello) code::card_hello(), bulk::card_hello();   // a transfer under way goes with the session
       s_svc.sysex(m->d, m->n);
     }
     s_in.pop();
@@ -135,18 +143,20 @@ int card_step(int max_ops) {
     ++s_st.ops;
   }
   code::card_poll();
+  bulk::card_poll();
   return k;
 }
 
 int host_step(int max_msgs) {
   if (!cardq::worker()) card_step(4);   // no card core (the Mac core, tests): the ops run here
   int k = 0;
-  uint8_t a[32];
+  uint8_t a[160];   // a bulk 6D CHUNK
   dsp::poll();   // FREEs move on: fade, release, destroy
   code::poll();  // blobs the card core read are loaded; drops, crash marks
   for (int an; k < max_msgs && (an = route::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = dsp::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+  for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   while (k < max_msgs) {
     Msg* m = s_out.front();
     if (!m) break;
