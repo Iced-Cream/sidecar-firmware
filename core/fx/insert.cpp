@@ -1045,6 +1045,11 @@ bool command(const char* p, char* o, int cap) {
     sniprintf(o, cap, CORE_STR("ins: %s SIDECHAIN %s src %s %s %s %s %s %s %s %s %s %s %s %s %s (%s)%s"), kChainNames[c], sc::mode_name(m),
               sc::src_name(sc_src(c)), sc::label(m, 0), v6[0], sc::label(m, 1), v6[1], sc::label(m, 2), v6[2], sc::label(m, 3), v6[3],
               sc::label(m, 4), v6[4], sc::label(m, 5), v6[5], why, sc_mon(c) ? " MON" : "");
+    const int tg = sc::trig_of(sc_src(c));   // a source with trigs: how many reached this slot's bus so far (a unit run's readback)
+    if (m != sc::kOff && tg >= 0) {
+      const int n = (int)strlen(o);
+      if (n < cap) sniprintf(o + n, cap - n, " trigs %u", (unsigned)__atomic_load_n(&sc::bus(hand()).trig[tg], __ATOMIC_RELAXED));
+    }
     return true;
   }
   int s = same_ci(b, "A") || same_ci(b, "1") ? 0 : same_ci(b, "B") || same_ci(b, "2") ? 1 : -1;

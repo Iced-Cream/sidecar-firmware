@@ -10,6 +10,7 @@
 #include "core.h"
 #include "fx/insert.h"
 #include "fx/sidechain.h"
+#include "lfo.h"
 
 using namespace core;
 using ins::Engine;
@@ -89,6 +90,30 @@ int main() {
     }
     CHECK(y[2047] == 0.5f);
     printf("sidechain: a key on slot 0's bus is missing for slot 1's DUCK (untouched)\n");
+  }
+  {   // PUMP keyed from a Rytm track: the Rytm's note-out (lfo::midi_in, as bridge::rytm_channel hands it on) fires its slot's
+      // stage. Track BD is channel 1; a note on another channel or with velocity 0 does not
+    clear_buses();
+    static ins::Control kb;
+    memset((void*)&kb, 0, sizeof kb);
+    kb.scmode[0] = sc::kPump, kb.scsrc[0] = 0;   // src BD
+    const uint8_t p[sc::kParams] = {127, 0, 127, 20, 64, 50};
+    for (int j = 0; j < sc::kParams; ++j) kb.scp[0][j] = p[j];
+    auto run_note = [&](uint8_t st, uint8_t vel) {
+      Engine e = fresh(0);
+      std::vector<float> y(1024, 0.5f);
+      for (int i = 0; i < 1024; i += kB) {
+        if (i == 480) lfo::midi_in(st, 36, vel);
+        e.ProcessMono(0, &y[i], kB, kb);
+      }
+      return y[1023];
+    };
+    CHECK(std::fabs(run_note(0x90, 100)) < 1e-6f);   // BD's note: the stage fires
+    clear_buses();
+    CHECK(run_note(0x91, 100) == 0.5f);              // SD's channel: not BD's trig
+    clear_buses();
+    CHECK(run_note(0x90, 0) == 0.5f);                // a note-off as velocity 0: no trig
+    printf("sidechain: the Rytm's BD note-out fires PUMP src BD; another channel or velocity 0 does not\n");
   }
   printf("ALL PASS\n");
   return 0;
