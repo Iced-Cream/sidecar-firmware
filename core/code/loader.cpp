@@ -4,6 +4,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "../recstream/recstream.h"   // scx_rec_*, scx_in_mask (S8g)
+
 namespace core {
 namespace code {
 namespace {
@@ -56,6 +58,9 @@ const Export kExports[] = {
     X("ceilf", static_cast<float (*)(float)>(ceilf)), X("fmodf", static_cast<float (*)(float, float)>(fmodf)),
     X("tanhf", static_cast<float (*)(float)>(tanhf)), X("roundf", static_cast<float (*)(float)>(roundf)),
     X("__cxa_pure_virtual", x_pure_virtual), X("__cxa_atexit", x_atexit),
+    // the card-stream import and the box's incoming channels (S8g, core/recstream): render side, the calling block's box
+    X("scx_rec_open", scx_rec_open), X("scx_rec_write", scx_rec_write), X("scx_rec_close", scx_rec_close),
+    X("scx_rec_state", scx_rec_state), X("scx_in_mask", scx_in_mask),
 };
 #undef X
 constexpr int kExportCount = (int)(sizeof kExports / sizeof kExports[0]);

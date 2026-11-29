@@ -89,6 +89,11 @@ bool is_route_op(uint8_t op);
 // table than the box has closes every point of the box (fades out). Control core.
 void set_device(int box, const out::Device* d);
 const out::Device* device(int box);
+// The box's incoming channels (S8g, 2026-11-29): bit c set when IN channel c of the engine's frame carries the box's own
+// audio (MAIN L/R included, which a point may not take as a source but a block reads in Block.in; the A4: 0-5, 10-11).
+// What a recorder block records (shipped code's scx_in_mask). Any core (one read of the box's profile pointer).
+uint16_t in_mask(int box);
+uint16_t in_mask_of(const out::Device* d);   // the same for a profile (null: the Rytm)
 // a whole 51 message with a route op from the box's link; false: malformed or refused (an answer is queued for ROUTE /
 // MOVE either way, on that box's answers)
 bool sysex(int box, const uint8_t* m, int n);

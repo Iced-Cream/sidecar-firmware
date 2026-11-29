@@ -19,15 +19,17 @@ struct Geometry {
   int8_t dst_voice[kChannels];   // the voice whose input an OUT channel is, -1 none
   bool rytm;                  // the Rytm's own channel names
 };
+// the engine's frame (ob_usb.cpp WidenIn): a box's first in_channels - 2 IN channels, then its AUDIO IN on 10-11
+bool has_in(const out::Device* d, int c) {
+  int in_n = d->in_channels > kChannels ? kChannels : d->in_channels;
+  return c < in_n - 2 || (in_n >= 2 && c >= kChannels - 2) || c == d->audio_in[0] || c == d->audio_in[1];
+}
 void build(Geometry& g, const out::Device* d) {
   if (!d) d = &out::kRytmMk2;
   g.dev = d;
   g.rytm = d == &out::kRytmMk2;
-  int in_n = d->in_channels > kChannels ? kChannels : d->in_channels;
   for (int c = 0; c < kChannels; ++c) {
-    // the engine's frame (ob_usb.cpp WidenIn): a box's first in_channels - 2 IN channels, then its AUDIO IN on 10-11
-    bool has_in = c < in_n - 2 || (in_n >= 2 && c >= kChannels - 2) || c == d->audio_in[0] || c == d->audio_in[1];
-    g.src_ok[c] = c >= 2 && has_in;
+    g.src_ok[c] = c >= 2 && has_in(d, c);
     g.dst_ok[c] = c < d->channels;
     g.src_voice[c] = g.dst_voice[c] = -1;
   }
@@ -588,6 +590,17 @@ const char* slot_name(int c) {
 }
 const char* const kTrack[out::kVoices] = {"T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"};
 }  // namespace
+
+uint16_t in_mask_of(const out::Device* d) {
+  if (!d) d = &out::kRytmMk2;
+  uint16_t m = 0;
+  for (int c = 0; c < kChannels; ++c) if (has_in(d, c)) m |= (uint16_t)(1u << c);
+  return m;
+}
+uint16_t in_mask(int box) {   // the profile pointer only (never builds the geometry: the render side asks too)
+  Box* x = at(box);
+  return x ? in_mask_of(__atomic_load_n(&x->geo.dev, __ATOMIC_ACQUIRE)) : 0;
+}
 
 const char* in_name(int box, int c) {
   static const char* const n[kChannels] = {"MAIN L", "MAIN R", "BD", "SD", "RS/CP", "BT", "LT", "MT/HT", "CH/OH", "CY/CB",

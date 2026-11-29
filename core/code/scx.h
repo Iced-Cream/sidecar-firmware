@@ -66,8 +66,9 @@ struct scx_import {
   uint32_t offset;         /* image offset of the 64-bit slot */
 };
 
-/* One audio block, the engine's core::proc::Block as it is (the engine checks the layout). in: the Rytm's Overbridge
- * IN channels (read only); out: OUT, added to (never cleared); sin / sout: this slot's own stereo input (what the
+/* One audio block, the engine's core::proc::Block as it is (the engine checks the layout). in: the box's Overbridge
+ * IN channels, the box whose slot the block is in (read only; which carry its audio: scx_in_mask()); out: OUT, added to
+ * (never cleared); sin / sout: this slot's own stereo input (what the
  * route summed into it) and output (zeroed before the call). A block normally reads sin and writes sout. */
 struct scx_io {
   const float* in[SCX_CHANNELS];
@@ -115,9 +116,29 @@ static inline uint32_t scx_hash(const char* s) {
  *   math (float):              sinf cosf tanf atanf atan2f expf exp2f logf log2f log10f powf sqrtf fabsf floorf ceilf
  *                              fmodf tanhf roundf
  *   C++ runtime:               __cxa_pure_virtual __cxa_atexit (no-op: a blob is never torn down by its destructors)
+ *   recording (process() only, S8g 2026-11-29; core/recstream/recstream.h):
+ *                              scx_rec_open scx_rec_write scx_rec_close scx_rec_state scx_in_mask
+ * Added exports keep SCX_ABI 1: a blob built before them does not import them.
  */
 void* scx_alloc(size_t n);
 void scx_free(void* p);
+/* The card-stream import: a WAV in the box's own folder, /.rytm/rec/<name>.wav (/.a4/rec/... for an A4), written by
+ * the Pi's card core from what the block hands over in its process() calls. name: 1..32 of A-Z a-z 0-9 _ - and at
+ * most one '/' (a take's folder); channels 1 or 2; bits 16 or 24. Streams opened in the same process() call and fed
+ * the same frames start on the same frame and stay the same length (a full ring becomes silence, never a gap).
+ * The stream ends at scx_rec_close, or when the block is freed. */
+#define SCX_REC_FREE 0
+#define SCX_REC_OPENING 1
+#define SCX_REC_RECORDING 2
+#define SCX_REC_CLOSING 3
+#define SCX_REC_DONE 4
+#define SCX_REC_FAILED 5
+#define SCX_REC_GONE 255   /* not this block's handle, or reused */
+int scx_rec_open(const char* name, int channels, int bits);         /* a handle > 0, or -1 (none free, bad args) */
+int scx_rec_write(int h, const float* const* planes, int frames);   /* frames taken (the rest owed as silence), -1 */
+int scx_rec_close(int h);                                           /* 1 closing, 0 not the block's open stream */
+int scx_rec_state(int h);                                           /* SCX_REC_* */
+unsigned scx_in_mask(void);   /* bit c: IN channel c carries the box's own audio (the Rytm 0xFFF, the A4 0xC3F) */
 
 #ifdef __cplusplus
 }

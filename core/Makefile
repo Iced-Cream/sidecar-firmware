@@ -13,6 +13,7 @@ CORE_SRC := generic/generic.cpp screen/screen.cpp pistatus/pistatus.cpp clock/cl
 CORE_SRC += $(wildcard pidisplay/*.cpp)   # the Pi-attached display (S8k): its stack, soft keys and touch calibration
 CORE_SRC += usbaout/usbaout.cpp          # the rules for what the boxes send to the USB-A devices (S8b)
 CORE_SRC += msamp/sfz.cpp msamp/elmulti.cpp wavetable/tables.cpp samples/samples.cpp   # the voice-graphs line (S8f): instruments, wavetables, the sample pool
+CORE_SRC += recstream/recstream.cpp     # the card-stream import (S8g): a block's streams as WAVs in its box's folder
 CORE_OBJ := $(patsubst %.cpp,$(B)/obj/%.o,$(CORE_SRC))
 DEPS_H   := $(filter-out version.h,$(wildcard *.h */*.h */*/*.h))
 TESTS    := $(patsubst tests/%.cpp,$(B)/%,$(wildcard tests/test_*.cpp))
