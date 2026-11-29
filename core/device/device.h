@@ -199,6 +199,7 @@ int slot_held_by(const Profile* p);    // the slot box p (null: the Rytm) holds,
 inline bool held(int s) { return s >= 0 && s < kLinks && __atomic_load_n(&g_links[s].held, __ATOMIC_RELAXED) != nullptr; }
 bool rytm_at(int s);                   // slot s is held by the Rytm
 int rytm_slot();                       // the Rytm's slot, -1 none
+inline int rytm_home() { const int r = rytm_slot(); return r < 0 ? 0 : r; }   // where the Rytm's own state is read: its slot, else 0
 // The slot transport t's message is for: 0 the platform's host link (the USB-C box's MIDI, the emulator's TCP link), 1 the other
 // box's (link1: its USB MIDI, or the Teensy relay's). A hello claims a slot for its transport, a Rytm's 35 the Rytm's (her first
 // other message only confirms the slot 0 presumed hers at boot). -1: none (a hello refused: core::gen::sysex_link answers it
@@ -207,6 +208,9 @@ int rytm_slot();                       // the Rytm's slot, -1 none
 int slot_of(int t, const uint8_t* d, int len);
 // The slot transport t carries now (slot_of's answer for a message that is not a hello or a 35). Two loads, any core.
 int route_of(int t);
+// The Rytm's slot when transport t carries it, else -1: a transport routed to its slot; transport 0 with no route yet (a stock
+// Rytm on the host link, as ever): rytm_home().
+int rytm_route(int t);
 void (*tx(int t))(const uint8_t*, int);   // transport t's sender
 // Transport t's device went (the host link's USB MIDI removed; transport 1's goes by set_out(1, null)): the slot it carried is
 // released (its box left), and the transport goes nowhere until its next hello or 35

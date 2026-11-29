@@ -109,6 +109,7 @@ int main() {
     idle();
     CHECK(hello(0, device::kIdRytm) == device::kOk);
     CHECK(held(0) == kRytmP() && held(1) == &device::kA4 && device::rytm_slot() == 0);
+    CHECK(device::rytm_route(0) == 0 && device::rytm_route(1) < 0 && device::rytm_home() == 0);   // #36: its transport's taps
     CHECK(clock::slot(0).transport() != clock::kPlay);   // the Digitakt's clock state gone with it
   }
 
@@ -160,6 +161,7 @@ int main() {
   CHECK(on_card("/.a4") && on_card("/.rytm"));   // each holder's folder made, a stock Rytm's too (nothing else makes /.rytm)
   CHECK(hello(0, device::kIdA4) == device::kOk && device::route_of(0) == 0);   // the A4's hello on the host link: its slot 0
   rytm35(1);
+  CHECK(device::rytm_home() == 1 && device::rytm_route(1) == 1 && device::rytm_route(0) < 0);   // #36: the Rytm in slot 1
   CHECK(device::route_of(1) == 1 && held(1) == kRytmP());   // the relay's Rytm: her 35 finds her slot 1
 
   // ---- the Rytm's USB first at boot: her presumed slot 0 confirmed (reserved, then taken), an A4's USB after her slot 1
