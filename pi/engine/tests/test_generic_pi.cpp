@@ -110,7 +110,7 @@ int main() {
   bridge::idle_save();
   CHECK(sent(0x51) == 1 && g_out.back()[6] == 0x40);
   in({0x51, 1, 0x10, 0, 0, 0, 0, 1});   // a lock set declared (51 10 SET: set 0, track 0, slot 0, param 0, 1 param)
-  in({0x51, 1, 0x10, 9, 0, 0, 0, 1});   // refused: set 9
+  in({0x51, 1, 0x10, 40, 0, 0, 0, 1});   // refused: set 40 (locks::kSets 32)
   CHECK(bridge::generic_command("kv", out, sizeof out));
   CHECK(strstr(out, "kv: project 00000082, 0 records, hellos 1 ") && strstr(out, "locks: 1 sets, ops 1 bad 1"));
   CHECK(bridge::generic_command("clock", out, sizeof out) && strstr(out, "clock 0 (base): 13 tracks, transport 1") && strstr(out, "; clock 1: 6 tracks, transport 0"));   // slot 1's clock: the A4's tracks from its hello above (kept until another box)
