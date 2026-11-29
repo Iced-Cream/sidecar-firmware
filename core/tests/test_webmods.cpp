@@ -249,16 +249,22 @@ int main() {
   CHECK(webmods::json(js, 20) == 0);
   printf("test_webmods: both boxes shipped and listed\n");
 
-  // ---- the /ws scope: the page's mod and box
+  // ---- the /ws scope: the page's mod and box (/ws/mods/<name>[/<slot>])
   webmods::Scope sc;
-  CHECK(webmods::scope_of("/ws?mod=scope", &sc) && sc.box == 0 && sc.owner == kv::owner_key(0, 3));
+  CHECK(webmods::scope_of("/ws/mods/scope", &sc) && sc.box == 0 && sc.owner == kv::owner_key(0, 3));
   CHECK(webmods::scope_allows(sc, 0, kv::owner_key(0, 3)));
   CHECK(!webmods::scope_allows(sc, 1, kv::owner_key(1, 3)));   // the other box's owner 3 is another owner
   CHECK(!webmods::scope_allows(sc, 0, kv::owner_key(0, 4)));   // another mod on the same box
-  CHECK(webmods::scope_of("/ws?mod=keys&box=1", &sc) && sc.box == 1 && sc.owner == kv::owner_key(1, 3));
-  CHECK(!webmods::scope_of("/ws?mod=keys&box=0", &sc));   // not listed on box 0
-  CHECK(!webmods::scope_of("/ws?mod=none", &sc) && !webmods::scope_of("/ws", &sc) && !webmods::scope_of("/ws?xmod=keys", &sc));
-  CHECK(!webmods::scope_of("/ws?mod=keys&box=7", &sc));
+  CHECK(webmods::scope_box(sc, 0) && !webmods::scope_box(sc, 1) && !webmods::scope_box(sc, -1));   // no Pi-wide topics
+  CHECK(webmods::scope_of("/ws/mods/KEYS/1", &sc) && sc.box == 1 && sc.owner == kv::owner_key(1, 3));
+  CHECK(!webmods::scope_of("/ws/mods/keys/0", &sc));   // not listed on slot 0
+  CHECK(!webmods::scope_of("/ws/mods/none", &sc) && !webmods::scope_of("/ws", &sc) && !webmods::scope_of("/ws/mods/", &sc));
+  CHECK(!webmods::scope_of("/ws/mods/keys/7", &sc) && !webmods::scope_of("/ws/mods/keys/1x", &sc) &&
+        !webmods::scope_of("/ws/mods/keys/", &sc) && !webmods::scope_of("/ws/modsx/keys", &sc));
+  webmods::Scope none{0, -1, ""};
+  CHECK(!webmods::scope_box(none, 0) && !webmods::scope_allows(none, 0, -1));
+  CHECK(webmods::json_box(1, js, sizeof js) && !strncmp(js, "{\"slot\":1,\"mods\":[{\"name\":\"KEYS\"", 30));
+  CHECK(!webmods::json_box(2, js, sizeof js));
 
   // ---- a name clash: the A4 offers SCOPE with other bytes while the Rytm lists it -> 7D 12 on the A4's link
   const Bytes scope2 = make_bundle({{"index.html", "<h1>scope v2</h1>"}});
@@ -272,7 +278,7 @@ int main() {
   in(1, offer(14, 5, scope, "SCOPE"));
   run(30);
   CHECK(last_op(g_out1, webmods::kReady) && ops(g_out1, webmods::kSend) == 0 && webmods::listed(1) == 2);
-  CHECK(!webmods::scope_of("/ws?mod=scope", &sc) && webmods::scope_of("/ws?mod=scope&box=1", &sc) &&
+  CHECK(!webmods::scope_of("/ws/mods/scope", &sc) && webmods::scope_of("/ws/mods/scope/1", &sc) &&
         sc.owner == kv::owner_key(1, 5));
   in(1, drop(5, "SCOPE"));   // off the A4's list; the files stay
   CHECK(webmods::listed(1) == 1 && exists("/.sidecar/www-mods/scope/index.html"));

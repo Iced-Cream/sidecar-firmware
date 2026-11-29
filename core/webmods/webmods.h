@@ -35,10 +35,11 @@
 // ("<name> <sha256 hex> <size> <last>"), rebuilt from the .bundle files when missing. The card's total is capped
 // (kCardCap): the oldest offered bundle that no box lists goes first; a bundle over the cap alone is refused 3.
 //
-// /ws scope (scope_of / scope_allows): a page under /next/mods/<name>/ opens /ws?mod=<name>[&box=<slot>]; the session's
-// scope is the owner that offered the bundle on that box, and only that owner's own blocks, records and topics are its to
-// read or change (the /ws side, S8i, asks scope_allows for each).
-//
+// /ws scope (scope_of / scope_allows / scope_box): a page under /next/mods/<name>/ opens /ws/mods/<name>[/<slot>] (the path
+// form: Circle hands the upgrade no query); the session's scope is the owner that offered the bundle on that box. It sees
+// that box's per-box topics only (none of the Pi-wide ones: status, log, boxes), and only that owner's own blocks,
+// records and topics are its to read or change; it sends no console commands.
+
 // Threads: from_host / take_answer on the control core; card_op / card_poll / card_hello / card_slot_gone on the card
 // core (BULK's kind callback runs there too). list() / json() / scope_of() read the card core's list from another core:
 // a list changes a few times a session, and a torn read shows a half-old row for one request at most. Without a card core
@@ -98,17 +99,21 @@ bool list(int box, int i, View* v);
 // {"boxes":[{"slot":0,"mods":[{"name":"FOO","url":"/next/mods/foo/","sha":"<16 hex>","bytes":N,"owner":N}]},...],
 //  "card":{"bundles":N,"bytes":N,"cap":N}}; 0: did not fit
 size_t json(char* out, size_t max);
+// one box's: {"slot":S,"mods":[...]} (the /ws "mods@S" topic); 0: did not fit
+size_t json_box(int box, char* out, size_t max);
 
 // GET /next/mods/<name>/[<path>] -> "SD:/.sidecar/www-mods/<name>/<path>" (index.html for the folder); false: not a mod
 // URL or unsafe. name in the URL is the folder's (lower case).
 bool path(const char* url, char* out, size_t max);
 
 struct Scope { int box; int owner; char name[kNameMax + 1]; };   // owner: kv::owner_key; -1 none
-// /ws?mod=<name>[&box=<slot>] (the query, from '?' or the whole URL): the scope of the mod's page; false: no such mod
-// listed (on that box; without box=, the one box listing it: two boxes listing it need box=)
-bool scope_of(const char* query, Scope* s);
+// "/ws/mods/<name>[/<slot>]" (the name in either case): the scope of the mod's page; false: not that form, or no such mod
+// listed (on that slot; without a slot, the one box listing it: two boxes listing it need the slot)
+bool scope_of(const char* path, Scope* s);
 // may a scoped session use what box's owner owns? (owner as kv::owner_key)
 inline bool scope_allows(const Scope& s, int box, int owner_key) { return s.owner >= 0 && s.box == box && s.owner == owner_key; }
+// may it see a topic of box (-1: a Pi-wide topic, never)?
+inline bool scope_box(const Scope& s, int box) { return s.owner >= 0 && box >= 0 && s.box == box; }
 
 struct Stats {
   uint32_t offers, fast, sends, uploads, ready, refused, drops, ops_bad, evicted, write_fail;

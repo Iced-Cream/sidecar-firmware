@@ -544,6 +544,8 @@ size_t CWebServer::WsBuild (void *pParam, wsproto::Topic Topic, int nBox, char *
 		}
 		return nOut;
 	}
+	case wsproto::kMods:				// the web bundles that slot's mods shipped (core/webmods, S8j)
+		return core::webmods::json_box (nBox, pOut, nMax);
 	case wsproto::kBoxList:
 	case wsproto::kBox:
 	case wsproto::kClock:
@@ -563,6 +565,7 @@ size_t CWebServer::WsBuild (void *pParam, wsproto::Topic Topic, int nBox, char *
 const char *CWebServer::WsCommand (void *pParam, const char *pCmd, int nBox)
 {
 	char Cmd[wsproto::kCmdMax + 8];
+	if (((CWebServer *) pParam)->m_WsScope.owner >= 0) return "a mod's page sends no console commands";	// (S8j scope)
 	if (nBox >= 0)
 	{
 		if (strlen (pCmd) + 6 >= sizeof Cmd) return "too long with its box= prefix";
@@ -592,8 +595,17 @@ const char *CWebServer::WsCommand (void *pParam, const char *pCmd, int nBox)
 
 static boolean WsStillOn (void) { return paircode_pi::WebOn (); }
 
+// The connection's scope (ws_session.h Host::allow): the plain /ws sees everything; a mod's page (/ws/mods/<name>[/<slot>],
+// core/webmods S8j) only its own box's per-box topics
+bool CWebServer::WsAllow (void *pParam, wsproto::Topic Topic, int nBox)
+{
+	const core::webmods::Scope &s = ((CWebServer *) pParam)->m_WsScope;
+	return s.owner < 0 || core::webmods::scope_box (s, nBox);
+}
+
 // the topics this build serves beyond "status": the log, and the boxes (one per Pi, then box@S and clock@S per slot)
-static const unsigned WsTopics = 1u << wsproto::kLog | 1u << wsproto::kBoxList | 1u << wsproto::kBox | 1u << wsproto::kClock;
+static const unsigned WsTopics = 1u << wsproto::kLog | 1u << wsproto::kBoxList | 1u << wsproto::kBox | 1u << wsproto::kClock |
+				  1u << wsproto::kMods;
 
 // A refused upgrade: a plain HTTP answer, no body, the connection closed
 void CWebServer::WsRefuse (const char *pStatus, const char *pWhy)
@@ -609,7 +621,9 @@ boolean CWebServer::UpgradeConnection (const char *pPath, CSocket *pSocket)
 {
 	// pPath has no query (Circle keeps the parameters private to CHTTPDaemon): a scope for a mod's page (S8j) goes in the
 	// path (/ws/...) or in a request, and is set on Dev.Allow / WsCommand below
-	if (strcmp (pPath, "/ws") != 0) return FALSE;		// another path: plain HTTP, as before
+	core::webmods::Scope Scope = {0, -1, ""};
+	const boolean bMod = strncmp (pPath, "/ws/mods/", 9) == 0;	// a mod's page (S8j): scoped to its owner on its box
+	if (strcmp (pPath, "/ws") != 0 && !bMod) return FALSE;	// another path: plain HTTP, as before
 	m_bServed = TRUE;
 	s_nRequests++;
 	m_pSocketForWs = pSocket;
@@ -618,6 +632,7 @@ boolean CWebServer::UpgradeConnection (const char *pPath, CSocket *pSocket)
 	else if (!wsframe::is_websocket (GetRequestUpgrade ())) WsRefuse ("400 Bad Request", "Upgrade is not websocket");
 	else if (strcmp (GetRequestWsVersion (), "13") != 0) WsRefuse ("426 Upgrade Required", "Sec-WebSocket-Version is not 13");
 	else if (!wsframe::accept_key (GetRequestWsKey (), Accept)) WsRefuse ("400 Bad Request", "no valid Sec-WebSocket-Key");
+	else if (bMod && !core::webmods::scope_of (pPath, &Scope)) WsRefuse ("404 Not Found", "no such mod page on an attached box");
 	// the strict same-origin check, as /midibridge/set: a browser always sends Origin on a WebSocket, and another
 	// site's page must not reach the console through it (WebSockets are not covered by the same-origin policy)
 	else if (!FromPage (m_pNet, GetRequestHost (), GetRequestOrigin (), GetRequestReferer (), TRUE))
@@ -634,6 +649,12 @@ boolean CWebServer::UpgradeConnection (const char *pPath, CSocket *pSocket)
 		static const ws_pi::TDevice Device = {0, WsToken, WsBuild, WsTopics, WsCommand, WsStillOn, SIDECAR_VERSION, CWebServer::Commands, 0};
 		ws_pi::TDevice Dev = Device;
 		Dev.pParam = this;
+		m_WsScope = Scope;
+		if (bMod)
+		{
+			Dev.Allow = WsAllow;
+			CLogger::Get ()->Write (From, LogNotice, "ws: scoped to %s on slot %d (owner %d)", Scope.name, Scope.box, Scope.owner & 0x7F);
+		}
 		ws_pi::TStats St;
 		m_pSocketForWs = 0;
 		ws_pi::Serve (pSocket, Accept, Dev, &St);		// deletes pSocket
@@ -724,6 +745,12 @@ THTTPStatus CWebServer::GetContent (const char *pPath, const char *pParams, cons
 		memcpy (pBuffer, (const char *) s, n);
 		*pLength = n;
 		*ppContentType = "application/json";
+	}
+	else if (strncmp (pPath, "/next/mods/", 11) == 0)	// a mod's web bundle (core/webmods, S8j): from /.sidecar/www-mods
+	{
+		char sd[160];
+		Status = core::webmods::path (pPath, sd, sizeof sd) ? CardFile (sd, FALSE, pBuffer, pLength, ppContentType)
+								     : HTTPNotFound;
 	}
 	else if (strcmp (pPath, "/next") == 0 || strncmp (pPath, "/next/", 6) == 0)
 	{

@@ -434,15 +434,6 @@ void forget_box(int box) {
   for (Pending& p : s_pend) if (p.on && kv::owner_box(p.key) == box) p = Pending{};
 }
 
-bool num_param(const char* q, const char* key, int* v) {
-  const char* p = strstr(q, key);
-  while (p && p != q && p[-1] != '?' && p[-1] != '&') p = strstr(p + 1, key);
-  if (!p) return false;
-  p += strlen(key);
-  if (*p < '0' || *p > '9') return false;
-  *v = *p - '0';
-  return p[1] == 0 || p[1] == '&';
-}
 }  // namespace
 
 // ================= format =================
@@ -602,25 +593,38 @@ __attribute__((format(printf, 2, 3))) void put(Out& o, const char* fmt, ...) {
 }
 }  // namespace
 
+namespace {
+void box_json(Out& o, int b) {
+  put(o, "{\"slot\":%d,\"mods\":[", b);
+  View v;
+  for (int i = 0; list(b, i, &v); ++i) {
+    char f[kNameMax + 1], hx[17];
+    folder(v.name, f);
+    lib::hex(v.hash, 8, hx);
+    put(o, "%s{\"name\":\"%s\",\"url\":\"/next/mods/%s/\",\"sha\":\"%s\",\"bytes\":%lu,\"owner\":%d}", i ? "," : "",
+        v.name, f, hx, (unsigned long)v.bytes, v.owner);
+  }
+  put(o, "]}");
+}
+}  // namespace
+
 size_t json(char* out, size_t max) {
   if (!max) return 0;
   Out o{out, max, 0, true};
   put(o, "{\"boxes\":[");
   for (int b = 0; b < kBoxes; ++b) {
-    put(o, "%s{\"slot\":%d,\"mods\":[", b ? "," : "", b);
-    View v;
-    for (int i = 0; list(b, i, &v); ++i) {
-      char f[kNameMax + 1], hx[17];
-      folder(v.name, f);
-      lib::hex(v.hash, 8, hx);
-      put(o, "%s{\"name\":\"%s\",\"url\":\"/next/mods/%s/\",\"sha\":\"%s\",\"bytes\":%lu,\"owner\":%d}", i ? "," : "", v.name,
-          f, hx, (unsigned long)v.bytes, v.owner);
-    }
-    put(o, "]}");
+    if (b) put(o, ",");
+    box_json(o, b);
   }
   const Stats s = stats();
   put(o, "],\"card\":{\"bundles\":%lu,\"bytes\":%lu,\"cap\":%lu}}", (unsigned long)s.card_bundles,
       (unsigned long)s.card_bytes, (unsigned long)s_cap_card);
+  return o.ok ? o.n : 0;
+}
+size_t json_box(int box, char* out, size_t max) {
+  if (!max || box < 0 || box >= kBoxes) return 0;
+  Out o{out, max, 0, true};
+  box_json(o, box);
   return o.ok ? o.n : 0;
 }
 
@@ -644,16 +648,14 @@ bool path(const char* url, char* out, size_t max) {
   return k > 0 && (size_t)k < max;
 }
 
-bool scope_of(const char* query, Scope* s) {
-  const char* q = strchr(query, '?');
-  q = q ? q + 1 : query;
-  const char* m = strstr(q, "mod=");
-  while (m && m != q && m[-1] != '&') m = strstr(m + 1, "mod=");
-  if (!m) return false;
-  m += 4;
+bool scope_of(const char* path, Scope* s) {
+  static const char kPre[] = "/ws/mods/";
+  const size_t pl = sizeof kPre - 1;
+  if (strncmp(path, kPre, pl)) return false;
+  const char* m = path + pl;
   char name[kNameMax + 1];
   int k = 0;
-  for (; m[k] && m[k] != '&'; ++k) {
+  for (; m[k] && m[k] != '/'; ++k) {
     if (k >= kNameMax) return false;
     char c = m[k];
     name[k] = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
@@ -661,13 +663,17 @@ bool scope_of(const char* query, Scope* s) {
   name[k] = 0;
   if (!name_ok(name)) return false;
   int want = -1;
-  if (strstr(q, "box=") && (!num_param(q, "box=", &want) || want >= kBoxes)) return false;
+  if (m[k] == '/') {
+    const char* d = m + k + 1;
+    if (d[0] < '0' || d[0] >= (char)('0' + kBoxes) || d[1] != 0) return false;
+    want = d[0] - '0';
+  }
   int found = -1, key = -1;
   for (int b = 0; b < kBoxes; ++b) {
     if (want >= 0 && b != want) continue;
     for (const Listed& l : s_list[b])
       if (l.used && !strcmp(l.name, name)) {
-        if (found >= 0) return false;   // two boxes list it: box= says which
+        if (found >= 0) return false;   // two boxes list it: the slot says which
         found = b, key = l.key;
       }
   }
