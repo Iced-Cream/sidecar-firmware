@@ -12,6 +12,7 @@ CORE_SRC := generic/generic.cpp screen/screen.cpp pistatus/pistatus.cpp clock/cl
             $(wildcard fmt/*.cpp) $(wildcard store/*.cpp) $(wildcard kv/*.cpp) $(wildcard locks/*.cpp) $(wildcard bundle/*.cpp) bulk/bulk.cpp route/route.cpp dsp/dsp.cpp code/loader.cpp code/code.cpp noteroute/noteroute.cpp
 CORE_SRC += $(wildcard pidisplay/*.cpp)   # the Pi-attached display (S8k): its stack, soft keys and touch calibration
 CORE_SRC += usbaout/usbaout.cpp          # the rules for what the boxes send to the USB-A devices (S8b)
+CORE_SRC += msamp/sfz.cpp msamp/elmulti.cpp wavetable/tables.cpp samples/samples.cpp   # the voice-graphs line (S8f): instruments, wavetables, the sample pool
 CORE_OBJ := $(patsubst %.cpp,$(B)/obj/%.o,$(CORE_SRC))
 DEPS_H   := $(filter-out version.h,$(wildcard *.h */*.h */*/*.h))
 TESTS    := $(patsubst tests/%.cpp,$(B)/%,$(wildcard tests/test_*.cpp))
@@ -37,7 +38,7 @@ A64_OBJ := $(patsubst %.cpp,$(A64)/obj/%.o,$(CORE_SRC))
 A64_TESTS := $(patsubst tests/%.cpp,$(A64)/%,$(wildcard tests/test_*.cpp))
 test-aarch64: $(A64_TESTS)
 	@test -n "$(SCX_TGAIN)" || { echo "SCX_TGAIN=<tgain.scx> is needed"; exit 1; }
-	@set -e; for t in $(A64_TESTS); do SCX_TGAIN=$(abspath $(SCX_TGAIN)) $(if $(SCX_VOICE),SCX_VOICE=$(abspath $(SCX_VOICE))) $(QEMU) ./$$t; done; echo "ALL CORE TESTS PASS (AArch64, qemu)"
+	@set -e; for t in $(A64_TESTS); do SCX_TGAIN=$(abspath $(SCX_TGAIN)) $(if $(SCX_VOICE),SCX_VOICE=$(abspath $(SCX_VOICE))) $(if $(SCX_DAISYSP),SCX_DAISYSP=$(abspath $(SCX_DAISYSP))) $(QEMU) ./$$t; done; echo "ALL CORE TESTS PASS (AArch64, qemu)"
 .PHONY: test-aarch64
 $(A64)/obj/%.o: %.cpp $(DEPS_H)
 	@mkdir -p $(dir $@)

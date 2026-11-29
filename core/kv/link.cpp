@@ -11,6 +11,7 @@
 #include "../bulk/bulk.h"
 #include "../bundle/service.h"
 #include "../route/route.h"
+#include "../samples/samples.h"
 #include "../device/device.h"
 #include "kv.h"
 #include "kv_card.h"
@@ -23,17 +24,18 @@ namespace link {
 
 #ifndef ARDUINO   // Sidecar Mini (Teensy): no record store (its 51 messages are dropped; the Rytm sees no HELLO answer)
 namespace {
-struct Msg { uint16_t n; uint8_t d[kMsgMax]; };
+struct Msg { uint16_t n; uint8_t box; uint8_t d[kMsgMax]; };   // box: the link slot it came in on (the sample pool's)
 // a single-producer single-consumer ring (acquire/release on the indices, as pi/engine/spsc.h)
 template <uint32_t N>
 struct Ring {
   Msg buf[N];
   alignas(64) uint32_t wr = 0;
   alignas(64) uint32_t rd = 0;
-  bool push(const uint8_t* m, int n) {
+  bool push(const uint8_t* m, int n, int box = 0) {
     uint32_t w = __atomic_load_n(&wr, __ATOMIC_RELAXED), r = __atomic_load_n(&rd, __ATOMIC_ACQUIRE);
     if (w - r >= N || n > kMsgMax) return false;
     buf[w & (N - 1)].n = (uint16_t)n;
+    buf[w & (N - 1)].box = (uint8_t)box;
     memcpy(buf[w & (N - 1)].d, m, (size_t)n);
     __atomic_store_n(&wr, w + 1, __ATOMIC_RELEASE);
     return true;
@@ -72,6 +74,8 @@ bool name(const uint8_t* m, int n) {
   nm[k] = 0;
   uint32_t p = (uint32_t)b[0] << 28 | (uint32_t)b[1] << 21 | (uint32_t)b[2] << 14 | (uint32_t)b[3] << 7 | b[4];
   ++s_st.names;
+  samples::on_project(device::cur().index, p);   // the box's sample pool (core/samples), read on the card core
+  if (&device::cur() != device::g_base) return true;   // another box's NAME: its pool only (the rest is the base box's)
   if (p == s_name_project && !strcmp(nm, s_name)) return true;
   memcpy(s_name, nm, (size_t)k + 1);
   s_name_project = p;
@@ -123,6 +127,10 @@ bool from_host(const uint8_t* m, int n) {
     if (!s_in.push(m, n)) { ++s_st.dropped_in; return false; }
     return true;
   }
+  if (samples::is_samples_op(m[6])) {                        // the box's sample pool (core/samples): the card core's
+    if (!s_in.push(m, n, device::cur().index)) { ++s_st.dropped_in; return false; }
+    return true;
+  }
   if (m[6] == kOpName) return name(m, n);                    // the control core's too: nothing on the card
   // the companion's HELLO starts its session: the sets it declared before are gone with it (it declares them again
   // once answered). Here and not at the screen's 35, which may come after the HELLO and would wipe the new sets.
@@ -143,6 +151,8 @@ int card_step(int max_ops) {
       bulk::card_op(m->d, m->n);
     } else if (bundle::service::is_bundle_op(m->d[6])) {
       bundle::service::card_op(m->d, m->n);
+    } else if (samples::is_samples_op(m->d[6])) {
+      samples::card_op(m->box, m->d, m->n);
     } else {
       if (m->d[6] == kOpHello) code::card_hello(), bulk::card_hello(), bundle::service::card_hello();   // a transfer under way goes with the session
       s_svc.sysex(m->d, m->n);
@@ -154,6 +164,7 @@ int card_step(int max_ops) {
   code::card_poll();
   bulk::card_poll();
   bundle::service::card_poll();
+  samples::card_poll();
   return k;
 }
 
@@ -167,6 +178,7 @@ int host_step(int max_msgs) {
     device::Scope sc(device::g_links[b]);
     for (int an; k < max_msgs && (an = route::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
     for (int an; k < max_msgs && (an = dsp::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
+    for (int an; k < max_msgs && (an = samples::take_answer(b, a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   }
   for (int an; k < max_msgs && (an = code::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);
   for (int an; k < max_msgs && (an = bulk::take_answer(a, sizeof a)) > 0; ++k, ++s_st.out) core::to_rytm(a, an);

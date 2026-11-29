@@ -22,7 +22,7 @@ static_assert(offsetof(scx_io, in) == offsetof(proc::Block, in) && offsetof(scx_
                   offsetof(scx_io, sin) == offsetof(proc::Block, sin) &&
                   offsetof(scx_io, sout) == offsetof(proc::Block, sout),
               "scx_io = proc::Block");
-static_assert(SCX_CHANNELS == proc::kChannels && SCX_SLOT_IO == proc::kSlotIO && SCX_PARAMS_MAX == proc::kParams, "ABI");
+static_assert(SCX_CHANNELS == proc::kChannels && SCX_SLOT_IO == proc::kSlotIO && SCX_PARAMS_MAX <= proc::kParams, "ABI");   // a blob keeps 64 params; a slot takes 128 (POLY)
 static_assert(kBlobs == dsp::kShipped, "one library entry a loaded blob");
 static_assert(sizeof(scx_header) == 64, "SCX header");
 
@@ -143,7 +143,7 @@ struct ScxProc final : proc::Proc {
   void* st;
   const char* nm;
   void process(const proc::Block& b) override { d->process(st, reinterpret_cast<const scx_io*>(&b)); }
-  void set_param(int p, int v) override { d->set_param(st, p, v); }
+  void set_param(int p, int v) override { if (p >= 0 && p < SCX_PARAMS_MAX) d->set_param(st, p, v); }   // (a slot takes 128: a blob 64)
   void link_reset() override { if (d->link_reset) d->link_reset(st); }
   void midi(int src, uint8_t status, uint8_t d1, uint8_t d2) override { if (d->midi) d->midi(st, src, status, d1, d2); }
   const char* name() const override { return nm; }

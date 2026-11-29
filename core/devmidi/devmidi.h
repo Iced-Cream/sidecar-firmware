@@ -40,7 +40,15 @@ bool present(int src);
 const char* name(int src);       // "" when none
 // forwarded: messages sent to a box (one per box: a message to two boxes counts 2); to_slots: messages a note route
 // delivered
-struct Stats { uint32_t messages, forwarded, to_slots, released, ignored; };
+// Out to the devices (2026-11-10, MIDIOUT on the library; S8f: core/usbaout's ChannelFn, so every box's sends pass S8b's
+// rules first): channel messages queued for the USB-A devices (one producer: the boxes' render sides, one context on
+// the Pi, usbaout.h; one consumer: the platform's USB loop, core 0 on the Pi, which sends them without waiting:
+// pi/engine/midiout_q.h). dst 0 every device, 1..kSrcs device dst. False: the queue is full (dropped, counted). take_out:
+// the next as a USB MIDI event packet word (little-endian: CIN in the low nibble, the dst in the cable nibble, the bytes
+// above; the platform sends it on cable 0).
+bool out(int dst, uint8_t status, uint8_t d1, uint8_t d2);
+bool take_out(uint32_t* w);
+struct Stats { uint32_t messages, forwarded, to_slots, released, ignored, out, out_dropped; };
 Stats stats();
 }  // namespace devmidi
 }  // namespace core

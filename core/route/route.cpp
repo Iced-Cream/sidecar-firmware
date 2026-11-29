@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "../device/audio.h"
+#include "../proc/proc.h"
 
 namespace core {
 namespace route {
@@ -39,7 +40,7 @@ void build(Geometry& g, const out::Device* d) {
 }
 
 // ---- control -> render: a single-producer single-consumer ring (one a box) ----
-enum Kind : uint8_t { kAim = 0, kSetGain = 1, kClose = 2, kCloseAll = 3 };
+enum Kind : uint8_t { kAim = 0, kSetGain = 1, kClose = 2, kCloseAll = 3, kModOn = 4, kModOff = 5 };
 struct Cmd { uint8_t kind, pt, src, dst; uint16_t gain; int64_t at; };   // at: the frame a stamped gain lands by, -1 now
 constexpr uint32_t kQ = 256;        // room for every point opened and closed between two blocks, with gains (a power of 2)
 struct Answer { uint8_t n; uint8_t d[12]; };
@@ -104,6 +105,7 @@ struct Box {
   // control side (the control core: the host link's and the lock sink's)
   Geometry geo;
   Point pt[kPoints];
+  ModPoint mp[kMods];    // the box's mod points (S8f: per box, onto its own slots only)
   Stats st;
   int open_n;            // written by the control core, read by any() from the render side
   Answer ans[kAnswers];
@@ -125,6 +127,8 @@ struct Box {
   uint32_t live_slots;   // bit s, a live point (on or fading) touches slot s; read by slot_quiet()
   uint32_t late;         // stamped gains that came too late for a whole ramp
   Live live[kPoints];
+  struct ModEdge { bool on; uint8_t src, dst; };
+  ModEdge medge[kMods];  // the mod points' edges, for order()
   int live_n;            // points on (render side), read by any()
 
   bool push(const Cmd& c) {
@@ -167,6 +171,8 @@ struct Box {
       int a = src_node(p.src), b = dst_node(p.dst);
       if (a == from && b >= 0 && reaches(b, to, skip, depth + 1)) return true;
     }
+    for (const ModPoint& m : mp)   // mod points: slot src's node feeds slot dst's
+      if (m.open && out::kVoices + m.src == from && reaches(out::kVoices + m.dst, to, skip, depth + 1)) return true;
     return false;
   }
   // 0: fine; else the refusal code for src -> dst (point `skip` left out of the loop check: the one being re-aimed)
@@ -202,6 +208,11 @@ struct Box {
   void apply(const Cmd& c, int64_t now) {
     if (c.kind == kCloseAll) {
       for (Live& l : live) if (l.on) { l.closing = true; retarget(l); }
+      for (ModEdge& e : medge) e.on = false;
+      return;
+    }
+    if (c.kind == kModOn || c.kind == kModOff) {
+      if (c.pt < kMods) medge[c.pt] = ModEdge{c.kind == kModOn, c.src, c.dst};
       return;
     }
     if (c.pt >= kPoints) return;
@@ -272,17 +283,27 @@ struct Box {
     __atomic_store_n(&live_slots, touch, __ATOMIC_RELEASE);
     __atomic_store_n(&live_n, on, __ATOMIC_RELEASE);
   }
+  // close mod point i (control side): the render side's edge and proc's point (box b's)
+  bool close_mod(int b, int i) {
+    if (!mp[i].open || !push({kModOff, (uint8_t)i, 0, 0, 0, -1})) return false;
+    proc::clear_mod(b, i);
+    mp[i].open = false;
+    ++st.closed;
+    return true;
+  }
   bool touches(const Point& p, int s) const {
     return (is_slot(p.src) && slot_of(p.src) == s) || (is_slot(p.dst) && slot_of(p.dst) == s);
   }
 };
 
+static_assert(kMods == proc::kMods && kSlots == proc::kSlots && kBoxes == proc::kBoxes, "route and proc agree");
+static_assert(kPoints + kMods <= 0x7F, "mod point numbers stay below UNROUTE's 7F");
 Box s_box[kBoxes];
 int s_lead = kLead;   // locklead=, one for every box
 Box* at(int b) { return b >= 0 && b < kBoxes ? &s_box[b] : nullptr; }
 }  // namespace
 
-bool is_route_op(uint8_t op) { return op >= kRoute && op <= kGain; }
+bool is_route_op(uint8_t op) { return op >= kRoute && op <= kMod; }
 
 void set_device(int box, const out::Device* d) {
   Box* x = at(box);
@@ -302,7 +323,7 @@ bool sysex(int box, const uint8_t* m, int n) {
   const uint8_t* b = m + 7;
   int bn = n - 8;
   for (int i = 0; i < bn; ++i) if (b[i] & 0x80) { ++B.st.ops_bad; return false; }
-  bool asks = m[6] == kRoute || m[6] == kMove;   // these two are answered, refusals too (when seq and owner came)
+  bool asks = m[6] == kRoute || m[6] == kMove || m[6] == kMod;   // these three are answered, refusals too (when seq and owner came)
   if (m[5] != 1) { ++B.st.ops_bad; return asks && bn >= 2 ? B.refuse(b[0], b[1], kBad) : false; }
   switch (m[6]) {
     case kRoute: {   // <seq> <owner> <src> <dst> <hi> <lo>
@@ -333,9 +354,27 @@ bool sysex(int box, const uint8_t* m, int n) {
       B.routed(seq, b[1], p);
       return true;
     }
+    case kMod: {     // <seq> <owner> <src slot> <ctl> <dst slot> <param> <hi> <lo>
+      if (bn != 8) { ++B.st.ops_bad; return bn >= 2 ? B.refuse(b[0], b[1], kBad) : false; }
+      int seq = b[0], src = b[2], ctl = b[3], dst = b[4], param = b[5];
+      if (src >= kSlots || dst >= kSlots || ctl >= proc::kCtls || param >= proc::kParams) return B.refuse(seq, b[1], kBad);
+      if (B.reaches(out::kVoices + dst, out::kVoices + src, -1)) return B.refuse(seq, b[1], kLoop);   // (src = dst too)
+      int i = -1;
+      for (int k = 0; k < kMods && i < 0; ++k) if (!B.mp[k].open) i = k;
+      if (i < 0) return B.refuse(seq, b[1], kFull);
+      uint16_t d = v14(b + 6);
+      if (!B.push({kModOn, (uint8_t)i, (uint8_t)src, (uint8_t)dst, 0, -1})) return B.refuse(seq, b[1], kFull);
+      if (!proc::set_mod(box, i, src, ctl, dst, param, d)) { B.push({kModOff, (uint8_t)i, 0, 0, 0, -1}); return B.refuse(seq, b[1], kFull); }
+      B.mp[i] = ModPoint{true, b[1], (uint8_t)src, (uint8_t)ctl, (uint8_t)dst, (uint8_t)param, d};
+      ++B.st.routed;
+      B.routed(seq, b[1], kPoints + i);
+      return true;
+    }
     case kUnroute: { // <owner> <point | 7F>
       if (bn != 2) { ++B.st.ops_bad; return false; }
       bool any_closed = false;
+      for (int i = 0; i < kMods; ++i)
+        if (B.mp[i].open && B.mp[i].owner == b[0] && (b[1] == 0x7F || b[1] == kPoints + i)) any_closed |= B.close_mod(box, i);
       for (int i = 0; i < kPoints; ++i) {
         Point& p = B.pt[i];
         if (!p.open || p.owner != b[0] || (b[1] != 0x7F && b[1] != i)) continue;
@@ -349,6 +388,12 @@ bool sysex(int box, const uint8_t* m, int n) {
       return any_closed;
     }
     case kGain: {    // <owner> <point> <hi> <lo>
+      if (bn == 4 && b[1] >= kPoints && b[1] < kPoints + kMods) {   // a mod point's depth
+        ModPoint& mp = B.mp[b[1] - kPoints];
+        if (!mp.open || mp.owner != b[0] || !proc::set_mod_depth(box, b[1] - kPoints, v14(b + 2))) { ++B.st.ops_bad; return false; }
+        mp.depth = v14(b + 2);
+        return true;
+      }
       if (bn != 4 || b[1] >= kPoints || !B.pt[b[1]].open || B.pt[b[1]].owner != b[0]) { ++B.st.ops_bad; return false; }
       int64_t t = B.at1;
       B.at1 = 0;   // GAIN itself is never stamped
@@ -385,6 +430,7 @@ void reset(int box) {
   if (!x) return;
   bool had = x->count_open() > 0;
   for (Point& p : x->pt) p.open = false;
+  for (int i = 0; i < kMods; ++i) if (x->mp[i].open) { proc::clear_mod(box, i); x->mp[i].open = false; had = true; }
   x->set_open_n(0);
   if (had || __atomic_load_n(&x->live_n, __ATOMIC_ACQUIRE)) x->push({kCloseAll, 0, 0, 0, 0, -1});
   x->have = false;   // the next stream's ticks start the stamp's estimate again
@@ -441,6 +487,7 @@ void order(int box, uint8_t* slots) {
   int indeg[kSlots] = {};
   for (const Live& l : x->live)
     if (l.on && is_slot(l.src) && is_slot(l.dst) && slot_of(l.src) != slot_of(l.dst)) ++indeg[slot_of(l.dst)];
+  for (const Box::ModEdge& e : x->medge) if (e.on && e.src != e.dst) ++indeg[e.dst];
   bool done[kSlots] = {};
   int n = 0;
   for (bool progress = true; progress && n < kSlots;) {
@@ -452,6 +499,7 @@ void order(int box, uint8_t* slots) {
       progress = true;
       for (const Live& l : x->live)
         if (l.on && is_slot(l.src) && is_slot(l.dst) && slot_of(l.src) == s && slot_of(l.dst) != s) --indeg[slot_of(l.dst)];
+      for (const Box::ModEdge& e : x->medge) if (e.on && e.src == s && e.dst != s) --indeg[e.dst];
     }
   }
   for (int s = 0; s < kSlots; ++s) if (!done[s]) slots[n++] = (uint8_t)s;
@@ -497,6 +545,8 @@ void close_slot(int box, int s) {
     p.open = false;
     ++x->st.closed;
   }
+  for (int i = 0; i < kMods; ++i)
+    if (x->mp[i].open && (x->mp[i].src == s || x->mp[i].dst == s)) x->close_mod(box, i);
   x->set_open_n(x->count_open());
 }
 
@@ -511,6 +561,7 @@ bool slot_quiet(int box, int s) {
 }
 
 Point point(int box, int p) { Box* x = at(box); return x && p >= 0 && p < kPoints ? x->pt[p] : Point{}; }
+ModPoint mod_point(int box, int i) { Box* x = at(box); return x && i >= 0 && i < kMods ? x->mp[i] : ModPoint{}; }
 Stats stats(int box) {
   Box* x = at(box);
   if (!x) return Stats{};

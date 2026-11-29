@@ -16,7 +16,9 @@
 #include "platform.h"
 #include "proc/proc.h"
 #include "route/route.h"
+#include "samples/samples.h"
 #include "screen/screen.h"
+#include "usbaout/usbaout.h"
 
 namespace core {
 // core/host_link.h's link reset, which core/device calls when another box takes the link: here, the generic listeners
@@ -148,6 +150,8 @@ void sysex_slot(const uint8_t* d, int len) {
     if (cmd == 0x51 && len >= 8 && d[5] == 1) {
       if (route::is_route_op(d[6])) { route::sysex(b, d, len); return; }
       if (dsp::is_dsp_op(d[6])) { dsp::sysex(b, d, len); return; }
+      // its sample pool (S8f): its ops and its project's NAME reach its own pool through kv::link (the card core's)
+      if ((samples::is_samples_op(d[6]) || d[6] == 0x04) && g_store && g_store(d, len)) return;
       if (d[6] == 0x00) route::reset(b), dsp::reset(b);   // (kv's HELLO: the rest of it is the base slot's STORE)
     }
     ++g_st.other_slot;
@@ -194,6 +198,7 @@ void slot_gone(int slot) {
   route::reset(slot);
   dsp::reset(slot);
   proc::link_reset(slot);
+  usbaout::gone(slot);          // its MIDIOUTs send no more (S8b rule 4)
 }
 
 // Rate-limited as the engine's was (100 ms): an attach's several edges reset once

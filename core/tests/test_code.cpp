@@ -354,16 +354,16 @@ static void block(int n) {
   for (int c = 0; c < 12; ++c) for (int f = 0; f < n; ++f) g_o[c][f] = 0.0f;
   for (int k = 0; k < route::kSlotChans; ++k) for (int f = 0; f < n; ++f) g_si[k][f] = g_so[k][f] = 0.0f;
   b.frames = n;
-  route::process_in(b.in, b.out, si, n);
-  proc::begin();
+  route::process_in(0, b.in, b.out, si, n);   // box 0's (per box since S8d)
+  proc::begin(0);
   uint8_t order[route::kSlots];
-  route::order(order);
+  route::order(0, order);
   for (int i = 0; i < route::kSlots; ++i) {
-    proc::run(order[i], b, si, so);
-    route::process_slot(order[i], so, b.out, si, n);
+    proc::run(0, order[i], b, si, so);
+    route::process_slot(0, order[i], so, b.out, si, n);
   }
-  proc::end();
-  route::end_block(n);
+  proc::end(0);
+  route::end_block(0, n);
 }
 static int place(int seq, int owner, int slot, const char* name) {
   Bytes b = {0x30, (uint8_t)seq, (uint8_t)owner, (uint8_t)slot};
@@ -406,7 +406,7 @@ static void test_tgain(const Bytes& tg) {
   // only its offerer may PLACE it
   CHECK(place(21, 8, 0x7F, "TGAIN") == -dsp::kUnknown);
   int slot = place(22, 9, 0x7F, "TGAIN");
-  CHECK(slot >= 0 && proc::slot(slot) && !strcmp(proc::slot(slot)->name(), "TGAIN"));
+  CHECK(slot >= 0 && proc::slot(0, slot) && !strcmp(proc::slot(0, slot)->name(), "TGAIN"));
   code::BlobView v;
   CHECK(code::blob(0, &v) && v.users == 1 && v.owner == 9);
   // the blob's pages: read + execute after loading (a write would fault): checked through /proc/self/maps? qemu
@@ -535,7 +535,90 @@ static void test_voice_blob(const Bytes& vb) {
     CHECK(ok && pk < 4.0f);
     if (!ok || pk >= 4.0f) printf("test_code: PLAITS zone %d: finite %d peak %f\n", z, (int)ok, pk);
   }
+  // page 2 (params 8..14: TMD MMD FM AUX FIN VEL GLD) at their ends: still sounds, finite; VEL 127 follows velocity
+  {
+    auto pk_after = [&](uint8_t vel) {
+      CHECK(send({0x37, 0x44, (uint8_t)slot, 0, 60, vel, 0, 0, 0, 3}));
+      float pk = 0.0f;
+      bool ok = true;
+      for (int i = 0; i < 40; ++i) {
+        block(128);
+        for (int f = 0; f < 128; ++f) ok = ok && std::isfinite(g_o[4][f]);
+        pk = std::fmax(pk, peak_of(4, 0, 128));
+      }
+      CHECK(ok);
+      return pk;
+    };
+    CHECK(send({0x38, 0x44, (uint8_t)slot, 1, 1, 40 * 64 >> 7, 0}));   // ENG back to VA
+    CHECK(send({0x38, 0x44, (uint8_t)slot, 8, 7, 127, 0, 0, 0, 127, 0, 64, 0, 0, 0, 127, 0, 127, 0}));
+    float loud = pk_after(127), soft = pk_after(16);
+    CHECK(loud > 0.02f && loud < 4.0f && soft < loud * 0.5f);
+    if (!(soft < loud * 0.5f)) printf("test_code: PLAITS page 2: loud %f soft %f\n", loud, soft);
+    CHECK(send({0x38, 0x44, (uint8_t)slot, 8, 7, 64, 0, 64, 0, 64, 0, 0, 0, 64, 0, 0, 0, 0, 0}));
+  }
   printf("test_code: PLAITS loaded, placed, trigged (peak %.3f, after 1 s %.3f; %zu bytes)\n", early, late, vb.size());
+}
+#endif
+#if defined(__aarch64__)
+// DAISYSP (sidecar-mods 0034): its own exciter on each model, a noise burst, and a Rytm voice's stem as the exciter
+static void test_daisysp_blob(const Bytes& vb) {
+  Ans r = ship(50, 0x51, vb, "DAISYSP");
+  CHECK(r.op == code::kLoaded && r.name == "DAISYSP");
+  int slot = place(51, 0x51, 0x7F, "DAISYSP");
+  CHECK(slot >= 0);
+  if (slot < 0) return;
+  CHECK(rt(52, 0x51, route::slot_chan(slot, 0), 11, 8192) >= 0);  // onto CY/CB's Overbridge input
+  settle();
+  memset(g_in, 0, sizeof g_in);
+  block(128);
+  CHECK(peak_of(11, 0, 128) < 1e-4f);                             // silent before a trig
+  // one ENG / INP pair: the knobs (LEV 100, STR BRI DMP 64, EXC 64, TUN 64), a trig, ~0.3 s; the peak, all finite
+  auto run = [&](int eng, int inp, bool stem) {
+    uint8_t ev = (uint8_t)(((eng * 128 + 64) / 3) * 64 >> 7), iv = (uint8_t)(((inp * 128 + 64) / 11) * 64 >> 7);
+    CHECK(send({0x38, 0x51, (uint8_t)slot, 0, 8, 100 * 64 >> 7, 0, ev, 0, 64 * 64 >> 7, 0, 64 * 64 >> 7, 0,
+                64 * 64 >> 7, 0, iv, 0, 64 * 64 >> 7, 0, 64 * 64 >> 7, 0}));
+    for (int i = 0; i < 40; ++i) block(128);                       // the last ring dies down
+    CHECK(send({0x37, 0x51, (uint8_t)slot, 0, 60, 100, 0, 0, 0, 3}));
+    float pk = 0.0f;
+    bool ok = true;
+    for (int i = 0; i < 110; ++i) {
+      if (stem) for (int f = 0; f < 128; ++f) g_in[2][f] = i == 0 && f < 48 ? (f & 1 ? 0.8f : -0.8f) : 0.0f;
+      block(128);
+      for (int f = 0; f < 128; ++f) ok = ok && std::isfinite(g_o[11][f]);
+      pk = std::fmax(pk, peak_of(11, 0, 128));
+    }
+    memset(g_in, 0, sizeof g_in);
+    CHECK(ok && pk < 1.01f);
+    return ok ? pk : -1.0f;
+  };
+  float p[3][3];
+  for (int e = 0; e < 3; ++e) {
+    p[e][0] = run(e, 0, false);                                      // INT
+    p[e][1] = run(e, 2, false);                                      // NOISE
+    p[e][2] = run(e, 3, true);                                       // BD's stem (the route gives it the block's input)
+    printf("test_code: DAISYSP %s: INT %.3f NOISE %.3f BD %.3f\n", e == 0 ? "MODAL" : e == 1 ? "STRING" : "RESON",
+           p[e][0], p[e][1], p[e][2]);
+    CHECK(p[e][0] > 0.01f && p[e][1] > 0.01f);
+  }
+  // BD's stem reaches the block only once routed: route it, and every model rings from it
+  CHECK(rt(53, 0x51, 2, route::slot_chan(slot, 0), 8192) >= 0);
+  settle();
+  for (int e = 0; e < 3; ++e) {
+    float pk = run(e, 3, true);
+    printf("test_code: DAISYSP %s from BD's stem: %.3f\n", e == 0 ? "MODAL" : e == 1 ? "STRING" : "RESON", pk);
+    CHECK(pk > 0.01f && p[e][2] < 1e-4f);
+  }
+  // page 2 (params 8..10: XTN XDC XMX): NOISE into RESON, dark and long, the burst mixed in: finite, louder with XMX
+  {
+    CHECK(send({0x38, 0x51, (uint8_t)slot, 8, 3, 0, 0, 127, 0, 0, 0}));
+    float plain = run(2, 2, false);
+    CHECK(send({0x38, 0x51, (uint8_t)slot, 10, 1, 127, 0}));
+    float mixed = run(2, 2, false);
+    printf("test_code: DAISYSP page 2: dark long NOISE %.3f, burst mixed in %.3f\n", plain, mixed);
+    CHECK(plain > 1e-3f && plain < 4.0f && mixed > plain && mixed < 4.0f);
+    CHECK(send({0x38, 0x51, (uint8_t)slot, 8, 3, 127, 0, 64, 0, 0, 0}));
+  }
+  printf("test_code: DAISYSP loaded, placed, trigged (%zu bytes)\n", vb.size());
 }
 #endif
 
@@ -574,9 +657,8 @@ int main() {
   while ((k = fread(buf, 1, sizeof buf, f)) > 0) tg.insert(tg.end(), buf, buf + k);
   fclose(f);
   test_tgain(tg);
-  // The voice blob needs core/dsp's TRIG (37) / PARAM (38) ops, which come with the voice-graphs port (after S8e);
-  // until then SCX_VOICE is not run. That port sets kVoiceOps.
-  constexpr bool kVoiceOps = false;
+  // The voice blob needs core/dsp's TRIG (37) / PARAM (38) ops: in since the voice-graphs port (S8f).
+  constexpr bool kVoiceOps = true;
   if (const char* vp = getenv("SCX_VOICE"); vp && kVoiceOps) {
     FILE* g = fopen(vp, "rb");
     CHECK(g);
@@ -587,6 +669,16 @@ int main() {
   } else {
     printf(kVoiceOps ? "test_code: no voice blob (SCX_VOICE=<plaits.scx> runs one)\n"
                      : "test_code: voice blob not run (needs TRIG / PARAM, voice-graphs port)\n");
+  }
+  if (const char* dp = getenv("SCX_DAISYSP")) {
+    FILE* g = fopen(dp, "rb");
+    CHECK(g);
+    Bytes db;
+    while (g && (k = fread(buf, 1, sizeof buf, g)) > 0) db.insert(db.end(), buf, buf + k);
+    if (g) fclose(g);
+    test_daisysp_blob(db);
+  } else {
+    printf("test_code: no DAISYSP blob (SCX_DAISYSP=<daisysp.scx> runs it)\n");
   }
 #else
   printf("test_code: blob code not run (not AArch64; make -C core test-aarch64 runs it)\n");
