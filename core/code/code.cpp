@@ -119,7 +119,7 @@ struct Blob {
   dsp::ParamInfo params[SCX_PARAMS_MAX];
   dsp::BlockInfo info;
   char name[SCX_NAME_MAX + 1];
-  int owner;                  // this session's offerer; -1 none
+  int owner[2];               // each box's offerer this session (an owner key), -1 none: one load, shared by both boxes
   bool dropping;
   // crash marks: 1 armed at load (disarm at armed_at + 1 s), 2 waiting for the first PLACE, 3 armed at the first
   // PLACE (disarm at armed_at + 1 s), 0 done
@@ -127,6 +127,21 @@ struct Blob {
   uint32_t armed_at;
 };
 Blob s_blob[kBlobs];
+
+// owners (S8 gap 4): one a box. A blob both boxes offered is loaded once and PLACEd by either box's owner; it is
+// unloaded (DROP) or evictable (HELLO) only once neither box holds it. Within one box a second owner byte still clashes.
+bool owned(const Blob& b) { return b.owner[0] >= 0 || b.owner[1] >= 0; }
+bool clashes(const Blob& b, int key) { const int o = b.owner[kv::owner_box(key)]; return o >= 0 && o != key; }
+void sync_owner(Blob& b) {   // the library entry's PLACE rights: the owners, or nobody
+  const int a = b.owner[0], c = b.owner[1];
+  b.info.owner = a >= 0 ? a : c >= 0 ? c : -2;
+  b.info.owner2 = a >= 0 && c >= 0 ? c : -2;
+}
+void take(Blob& b, int key) {
+  b.owner[kv::owner_box(key)] = key;
+  b.dropping = false;
+  sync_owner(b);
+}
 
 // what the card core read and checked, handed over in one of the two buffers
 struct Ready { uint8_t seq, owner; uint8_t hash[32]; uint32_t size; int buf; };
@@ -213,7 +228,7 @@ int alloc_units(uint32_t n, int blob) {
 // unloads blobs nobody offered this session and no slot holds, oldest-loaded order not tracked: lowest index first
 bool evict_one() {
   for (int i = 0; i < kBlobs; ++i)
-    if (s_blob[i].used && s_blob[i].owner < 0 && !dsp::users(&s_blob[i].info)) { unload(i); return true; }
+    if (s_blob[i].used && !owned(s_blob[i]) && !dsp::users(&s_blob[i].info)) { unload(i); return true; }
   return false;
 }
 
@@ -239,8 +254,8 @@ void load_ready(const Ready& r) {
   if (have >= 0) {   // loaded meanwhile (two offers of one blob)
     request(kDisarm, r.hash);
     Blob& b = s_blob[have];
-    if (b.owner >= 0 && b.owner != r.owner) { refuse_ctl(r.seq, r.owner, kClash); return; }
-    b.owner = r.owner, b.info.owner = r.owner, b.dropping = false;
+    if (clashes(b, r.owner)) { refuse_ctl(r.seq, r.owner, kClash); return; }
+    take(b, r.owner);   // the other box's load shared
     answer_loaded(r.seq, r.owner, b.name);
     return;
   }
@@ -254,7 +269,8 @@ void load_ready(const Ready& r) {
   int other = find_name(name);
   if (other >= 0) {   // an older version: replaced when it is free and nobody else offered it
     const Blob& o = s_blob[other];
-    if ((o.owner >= 0 && o.owner != r.owner) || dsp::users(&o.info)) { no(kClash); return; }
+    const int ob = 1 - kv::owner_box(r.owner);
+    if (clashes(o, r.owner) || o.owner[ob] >= 0 || dsp::users(&o.info)) { no(kClash); return; }
     unload(other);
   }
   int i = 0;
@@ -273,7 +289,8 @@ void load_ready(const Ready& r) {
   b.first = (uint32_t)first, b.units = units;
   b.mem = s_arena + (size_t)first * kUnit;
   memcpy(b.name, name, sizeof b.name);
-  b.owner = r.owner;
+  b.owner[0] = b.owner[1] = -1;
+  b.owner[kv::owner_box(r.owner)] = r.owner;
   auto fail = [&](int code) {
     protect(b.mem, (size_t)units * kUnit, kProtRW);
     for (uint32_t u = b.first; u < b.first + units; ++u) s_unit_used[u] = 0;
@@ -306,7 +323,7 @@ void load_ready(const Ready& r) {
   b.info.bytes = dsp::kSlotBytes;
   b.info.make = make_proc;
   b.info.ctx = &b;
-  b.info.owner = r.owner;
+  sync_owner(b);
   if (!dsp::add_block(&b.info)) { fail(kClash); return; }
   b.arm = 1;
   b.armed_at = now_ms();
@@ -672,8 +689,8 @@ int from_host(int box, const uint8_t* m, int n) {
       Blob& bl = s_blob[i];
       char name[SCX_NAME_MAX + 1];
       if (!name_from(b + 44, name) || strcmp(name, bl.name)) { refuse_ctl(b[0], own, kBad); return 0; }
-      if (bl.owner >= 0 && bl.owner != own) { refuse_ctl(b[0], own, kClash); return 0; }
-      bl.owner = own, bl.info.owner = own, bl.dropping = false;
+      if (clashes(bl, own)) { refuse_ctl(b[0], own, kClash); return 0; }
+      take(bl, own);   // loaded already (by this box or the other): shared, no second load
       request(kTouch, hash);   // its last-offered time on the card
       ++s_st.fast;
       answer_loaded(b[0], own, bl.name);
@@ -687,11 +704,12 @@ int from_host(int box, const uint8_t* m, int n) {
       char name[SCX_NAME_MAX + 1];
       if (bn != 9 || !name_from(b + 1, name)) { ++s_st.ops_bad; return -1; }
       int i = find_name(name);
-      if (i < 0 || s_blob[i].owner != kv::owner_key(box, b[0])) { ++s_st.ops_bad; return 0; }
+      if (i < 0 || s_blob[i].owner[box & 1] != kv::owner_key(box, b[0])) { ++s_st.ops_bad; return 0; }
       ++s_st.drops;
-      s_blob[i].dropping = true;
-      s_blob[i].owner = -1;
-      s_blob[i].info.owner = -2;   // nobody may PLACE it now
+      Blob& bl = s_blob[i];
+      bl.owner[box & 1] = -1;   // this box lets go; the other box's owner keeps it loaded and PLACEable
+      sync_owner(bl);           // (this box's slots that hold it run on until freed)
+      if (!owned(bl)) bl.dropping = true;   // nobody may PLACE it now; unloaded once no slot holds it
       poll();
       return 0;
     }
@@ -701,7 +719,7 @@ int from_host(int box, const uint8_t* m, int n) {
 
 void hello(int box) {   // that box's owners only: the other box's blobs stay PLACEable by their owner (S8)
   for (Blob& b : s_blob)
-    if (b.used && b.owner >= 0 && kv::owner_box(b.owner) == (box & 1)) b.owner = -1, b.info.owner = -2;
+    if (b.used && b.owner[box & 1] >= 0) b.owner[box & 1] = -1, sync_owner(b);
 }
 
 void poll() {
@@ -793,7 +811,7 @@ bool blob(int i, BlobView* v) {
   for (const Blob& b : s_blob) {
     if (!b.used) continue;
     if (i-- == 0) {
-      *v = BlobView{b.name, b.hash, b.owner, dsp::users(&b.info), mem_bytes(b.h)};
+      *v = BlobView{b.name, b.hash, b.owner[0], b.owner[1], dsp::users(&b.info), mem_bytes(b.h)};
       return true;
     }
   }
