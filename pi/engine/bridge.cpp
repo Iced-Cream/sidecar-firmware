@@ -47,6 +47,7 @@ static bool control_core() { return !rytm_render_core || rytm_render_core() == 3
 
 static void name_changed(const char* name, uint32_t id);
 static void pi_status_items(core::pistatus::Tlv& t);
+static int slot_link(int s);
 static bool s_card;
 static const core::code::Board* s_code_board;
 void set_code_board(const core::code::Board* b) { s_code_board = b; }
@@ -66,6 +67,7 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   core::screen::attach();     // the screen stack's 51 ops 18..1B (S8h)
   core::pistatus::attach();   // the status reply, 51 1C (S8h)
   core::pistatus::set_provider(core::pistatus::kPi, pi_status_items);
+  core::pistatus::set_link_kind(slot_link);   // each box's link in its reply's head (core 0's view, once a second)
   // the DSP library's slots (core/dsp): one arena from the heap at boot, a fixed MB per slot, so PLACE never allocates
   const size_t n = core::dsp::kArenaSlots * core::dsp::kSlotBytes;   // every box's slots (S8d)
   uint8_t* a = new uint8_t[n + 64];
@@ -140,6 +142,7 @@ static void pi_status_items(core::pistatus::Tlv& t) {
   }
   t.num(core::pistatus::kUptime, core::now_ms() / 1000);
 }
+static int slot_link(int s) { return g_pistatus_have && s >= 0 && s < 2 ? g_pistatus.link[s] : -1; }
 // The Pi-attached display's panel (core 0 at boot -> the control core)
 namespace {
 struct PanelMsg { int w, h; PanelPut put; void* ctx; TouchTake take; };
