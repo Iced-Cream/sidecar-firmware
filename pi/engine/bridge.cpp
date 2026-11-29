@@ -53,6 +53,12 @@ bool begin(void (*to_host)(const uint8_t*, int)) {
   s_card = core::gen::begin();
   core::kv::link::attach_generic();   // 51 STORE records (the card core) and the Pi-side locks (core/kv, core/locks)
   core::kv::link::on_name(name_changed);
+  // a box's 19 / 1A with the Pi display flag (S8h ops, S8k): its registered client opened / closed there, as that box's
+  core::screen::set_pi_display([](const core::screen::Client* c, bool open) {
+    int slot = core::device::cur().index;
+    if (open) core::pidisplay::push(slot, c);
+    else core::pidisplay::close(slot, c);
+  });
   core::screen::attach();     // the screen stack's 51 ops 18..1B (S8h)
   core::pistatus::attach();   // the status reply, 51 1C (S8h)
   core::pistatus::set_provider(core::pistatus::kPi, pi_status_items);

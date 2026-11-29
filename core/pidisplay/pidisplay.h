@@ -9,10 +9,8 @@
 //   - the entry below keeps its state and gets no draw or key calls while covered;
 //   - close removes the entry wherever it is; closing the top shows the one below again with a whole frame; an empty stack
 //     shows the idle frame;
-//   - callbacks as S8h's Pi side gives them (core/screen on g2b-s8h-screen-stack): opened (true) when an entry is new,
-//     opened (false) when it leaves; nothing when covered or shown again. S8h adds Client::shown (bool): once it is on
-//     generic-two-box, a covered top gets shown (false) and a top shown again shown (true) here too (one line each in
-//     push / close);
+//   - callbacks as S8h's Pi side gives them (core/screen): opened (true) when an entry is new, then shown (true); the
+//     covered top shown (false); a top shown again shown (true); opened (false) when an entry leaves;
 //   - any client may open itself (Q3: allowed; documentation recommends a box mod opens Pi pages from the box);
 //   - Pi-wide popups (the pairing code) draw over the top entry and do not enter the stack; the top redraws after them.
 // An entry is (slot, client): slot 0/1 a box's client, kPiWide a client of the Pi's own. As S8h decided, a client is one

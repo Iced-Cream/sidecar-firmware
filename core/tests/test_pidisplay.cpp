@@ -69,6 +69,7 @@ struct Rec {
   const char* name;
   int mx, my;
   int draws, opens, closes, keys_down, keys_up, last_key;
+  int shows, hides;
 };
 Rec g_rec[12];
 screen::Client g_cl[12];
@@ -86,11 +87,12 @@ template <int I> void key_i(int code, bool down) {
   if (down && code == 0x44 && g_on_yes) g_on_yes(I);
 }
 template <int I> void opened_i(bool on, int) { (on ? g_rec[I].opens : g_rec[I].closes)++; }
+template <int I> void shown_i(bool on) { (on ? g_rec[I].shows : g_rec[I].hides)++; }
 template <int I> void setup_one() {
   static char nm[8];
   snprintf(nm, sizeof nm, "PAGE %d", I);
-  g_rec[I] = Rec{nm, 10 + I, 40, 0, 0, 0, 0, 0, -1};
-  g_cl[I] = screen::Client{nm, draw_i<I>, key_i<I>, nullptr, opened_i<I>, nullptr};
+  g_rec[I] = Rec{nm, 10 + I, 40, 0, 0, 0, 0, 0, -1, 0, 0};
+  g_cl[I] = screen::Client{nm, draw_i<I>, key_i<I>, nullptr, opened_i<I>, nullptr, shown_i<I>};
 }
 template <int... I> void setup_all(std::integer_sequence<int, I...>) { (setup_one<I>(), ...); }
 void setup() { setup_all(std::make_integer_sequence<int, 12>{}); }
@@ -215,6 +217,48 @@ int main() {
   CHECK(pd::close(0, A) && pd::depth() == 0 && g_rec[0].closes == 2 && !pd::top());   // (its slot 1 entry closed once before)
   run(30);
   CHECK(canvas_px(0, 8) == pd::kInk && canvas_px(10, 40) == pd::kPaper);
+
+  // ---- shown (): on top, covered, on top again (S8h's Pi side)
+  fresh();
+  pd::push(0, A);
+  CHECK(g_rec[0].opens == 1 && g_rec[0].shows == 1 && g_rec[0].hides == 0);
+  pd::push(1, B);
+  CHECK(g_rec[0].hides == 1 && g_rec[1].opens == 1 && g_rec[1].shows == 1);
+  pd::push(0, A);   // back on top: shown, not opened
+  CHECK(g_rec[0].opens == 1 && g_rec[0].shows == 2 && g_rec[1].hides == 1);
+  pd::push(0, A);   // already on top: nothing
+  CHECK(g_rec[0].shows == 2);
+  pd::close(0, A);  // the top leaves: B shown again
+  CHECK(g_rec[0].closes == 1 && g_rec[1].shows == 2 && g_rec[1].opens == 1);
+  pd::push(pd::kPiWide, C);
+  pd::close(1, B);  // a covered entry leaves: the top is not told anything
+  CHECK(g_rec[2].shows == 1 && g_rec[1].closes == 1);
+
+  // ---- the box's 19 / 1A with the Pi display flag (core/screen -> core/pidisplay through set_pi_display)
+  fresh();
+  {
+    static int hook_open, hook_close;
+    hook_open = hook_close = 0;
+    screen::set_pi_display([](const screen::Client* c, bool open) {
+      (open ? hook_open : hook_close)++;
+      if (open) pd::push(1, c); else pd::close(1, c);
+    });
+    int id = screen::register_client(B);
+    CHECK(id >= 0);
+    uint8_t open_m[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x19, (uint8_t)id, screen::kOnPiDisplay, 0xF7};
+    uint8_t close_m[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x1A, (uint8_t)id, screen::kOnPiDisplay, 0xF7};
+    uint8_t none_m[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x19, 0x7F, screen::kOnPiDisplay, 0xF7};
+    uint32_t counted = screen::stack_stats().pi_display;
+    CHECK(screen::store_op(open_m, sizeof open_m) && hook_open == 1 && pd::top() == B && pd::on_stack(1, B));
+    CHECK(screen::store_op(none_m, sizeof none_m) && hook_open == 1);   // 7F: no client, nothing opened
+    CHECK(screen::top() == screen::kNone);                              // the box's own stack untouched
+    CHECK(screen::store_op(close_m, sizeof close_m) && hook_close == 1 && pd::depth() == 0);
+    CHECK(screen::stack_stats().pi_display == counted + 3);
+    uint8_t unreg[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x19, 15, screen::kOnPiDisplay, 0xF7};
+    CHECK(screen::store_op(unreg, sizeof unreg) && hook_open == 1);     // not registered: nothing
+    screen::set_pi_display(nullptr);
+    screen::unregister_client(B);
+  }
 
   // ---- CLOSE: the top closed, the one below shown again with a whole frame
   fresh();

@@ -73,6 +73,23 @@ int main() {
   CHECK(!strcmp(core::pidisplay::slot_name(0), "") && core::pidisplay::depth() == 0);
   CHECK(core::pidisplay::push(0, &c));
 
+  // a box's 19 with the Pi display flag, through bridge::sysex: its registered client opens on the display as slot 0's
+  {
+    static const core::screen::Client d = {"D", draw, key, nullptr, nullptr, nullptr, nullptr};
+    int id = core::screen::register_client(&d);
+    CHECK(id >= 0);
+    core::pidisplay::clear();
+    const uint8_t m[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x19, (uint8_t)id, core::screen::kOnPiDisplay, 0xF7};
+    bridge::sysex(m, sizeof m);
+    int slot = -9;
+    CHECK(core::pidisplay::top(&slot) == &d && slot == 0);
+    const uint8_t mc[] = {0xF0, 0x7D, 0x52, 0x54, 0x51, 1, 0x1A, (uint8_t)id, core::screen::kOnPiDisplay, 0xF7};
+    bridge::sysex(mc, sizeof mc);
+    CHECK(core::pidisplay::depth() == 0);
+    core::screen::unregister_client(&d);
+    CHECK(core::pidisplay::push(0, &c));
+  }
+
   // the pairing code on the display too (the Rytm has said no hello: bridge::pair_popup is false for the box)
   CHECK(!bridge::pair_popup("1234 5678"));
   CHECK(core::pidisplay::popup_up());

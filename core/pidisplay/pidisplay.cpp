@@ -184,8 +184,8 @@ int find(int slot, const screen::Client* c) {
     if (s.e[i].c == c && s.e[i].slot == slot) return i;
   return -1;
 }
-// the top changed: a whole frame (opened (true) only when an entry is new: S8h's Pi side gives a client that comes on
-// top again shown (true) instead, which Client gets with S8h; see pidisplay.h)
+// the top changed: a whole frame (callbacks as S8h's Pi side: opened (true) when an entry is new, shown (true) on top,
+// shown (false) covered)
 void became_top() { s.shown_valid = false, s.dirty = true; }
 }  // namespace
 
@@ -213,11 +213,14 @@ bool push(int slot, const screen::Client* c) {
     --s.n;
   }
   bool fresh = i < 0;
+  const screen::Client* covered = s.n ? s.e[s.n - 1].c : nullptr;
   if (!s.n) s.bar_dirty = true;
   s.e[s.n++] = Entry{slot, c};
   s.st.pushes++;
   became_top();
+  if (covered && covered->shown) covered->shown(false);
   if (fresh && c->opened) c->opened(true, 0);
+  if (c->shown) c->shown(true);
   return true;
 }
 bool close(int slot, const screen::Client* c) {
@@ -230,7 +233,11 @@ bool close(int slot, const screen::Client* c) {
   if (s.press_c == c && s.press_slot == slot) s.press_c = nullptr;
   if (!s.n) s.bar_dirty = true;
   if (c->opened) c->opened(false, 0);
-  if (was_top) became_top();
+  if (was_top) {
+    became_top();
+    const screen::Client* t = s.n ? s.e[s.n - 1].c : nullptr;
+    if (t && t->shown) t->shown(true);
+  }
   return true;
 }
 bool close_top() { return s.n ? close(s.e[s.n - 1].slot, s.e[s.n - 1].c) : false; }

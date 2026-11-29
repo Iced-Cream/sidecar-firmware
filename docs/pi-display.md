@@ -30,8 +30,8 @@ The rules are the box stacks' (the S8h screen stack design, section 2), held on 
 - Every request goes on top; a client already on the stack moves to the top. At most 8 entries.
 - A covered entry keeps its state and gets no draw or key calls.
 - Close removes an entry wherever it is. Closing the top shows the one below again with a whole frame.
-- Callbacks as S8h's Pi side gives them: `opened (true)` when an entry is new, `opened (false)` when it leaves; S8h's
-  `Client::shown` (covered / shown again) is called here once S8h is on `generic-two-box`.
+- Callbacks as S8h's Pi side gives them: `opened (true)` when an entry is new, then `shown (true)`; the covered top
+  `shown (false)`; a top shown again `shown (true)`; `opened (false)` when an entry leaves.
 - Any client may open itself (S8h Q3); opening from the box is recommended.
 - Per box (S2's slots): when a box leaves its slot, or another box takes it, that slot's pages are closed on the display
   (its clients answer to that box's keys and link); the Pi's own pages stay. Slot 0 is named while a Rytm is there (its
@@ -39,8 +39,11 @@ The rules are the box stacks' (the S8h screen stack design, section 2), held on 
 - An entry is (slot, client). As S8h decided, a client uses one `Client` struct per slot or target (a client for both
   boxes, or for a box and this display, registers two), so its callbacks know which one is meant.
 
-What opens a page on the display (a box mod's request over the host link, a Pi client's own request) is not wired yet:
-it comes with S8h's client registry and ops (18-1C / 58-5C). Until then `pidisplay::push` / `close` are the API.
+**Opening a page here** (decided 2026-11-28): a box mod asks for it from the box, with the Pi display flag on S8h's
+ops: `51 01 19 <id> 01` opens client `<id>` (registered with `core/screen`) on the Pi display, `51 01 1A <id> 01` closes it
+there; the box's own stack is left alone (sidecar-core `sc_screen_pi_display (id, open)`). The entry's slot is the box the
+message came from. `core/screen::set_pi_display` hands these to `core/pidisplay` (bridge.cpp). A Pi client's own 5A still
+opens on its box's screen only.
 
 ## Driver (`pi/engine/pi_display.cpp`)
 
