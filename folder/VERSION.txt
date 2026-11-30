@@ -1,7 +1,7 @@
-# testbuild-ls7-0720016-ramdisk (2026-11-30): test build for the LS7 SIDECHAIN re-listen. Not a default.
+# testbuild-ls7-4eb294a-ramdisk (2026-11-30): test build for the LS7 SIDECHAIN re-listen. Not a default.
 # = testbuild-ls3-03a1959-ramdisk with only kernel8-rpi4.img and boot.img's engine.img replaced.
-- sidecar-firmware fork branch test-drone-hold @ 0720016 = 03a1959 + test hook maingain=N (f53bd3a; 0720016: the trim after the -12 dBFS limit, clamped at full scale). Clean tree, cloud build (xpack gcc 13.3.1), image string "0.5.2 (0720016)".
-- kernel sha256 def0682e68dbf1a9e755bc3415188964ce54e2c4135a24d6fd7747456483a84e
-- engine.img sha256 5befbcd2b295685def25b56d393afe91115e02220222d7faa95d530c79f23f61, written into LS3's boot.img (6d8014f1) with mcopy -o; every other file unchanged.
-- boot.img sha256 9832bec94b56cf53deca901e40391b70128a953d55dd937411f3321f6d1008ec
+- sidecar-firmware fork branch test-drone-hold @ 4eb294a = 03a1959 + test hook maingain=N (f53bd3a; 0720016: the trim after the -12 dBFS limit, clamped at full scale; 4eb294a: its log line shows the value). Clean tree, cloud build (xpack gcc 13.3.1), image string "0.5.2 (4eb294a)".
+- kernel sha256 9371464c090a9265fc9a0551c05d108a2124dabe16bbf062ff52d890d31a6c46
+- engine.img sha256 a4c8fb51a3556308f2751a8aa68909886c90168d1ca17c86aac93c09cab414ec, written into LS3's boot.img (6d8014f1) with mcopy -o; every other file unchanged.
+- boot.img sha256 dfc746bc3357cc54d89ee14a444a631a7538d49b46279313d03fd2762e6b22b8
 - cmdline (unchanged): sdport=0 usbmidi=os:on usbreboot=1 usb=mirror mirror=a4 mirrorhold=60 relaydelay=10 oboutlead=4 socmaxtemp=78 paircode=0
