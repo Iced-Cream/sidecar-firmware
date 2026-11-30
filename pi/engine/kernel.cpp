@@ -1051,7 +1051,9 @@ void CKernel::UpdateMIDI (void)
 		CString Name;
 		Name.Format ("umidi%u", n);
 		CDevice *p = CDeviceNameService::Get ()->GetDevice (Name, FALSE);
-		if (p == 0 || p == m_pMIDI || (m_pGadget != 0 && m_pGadget->IsMIDIDevice (p))) continue;
+		// link1's box stays link1's when the host link's box goes (its handler is in place: a second RegisterPacketHandler
+		// is Circle's usbmidi.cpp assert, the kernel stopped when slot 0's box was unplugged; S9, 2026-11-30)
+		if (p == 0 || p == m_pMIDI || p == s_pHelloBox || (m_pGadget != 0 && m_pGadget->IsMIDIDevice (p))) continue;
 		boolean bKnown = FALSE;
 		for (unsigned i = 0; i < MaxKeyboards; i++) bKnown |= s_pKeyboard[i] == p;
 		if (bKnown) continue;
@@ -1062,7 +1064,9 @@ void CKernel::UpdateMIDI (void)
 		boolean bRytmStreams = FALSE;
 		for (unsigned k = 0; k < CObUsb::Slots; k++)
 			bRytmStreams |= CObUsb::Box (k) != 0 && CObUsb::Box (k)->Audio () == &core::out::kRytmMk2;
-		if (Box == UsbBoxHello && m_pMIDI == 0 && s_pHelloBox == 0 && !bRytmStreams) Box = UsbBoxHost;
+		// With link1 taken and no host link (slot 0's box left and comes back), the A4 is the host link whatever streams (the
+		// streaming Rytm is link1's box): it would otherwise wait for link1's box to go (S9, 2026-11-30)
+		if (Box == UsbBoxHello && m_pMIDI == 0 && (s_pHelloBox != 0 || !bRytmStreams)) Box = UsbBoxHost;
 		if (Box == UsbBoxHello || (Box == UsbBoxHost && m_pMIDI != 0))	// an A4, or a second box beside the host link's
 		{
 			if (s_pHelloBox != 0) continue;			// one second box at a time: another waits for that one to go
