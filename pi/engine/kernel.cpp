@@ -499,13 +499,15 @@ void CKernel::WebStatus (CString *pOut, void *pParam)
 		pOut->Append (s);
 	}
 	// usb=mirror with two boxes (mirror_assign.h): prefer (cmdline mirror=), first (mirrorfirst=: the route filled first),
-	// the box USB-C shows and the one the Teensy relay shows ("none": none chosen yet / not there), and whether a relay is up
+	// the box USB-C shows and the one the Teensy relay shows ("none": none chosen yet / not there), whether a relay is up and
+	// whether it shows a box (relayShows: the mirror mode only; in the class mode a linked relay shows nothing),
 	// and midiSlots: the slot of the host link's box and of link1's (-1 none), which the MIDI routes follow (attach order)
-	s.Format (",\"mirror\":{\"prefer\":\"%s\",\"first\":\"%s\",\"usbc\":\"%s\",\"relay\":\"%s\",\"relayUp\":%s,\"midiSlots\":[%d,%d]}",
+	s.Format (",\"mirror\":{\"prefer\":\"%s\",\"first\":\"%s\",\"usbc\":\"%s\",\"relay\":\"%s\",\"relayUp\":%s,\"relayShows\":%s,\"midiSlots\":[%d,%d]}",
 		  mirror_assign::prefer_name (CObUsb::MirrorPrefer ()), CObUsb::MirrorRelayFirst () ? "relay" : "usbc",
 		  CObUsb::UsbcSlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::UsbcSlot ()) != 0 ? CObUsb::SlotName (CObUsb::UsbcSlot ()) : "none",
 		  CObUsb::RelaySlot () >= 0 && CObUsb::Box ((unsigned) CObUsb::RelaySlot ()) != 0 ? CObUsb::SlotName (CObUsb::RelaySlot ()) : "none",
-		  CTeensyTarget::Relaying () ? "true" : "false", CObUsb::MidiSlot (0), CObUsb::MidiSlot (1));
+		  CTeensyTarget::Relaying () ? "true" : "false", CTeensyTarget::ShowsBoxes () ? "true" : "false",
+		  CObUsb::MidiSlot (0), CObUsb::MidiSlot (1));
 	pOut->Append (s);
 	// the attach gate (attach_gate.h, obgate=): per slot whether its box is held from the computer now, its holds, late
 	// shows, re-enumerations and the last hold's length since boot; the stream restarts since boot (all boxes)
@@ -1452,7 +1454,7 @@ void CKernel::Run (void)
 		CObUsb::SetMidiDevices (m_pMIDI, link1::Device ());	// which slot's box each MIDI transport is (attach order)
 		// link1's box's USB MIDI to the computer of whichever port shows it, in whichever slot: USB-C (GadgetTap above) or the relay
 		link1::SetTap (CObUsb::UsbcShowsLink1 () ? GadgetTap
-			       : CObUsb::RelayShowsLink1 () && CTeensyTarget::Relaying () ? CTeensyTarget::MidiTap : 0);
+			       : CObUsb::RelayShowsLink1 () && CTeensyTarget::ShowsBoxes () ? CTeensyTarget::MidiTap : 0);
 		UpdateUsbPair ();			// the two-box device follows the boxes (S8c, Q1 keep the last pair)
 		if (m_pSidecar != 0 && m_pSidecar->TwoBox () && !m_pSidecar->Mirror ())	// the computer's MIDI for link1's box (its cable)
 		{

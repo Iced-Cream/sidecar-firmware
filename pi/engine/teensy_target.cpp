@@ -897,9 +897,17 @@ void CTeensyTarget::QueueToPc (const u8 *pEventPacket)
 	FlushMidiIn ();
 }
 
+// the relay shows a box only with the mirror opt-in (Mirror): in the class mode (usb=sidecar) it shows nothing, also while
+// started and linked, and the route it would have (RelaySlot) takes neither box's MIDI. Without this, a relay route on the
+// host link's box took the USB merge's computer source from the two-box device's cable (T569: from computer 5, to boxes 0)
+boolean CTeensyTarget::ShowsBoxes (void)
+{
+	return Relaying () && s_pThis->Mirror ();
+}
+
 boolean CTeensyTarget::ShowsRytm (void)
 {
-	return Relaying () && CObUsb::RelayShowsHostLink ();
+	return ShowsBoxes () && CObUsb::RelayShowsHostLink ();
 }
 
 void CTeensyTarget::RytmTap (const u8 *pEventPacket)
