@@ -398,7 +398,9 @@ slot (`rytm_at`): another box's project name only names its project, in its own 
 
 What the second box does not have yet, or has differently:
 
-- **The web's bus meters and spectrum strip** show the base box's send FX (`/status` `slotFx` has both slots' counters).
+- **The web's meters and spectrum strip** are either box's (gap 3): `levels` and `spectrum` take a `box` in their
+  `sub` (`docs/web-ws.md`, "Which box"), the base box's without one. The remote UI's SCOPE, its meters and the touchscreen's
+  SCOPE and VOICE scope are each box's own: one input tap per slot, fed by that box's own IN stream (`core/ui/extra.h`).
   The recorder, its meters and `stereo=measure` are either box's (decided 2026-11-26: the recorder takes the box whose
   PLAY started the take; `box=S:stereo=measure` measures that box's own stage and MAIN IN).
 - **Sequencer on slot 1:** a lock's base for P1..P16 is 64 (the box's knob value is not known here); no SEED MOD source; no

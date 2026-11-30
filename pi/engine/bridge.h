@@ -122,6 +122,12 @@ void midim_realtime(int slot, uint8_t status);                      // box slot'
 // (core::engine_realtime_link: its LFOs, its send FX's STUTTER grid); the slot, -1 none. The control core.
 int realtime_link(int t, uint8_t status, uint16_t spp);
 int base_slot();                                                    // the base box's slot (core::device::g_base)
+// A reader's box selector (the web's "levels" / "spectrum" box, docs/web-ws.md): S as box=S: takes it (0, 1, rytm / a4 / dt,
+// rytm2, a UID), "" the base box. Its slot now, -1 no such box attached. Any core (box_prefix reads only the slots' atomics).
+int box_slot(const char* sel);
+// The output stage slot's voices sound through now: 0 the base box's (g_Output), 1 the side stage (g_OutputSide,
+// side_out.h), -1 neither (no box there). Any core.
+int stage_of_slot(int slot);
 // The console's box selector (core/device/device.h box_prefix): "box=S:<command>" runs <command> through run(ctx, command)
 // inside slot S's Scope (S 0..1, or rytm / a4 / dt). False: no selector (p is the base box's, as ever). A selector naming
 // no box attached is logged and taken. The control core (CEngineCores::Command).
@@ -175,10 +181,11 @@ int lfo_json(char* out, int cap);
 const int kLfoJsonCap = 12288;   // the /status LFO buffer: core::lfo::kJsonCap (26 LFOs with their names; bridge.cpp checks)
 int poly_json(char* out, int cap);   // E0: "\"poly\":[..],\"inst\":{..},\"md\":{..}" - the seq tracks' poly configs, the instances (core/inst.h), the built-in MD's control-core cost (core/md/md.h)
 int seqx_json(char* out, int cap);   // seqtop: "\"seqx\":{..}" - the pattern's key / scale / seed, the seq tracks' seqtop settings
-// The remote UI's input tap (core/ui/extra.h: SCOPE's waveform, the meters): tap_on() while a page reads it, then each
-// IN block's frames (channel c of frame i at f[i * stride + c], the Rytm's 12 channels first) from the IN completion.
-bool tap_on();
-void tap_in(const int32_t* f, int n, int stride);
+// The remote UI's input tap (core/ui/extra.h: SCOPE's waveform, the meters), one per voice slot: tap_on(slot) while a
+// page of that slot's box reads it, then each IN block's frames of that slot's box (channel c of frame i at
+// f[i * stride + c], the box's 12 channels first) from its IN completion. Either box alike.
+bool tap_on(int slot);
+void tap_in(int slot, const int32_t* f, int n, int stride);
 // GRANULAR's live sources (core/granular/granular.h): gr_live_on() while a voice reads one, then each IN block's frames
 // (as tap_in's) from the IN completion into its capture ring
 bool gr_live_on();

@@ -3168,23 +3168,21 @@ void CKernel::Run (void)
 					sidecar_rec_set (&s_RecView);
 				}
 			}
-			{					// touch2: SCOPE, ~15 traces a second while it shows (the recorder's meters on then)
+			{					// touch2: SCOPE, ~15 traces a second while it shows (the shown box's tap and meters)
 				static bool s_bScopeWas;
 				static unsigned s_nScopeAt;
 				bool bScope = sidecar_scope_shown () != 0;
 				if (bScope != s_bScopeWas)
 				{
-					rec_pi::ScopeWant (s_bScopeWas = bScope);
+					s_bScopeWas = bScope;
 					if (!bScope) scope_pi::Leave ();
 				}
 				unsigned nNow = m_Timer.GetClockTicks ();
 				if (bScope && nNow - s_nScopeAt >= 66000)
 				{
 					static sidecar_scope_view_t s_ScopeView;
-					uint32_t pk[SSC_CH];
 					s_nScopeAt = nNow;
-					rec_pi::ScopePeaks (pk);
-					scope_pi::Fill (&s_ScopeView, sidecar_scope_source (), sidecar_scope_timebase (), pk);
+					scope_pi::Fill (&s_ScopeView, sidecar_scope_source (), sidecar_scope_timebase ());
 					sidecar_scope_set (&s_ScopeView);
 				}
 			}

@@ -372,7 +372,7 @@ int s_nRecWas;		// the recorder's state at the last poll: a take that ends selec
 // "USB:take_004"), read a step a loop pass (the
 // folder's listing, then one take's: its WAVs' sizes and the first one's header for the length), never while a take
 // records or closes (the card is the recorder's then); published whole when the last step is done.
-bool s_bUiWant, s_bScanWant, s_bScopeWant;	// the REC page / the SCOPE page shows (the meters on while either does)
+bool s_bUiWant, s_bScanWant;			// the REC page shows (the meters on while it does)
 int s_nScanStep = -1, s_nScanN;			// -1: idle; 0: the listing; 1..n: take n - 1
 char s_ScanTake[SRV_TAKES][rec::kTakeMax];
 srv_take_t s_ScanOut[SRV_TAKES];
@@ -1101,7 +1101,7 @@ void UiWant (bool bOn)
 {
 	if (bOn && !s_bUiWant) s_bScanWant = true;	// the takes read again on the way in
 	s_bUiWant = bOn;
-	g_Rec.set_meters (s_bUiWant || s_bScopeWant);
+	g_Rec.set_meters (s_bUiWant);
 }
 
 void UiFill (sidecar_rec_view_t *v)
@@ -1132,7 +1132,7 @@ void UiFill (sidecar_rec_view_t *v)
 	// by the track(s) that play it (core/voice_name.h: the Rytm's, or the box's own), never its number
 	static const char *const kIn[12] = {"MAIN L", "MAIN R", "BD", "SD", "RS/CP", "BT", "LT", "MT/HT", "CH/OH", "CY/CB", "IN L", "IN R"};
 	strcpy (v->name[rec::kMaster], "MASTER");
-	for (int i = 0; i < 12; i++) strncpy (v->name[rec::kIn + i], i >= 2 && i <= 9 ? core::ui::tap_source_name (i - 1) : kIn[i], sizeof v->name[0] - 1);
+	for (int i = 0; i < 12; i++) strncpy (v->name[rec::kIn + i], i >= 2 && i <= 9 ? core::ui::tap_source_name (i - 1, Slot ()) : kIn[i], sizeof v->name[0] - 1);
 	if (rec::fxin ()) strcpy (v->name[rec::kIn + 10], "FX L"), strcpy (v->name[rec::kIn + 11], "FX R");	// the Rytm's FX return
 	for (int i = 0; i < 8; i++) strncpy (v->name[rec::kVoice + i], core::voice_name (i), sizeof v->name[0] - 1);
 	strcpy (v->name[rec::kFx], "FX 1");
@@ -1157,19 +1157,6 @@ void UiFill (sidecar_rec_view_t *v)
 	v->ntakes = s_nTakes;
 	memcpy (v->takes, s_Takes, sizeof v->takes);
 	v->takes_gen = s_nTakesGen;
-}
-
-void ScopeWant (bool bOn)
-{
-	s_bScopeWant = bOn;
-	g_Rec.set_meters (s_bUiWant || s_bScopeWant);
-}
-
-void ScopePeaks (uint32_t *pPeaks)
-{
-	uint32_t pk[rec::kMeters];
-	g_Rec.meter_peaks (pk);
-	for (int i = 0; i < rec::kInChannels; i++) pPeaks[i] = pk[i];	// the IN channels: MAIN L R, the stems, IN L R
 }
 
 void CardSpace (unsigned *pFreeMB, unsigned *pTotalMB)

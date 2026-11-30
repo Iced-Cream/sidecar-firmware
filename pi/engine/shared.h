@@ -22,6 +22,7 @@ extern Output g_Output;
 extern Output g_OutputSide;
 // The output's peaks for each reader (the display's meters, the stats line, the web's "levels"; peak_fan.h): core 0 only
 extern peakfan::Fan g_PeakFan;
+extern peakfan::Fan g_PeakFanSide;	// g_OutputSide's (the side box's stage): only the web's "levels" reads it
 extern Spsc<uint8_t, 8192> g_MidiIn;
 extern Spsc<uint8_t, kMidiOutBytes> g_MidiOut;
 extern RecordReader<Spsc<uint8_t, kMidiOutBytes>> g_ToHost;	// g_MidiOut's only reader: every consumer takes whole records

@@ -231,6 +231,7 @@ static boolean FormValue (const char *pForm, const char *pName, char *pOut, unsi
 static CConsole *s_pConsole = 0;
 static FIL s_File;
 static char s_FilePath[fsweb::kPath + 8] = "";
+static char s_SpectrumBox[12] = "";	// the "spectrum" topic's box selector (bridge::box_slot; "" the base box): the last pick wins
 static boolean s_bFileOpen = FALSE;
 static void SdPath (char *pOut, const char *p) { if (!fsweb::volume_path (p, pOut, fsweb::kPath + 8)) strcpy (pOut, "SD:/?"); }
 static void FileClose (void)
@@ -605,18 +606,23 @@ size_t CWebServer::WsBuild (void *pParam, wsproto::Topic Topic, char *pOut, size
 	}
 	case wsproto::kLevels:
 	{
-		float Pk[8][2];
-		g_Output.TakeVoicePeaks (Pk);			// into every reader's share, then this connection's own
-		g_PeakFan.feed_voices (Pk);
-		g_PeakFan.feed_master (g_Output.TakePeak ());
-		float X[peakfan::Fan::kExtra];
-		g_Output.TakeTrkPeaks (X);			// each voice on its own track (only the web reads these)
-		sendfx_pi::TakeBusPeaks (bridge::base_slot (), X + 8);	// B1..B3: the base box's (whose voices g_Output carries)
-		g_PeakFan.feed_extra (X, 0, peakfan::Fan::kExtra);
+		// the sub's box (either slot alike; "" the base box): its own stage's voices, its own buses, its own MAIN
+		const int nBox = bridge::box_slot (pThis->m_WsLevelsBox), nStage = bridge::stage_of_slot (nBox);
+		float Pk[8][2] = {};
+		float X[peakfan::Fan::kExtra] = {};
+		if (nStage < 0) return wstopics::levels (Pk, X, X + 8, 0.0f, pOut, nMax, -1);	// no such box now: all 0
+		Output &Out = nStage == 0 ? g_Output : g_OutputSide;
+		peakfan::Fan &Fan = nStage == 0 ? g_PeakFan : g_PeakFanSide;
+		Out.TakeVoicePeaks (Pk);			// into every reader's share, then this connection's own
+		Fan.feed_voices (Pk);
+		Fan.feed_master (Out.TakePeak ());
+		Out.TakeTrkPeaks (X);				// each voice on its own track (only the web reads these)
+		sendfx_pi::TakeBusPeaks (nBox, X + 8);		// B1..B3: that box's (whose voices Out carries)
+		Fan.feed_extra (X, 0, peakfan::Fan::kExtra);
 		peakfan::Reader r = (peakfan::Reader) (peakfan::kWeb + pThis->m_nWsSlot);
-		g_PeakFan.take_voices (r, Pk);
-		g_PeakFan.take_extra (r, X);
-		return wstopics::levels (Pk, X, X + 8, g_PeakFan.take_master (r), pOut, nMax);
+		Fan.take_voices (r, Pk);
+		Fan.take_extra (r, X);
+		return wstopics::levels (Pk, X, X + 8, Fan.take_master (r), pOut, nMax, nBox);
 	}
 #if SIDECAR_SEQED
 	case wsproto::kSeq:
@@ -636,10 +642,11 @@ size_t CWebServer::WsBuild (void *pParam, wsproto::Topic Topic, char *pOut, size
 	{
 		u8 b[spectrum_pi::kBands];
 		int s;
+		spectrum_pi::SelectBox (bridge::box_slot (s_SpectrumBox));	// the picked box's slot now (it may have moved)
 		boolean bOn = spectrum_pi::Read (b, &s);	// (analysed when due, shared by the connections)
 		if (!bOn) memset (b, 0, sizeof b);
 		return wstopics::spectrum (bOn ? spectrum_pi::StripName (s) : 0, b, spectrum_pi::kBands, spectrum_pi::kLoHz,
-					   spectrum_pi::kHiHz, spectrum_pi::kFloorDb, pOut, nMax);
+					   spectrum_pi::kHiHz, spectrum_pi::kFloorDb, pOut, nMax, spectrum_pi::Box ());
 	}
 	case wsproto::kVoices:
 	{
@@ -703,6 +710,16 @@ bool CWebServer::WsStrip (void *pParam, const char *pName)
 	return true;
 }
 
+// a sub to "levels" or "spectrum" named its box (ws_session.h box_word checked it): levels' is this connection's,
+// spectrum's one for all readers (the last pick wins, as its strip). Resolved at each push (bridge::box_slot)
+bool CWebServer::WsBox (void *pParam, wsproto::Topic Topic, const char *pSel)
+{
+	char *pTo = Topic == wsproto::kLevels ? ((CWebServer *) pParam)->m_WsLevelsBox : s_SpectrumBox;
+	strncpy (pTo, pSel, sizeof s_SpectrumBox - 1);
+	pTo[sizeof s_SpectrumBox - 1] = 0;
+	return true;
+}
+
 // the topics this build serves (the sequencer's only with core/seq in the tree)
 static const unsigned WsTopics = 1u << wsproto::kLevels | 1u << wsproto::kLog | 1u << wsproto::kVoices | 1u << wsproto::kSpectrum
 #if SIDECAR_SEQED
@@ -749,9 +766,10 @@ boolean CWebServer::UpgradeConnection (const char *pPath, CSocket *pSocket)
 		s_bSlot[m_nWsSlot] = TRUE;
 		s_nWsTotal++;
 		CLogger::Get ()->Write (From, LogNotice, "ws: a client connected (%u open)", s_nWs);
-		static const ws_pi::TDevice Device = {0, WsToken, WsBuild, WsTopics, WsCommand, WsStillOn, SIDECAR_VERSION, CWebServer::Commands, WsStrip};
+		static const ws_pi::TDevice Device = {0, WsToken, WsBuild, WsTopics, WsCommand, WsStillOn, SIDECAR_VERSION, CWebServer::Commands, WsStrip, WsBox};
 		ws_pi::TDevice Dev = Device;
 		Dev.pParam = this;
+		m_WsLevelsBox[0] = 0;				// a new connection: the base box's levels until its sub names one
 		ws_pi::TStats St;
 		m_pSocketForWs = 0;
 		ws_pi::Serve (pSocket, Accept, Dev, &St);		// deletes pSocket

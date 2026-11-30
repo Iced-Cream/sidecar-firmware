@@ -310,6 +310,19 @@ void rytm_link(bool up) { core::midim::link_state(up); }
 void midim_realtime(int slot, uint8_t status) { if (status != 0xF2) core::midim::realtime(slot, status); }
 int realtime_link(int t, uint8_t status, uint16_t spp) { return core::engine_realtime_link(t, status, spp); }
 int base_slot() { return core::device::g_base ? core::device::g_base->index : 0; }
+int box_slot(const char* sel) {
+  if (!sel || !sel[0]) return core::out::g_base_slot;
+  char b[24];
+  sniprintf(b, sizeof b, "box=%s:-", sel);
+  const char* rest;
+  const int s = core::device::box_prefix(b, &rest);
+  return s >= 0 ? s : -1;
+}
+int stage_of_slot(int slot) {
+  if (slot < 0) return -1;
+  if (slot == core::device::side_slot()) return 1;
+  return slot == core::out::g_base_slot ? 0 : -1;
+}
 bool box_command(const char* p, void (*run)(void*, const char*), void* ctx) {
   const char* rest;
   const int s = core::device::box_prefix(p, &rest);
@@ -444,7 +457,7 @@ bool rui_play_take(int* toggle, int* channel, int* take, int* level) {
   *toggle = in.toggle, *channel = in.channel, *take = in.take, *level = in.level;
   return any;
 }
-bool tap_on() { return core::ui::tap_on(); }
+bool tap_on(int slot) { return core::ui::tap_on(slot); }
 // seq-p2: the sequencer's latency calibration (a click due or on its way back) and the Rytm pattern dump's reader
 bool cal_on() { return core::seq::cal_wanted(); }
 int cal_slot() { const int r = core::device::rytm_slot(); return r >= 0 ? r : base_slot(); }
@@ -481,7 +494,7 @@ void link_byte(int t, uint8_t b) {
   core::device::Scope in(core::device::g_links[s]);
   core::song::byte(b);
 }
-void tap_in(const int32_t* f, int n, int stride) { core::ui::tap_in(f, n, stride); }
+void tap_in(int slot, const int32_t* f, int n, int stride) { core::ui::tap_in(slot, f, n, stride); }
 bool livein_on() { return core::livein::wanted(); }
 void livein_in(const int32_t* f, int n, int stride) { core::livein::in_block(f, n, stride); }
 bool sidechain_on(int slot) { return core::sc::wants_in(slot); }

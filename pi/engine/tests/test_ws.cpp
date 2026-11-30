@@ -258,7 +258,7 @@ struct Rig
 	wsproto::Session *s;
 	Rig (size_t nBuf = 8192, unsigned topics = 0)
 	{
-		wsproto::Host h = {&f, FSend, FTok, FStatus, FCmd, "0.4.2", FRoom, topics, FChanges, 0};
+		wsproto::Host h = {&f, FSend, FTok, FStatus, FCmd, "0.4.2", FRoom, topics, FChanges, 0, 0};
 		s = new wsproto::Session (h, buf, nBuf);
 		s->open (0);
 	}

@@ -37,11 +37,8 @@ void UiWant (bool bOn);
 // (or closed), inside it or a folder above it - never deleted or renamed then
 bool TakeBusy (const char *pPath);
 void UiFill (sidecar_rec_view_t *pView);
-// touch2: the SCOPE page (pi/ui/sidecar_scope.h): its meters are the recorder's (on while it shows); ScopePeaks the 12
-// IN channels' peaks since the last call (24-bit). CardSpace: the card as the recorder last read it (every 10 s;
-// 0 / 0 none) - the STATUS page
-void ScopeWant (bool bOn);
-void ScopePeaks (uint32_t *pPeaks);
+// CardSpace: the card as the recorder last read it (every 10 s; 0 / 0 none) - the STATUS page. (The SCOPE page's meters
+// are the tap's of the box it shows, scope_pi.h: not the recorder's, which are its own box's.)
 void CardSpace (unsigned *pFreeMB, unsigned *pTotalMB);
 // a storage bench done (stor_pi.cpp): that volume's 64 KB write speed for the warning before a take (recorder.h
 // rate_warning), kept in SD:/.sidecar/recspeed.txt
