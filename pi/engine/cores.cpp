@@ -25,6 +25,8 @@
 #include "side_out.h"
 #include "fifo_late.h"
 #include "device/admit.h"
+#include "main_out.h"
+#include <math.h>
 #include "fx/fx_guard.h"
 #include "user/lists.h"
 #include "user/um.h"
@@ -1025,6 +1027,13 @@ void CEngineCores::Command (const char *p)
 		g_Output.SetMode (M);
 		g_OutputSide.SetMode (M);	// (each stage's own device decides MAIN for a stereo mix)
 		L->Write (From, LogNotice, "output: %s", g_Output.GetMode () == Output::kTracks ? "tracks" : "main");
+	}
+	else if (strncmp (p, "maingain=", 9) == 0)	// test hook: the voices' MAIN sum trimmed by N dB (-12..18), before the limit
+	{
+		int n = atoi (p + 9);
+		n = n < -12 ? -12 : n > 18 ? 18 : n;
+		core::MainOut::s_trim = n == 0 ? 1.0f : powf (10.0f, (float) n / 20.0f);
+		L->Write (From, LogNotice, "output: MAIN sum trim %+d dB (test)", n);
 	}
 	else if (strncmp (p, "fifo=", 5) == 0)
 	{
