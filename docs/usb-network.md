@@ -96,8 +96,8 @@ the function from the USB device altogether (if a computer has trouble with the 
 - **`link=tcp`** (the emulator over Ethernet) keeps today's network.
 - **Two boxes** (the generic engine's two-box USB-C device, S8c): one network per Pi, not per box. The NCM function
   comes after both boxes' audio and MIDI functions (its interface number moves with the device); when the remembered
-  pair changes, USB-C replugs and the computer's driver takes the link again on the new device, the stack, its address
-  and open connections staying as they were. `/ws` carries both boxes' topics (`box@S`, `clock@S`) over the cable.
+  pair changes, USB-C replugs and the computer's driver takes the link again on the new device, the stack and its address
+  staying as they were. `/ws` carries both boxes' topics (`box@S`, `clock@S`) over the cable.
 - **The MIDI bridge** (TCP 7330) is not started on the USB-C network: the cable carries the boxes' MIDI already. A test
   that needs the bridge boots with `net=wifi` (or `net=lan`).
 
