@@ -94,6 +94,12 @@ the function from the USB device altogether (if a computer has trouble with the 
   next boot; on the same network the page is at http://sidecar.local. With `net=usb` the trial waits for a boot on
   Wi-Fi (nothing is reverted).
 - **`link=tcp`** (the emulator over Ethernet) keeps today's network.
+- **Two boxes** (the generic engine's two-box USB-C device, S8c): one network per Pi, not per box. The NCM function
+  comes after both boxes' audio and MIDI functions (its interface number moves with the device); when the remembered
+  pair changes, USB-C replugs and the computer's driver takes the link again on the new device, the stack and its address
+  staying as they were. `/ws` carries both boxes' topics (`box@S`, `clock@S`) over the cable.
+- **The MIDI bridge** (TCP 7330) is not started on the USB-C network: the cable carries the boxes' MIDI already. A test
+  that needs the bridge boots with `net=wifi` (or `net=lan`).
 
 ## Computers
 
@@ -138,6 +144,9 @@ the function from the USB device altogether (if a computer has trouble with the 
 ## Not yet tested
 
 Tried on the Pi 5 with a Mac: enumeration, net=auto choosing the cable, the DHCP lease, the page, `/status`, reading
-the card with `sdboot.py`. Not yet: Windows 11, Windows 10, Linux, the Pi 4, /ws over the cable, an `sdboot.py` install
+the card with `sdboot.py`. In QEMU (sidecar-emu's dwc2 gadget host with `gadget-netdev`, `tools/qemu/usbnet_gate.py`, the
+generic engine on a Pi 4 model): net=auto choosing the cable and falling back without a driver, `net=lan`, the trust
+rule and `usbtrust=0`, `/ws` per box over the cable on the two-box device, and the live pair's replug (the computer's
+side there is QEMU's user network, not its DHCP client: the lease is not exercised). Not yet: Windows 11, Windows 10, Linux, the Pi 4, /ws over the cable, an `sdboot.py` install
 over the cable, a computer asleep and awake (bus suspend and resume), unplugging and plugging back, audio and MIDI
 under network load, OVERBRIDGE mode with `usbnet=on`, the late link and its Reboot onto USB-C button.
