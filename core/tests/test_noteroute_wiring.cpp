@@ -1,8 +1,9 @@
 // core/tests/test_noteroute_wiring.cpp - note routes wired into the generic engine (S8l after S2): each box's 51
 // note-route ops reach its own table through core/generic, base slot or not, and the answers go back on its own link
 // (the Rytm on the host link, slot 0; an A4 on the second box's USB MIDI, slot 1); a USB-A device's notes reach the
-// routed processor slot of the right box through core/devmidi and proc::midi_to; 6A after a plug; a box's 35 / store
-// HELLO / device hello closes its routes and no other box's; a freed processor (core/dsp) loses its held notes.
+// routed processor slot of the right box through core/devmidi and proc::midi_to; 6A after a plug; a box's store HELLO /
+// device hello closes its routes and no other box's, its 35 screen hello (or an A4's 36) none (S9C: a route made after
+// the port-up's store HELLO stays when the screen's hello comes later); a freed processor (core/dsp) loses its held notes.
 #include <cstring>
 #include <string>
 #include <vector>
@@ -133,8 +134,28 @@ int main() {
   send(1, a4_hello());                      // its periodic device hello: the routes stay
   CHECK(nr::route(1, 0).open && nr::route(0, 0).open);
   send(1, store({nr::kUnnote, 8, nr::kEvery}));
-  send(0, sc({0x35, 1, 0, 100, 3}));        // the Rytm's 35
+  send(0, sc({0x35, 1, 0, 100, 3}));        // the Rytm's 35: its screen's hello, not a store session; the route stays
+  CHECK(nr::route(0, 0).open);
+  send(0, store({0x00, 0, 0, 0, 1, 1}));    // the Rytm's store HELLO: a new session, its routes close
   CHECK(!nr::route(0, 0).open);
+
+  // ---- S9C: a port-up in the companion's order (store HELLO, a client's NOTES, the screen's hello ~0.5 s later) keeps
+  // the route, on either box: the Rytm's 35, the A4's 36 (core/device translate makes it its screen's 35) ----
+  send(0, store({0x00, 0, 0, 0, 1, 1}));
+  send(0, store({nr::kNotes, 6, 9, nr::kUsbC, nr::kAnyChan, 0}));
+  gen::tick(0);
+  CHECK(answer(g_out0) >= 0 && nr::route(0, 0).open);
+  send(0, sc({0x35, 1, 0, 100, 0x13}));
+  CHECK(nr::route(0, 0).open);
+  send(1, store({0x00, 0, 0, 0, 0, 1}));
+  send(1, store({nr::kNotes, 7, 9, nr::kUsbC, nr::kAnyChan, 0}));
+  gen::tick(0);
+  CHECK(answer(g_out1) >= 0 && nr::route(1, 0).open);
+  send(1, sc({0x36, 1, 0, 100, 0x13}));
+  CHECK(nr::route(1, 0).open && nr::route(0, 0).open);
+  send(0, store({nr::kUnnote, 9, nr::kEvery}));
+  send(1, store({nr::kUnnote, 9, nr::kEvery}));
+  CHECK(!nr::route(0, 0).open && !nr::route(1, 0).open);
   g_out0.clear(), g_out1.clear();
 
   // ---- unplug: devmidi's note-offs reach the routed slot, 6A to both ----
