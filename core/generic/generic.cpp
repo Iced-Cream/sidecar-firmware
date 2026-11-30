@@ -157,12 +157,14 @@ void sysex_slot(const uint8_t* d, int len) {
     return;
   }
   // Note routes are per box already (S8l): each box's 51 note-route ops reach its own table and its answers go back on its
-  // own link (tick), whether or not its slot is the base slot. Its 35 hello and store HELLO (51 00) close its routes.
+  // own link (tick), whether or not its slot is the base slot. Routes belong to the box's store session, as its lock sets,
+  // route points and DSP slots do: its store HELLO (51 00) closes them, and the box leaving its slot (slot_left). Its 35
+  // screen hello does not (S9C, run C: the Rytm companion's 35 comes about 0.5 s after the port-up's store HELLO, so it
+  // closed the route a client had just made in that session; an A4's 36 is its screen's 35 and would have done the same).
   if (cmd == kStoreFirst && len > 7 && d[5] == 1) {
     if (noteroute::is_op(d[6])) { noteroute::sysex(nbox, d, len); return; }
     if (d[6] == 0x00) noteroute::reset(nbox);
   }
-  if (cmd == 0x35) noteroute::reset(nbox);
   sync_boxes();
   // Every service per box, either slot alike (port plan S8; slot 0 / slot 1 symmetric, decided 2026-11-26): the card
   // browse (its answer to the asking box), the 35 hello (that box's clock, its processors' tails), the screen (S8h: its own
