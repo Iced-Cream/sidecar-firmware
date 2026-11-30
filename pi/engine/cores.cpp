@@ -1028,7 +1028,7 @@ void CEngineCores::Command (const char *p)
 		g_OutputSide.SetMode (M);	// (each stage's own device decides MAIN for a stereo mix)
 		L->Write (From, LogNotice, "output: %s", g_Output.GetMode () == Output::kTracks ? "tracks" : "main");
 	}
-	else if (strncmp (p, "maingain=", 9) == 0)	// test hook: the voices' MAIN sum trimmed by N dB (-12..18), before the limit
+	else if (strncmp (p, "maingain=", 9) == 0)	// test hook: the voices' MAIN sum trimmed by N dB (-12..18), after the -12 dBFS limit
 	{
 		int n = atoi (p + 9);
 		n = n < -12 ? -12 : n > 18 ? 18 : n;

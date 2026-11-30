@@ -40,8 +40,12 @@ class MainOut {
   float Sum(const int16_t* v, float g) {
     int32_t s = 0;
     for (int i = 0; i < kVoices; ++i) s += v[i];
-    float x = (float)s * (kGain / 32768.0f) * g * s_trim;
+    float x = (float)s * (kGain / 32768.0f) * g;
     x = Limit(x);
+    if (s_trim != 1.0f) {   // the test trim after the limit (the voices keep their -12 dBFS knee; clamped at full scale)
+      x *= s_trim;
+      x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;
+    }
     float a = x < 0 ? -x : x;
     if (a > peak_) peak_ = a;
     return x;
@@ -54,7 +58,8 @@ class MainOut {
     return p;
   }
   bool Fading() const { return faded_ < kFadeFrames; }
-  // Test hook (maingain=dB, a listening run's level match): every MAIN sum times this, before the limit; 1 = off.
+  // Test hook (maingain=dB, a listening run's level match): every MAIN sum times this, after the limit
+  // (so raising the voices does not push them into the knee); 1 = off.
   // Not saved; 1 at boot.
   static inline float s_trim = 1.0f;
 
