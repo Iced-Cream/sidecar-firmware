@@ -310,6 +310,9 @@ void rytm_link(bool up) { core::midim::link_state(up); }
 void midim_realtime(int slot, uint8_t status) { if (status != 0xF2) core::midim::realtime(slot, status); }
 int realtime_link(int t, uint8_t status, uint16_t spp) { return core::engine_realtime_link(t, status, spp); }
 int base_slot() { return core::device::g_base ? core::device::g_base->index : 0; }
+int display_slot() { return core::ui::remote_display_slot(); }
+bool slot_held(int slot) { return core::device::held(slot); }
+int box_select(const char* p, const char** rest) { return core::device::box_prefix(p, rest); }
 bool box_command(const char* p, void (*run)(void*, const char*), void* ctx) {
   const char* rest;
   const int s = core::device::box_prefix(p, &rest);
@@ -438,10 +441,10 @@ void rui_play(const RuiPlay& p) {
   memcpy(i.error, p.error, sizeof i.error);
   core::ui::remote_play(i);
 }
-bool rui_play_take(int* toggle, int* channel, int* take, int* level) {
+bool rui_play_take(int* toggle, int* channel, int* take, int* level, int* slot) {
   core::ui::PlayInput in;
   bool any = core::ui::remote_play_take(&in);
-  *toggle = in.toggle, *channel = in.channel, *take = in.take, *level = in.level;
+  *toggle = in.toggle, *channel = in.channel, *take = in.take, *level = in.level, *slot = in.slot;
   return any;
 }
 bool tap_on() { return core::ui::tap_on(); }
@@ -482,8 +485,8 @@ void link_byte(int t, uint8_t b) {
   core::song::byte(b);
 }
 void tap_in(const int32_t* f, int n, int stride) { core::ui::tap_in(f, n, stride); }
-bool livein_on() { return core::livein::wanted(); }
-void livein_in(const int32_t* f, int n, int stride) { core::livein::in_block(f, n, stride); }
+bool livein_on(int slot) { return core::livein::wanted(slot); }
+void livein_in(int slot, const core::out::Device* d, const int32_t* f, int n, int stride) { core::livein::in_block(slot, d, f, n, stride); }
 bool sidechain_on(int slot) { return core::sc::wants_in(slot); }
 void sidechain_in(int slot, const core::out::Device* d, const int32_t* f, int n, int stride) {
   if (!d) return;   // a Rytm's stems are IN 2..9 (core/fx/sidechain.h); another box has none of the Rytm's tracks, its AUDIO IN only
@@ -494,8 +497,8 @@ int livein_status(int vi, char* b, int cap) {
   if (!core::v[core::voice_wrap(vi)].li) return 0;
   return core::livein::status_short(vi, b, cap);
 }
-bool gr_live_on() { return core::gr::live_wanted(); }
-void gr_live_in(const int32_t* f, int n, int stride) { core::gr::live_in(f, n, stride); }
+bool gr_live_on(int slot) { return core::gr::live_wanted(slot); }
+void gr_live_in(int slot, const int32_t* f, int n, int stride) { core::gr::live_in(slot, f, n, stride); }
 bool fxin_command(const char* p, char* out, int cap) { return core::fxin::command(p, out, cap); }
 int fxin_json(char* out, int cap) { return core::fxin::json(out, cap); }
 

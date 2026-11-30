@@ -448,7 +448,9 @@ header), `rec_pi.*` (Circle: FatFs, the commands, `/status`).
   (YES, the console, the Rytm's PLAY on an armed recorder) fades playback out. Level 0..127 (gain (n/127)^2; 100 by
   default, -4 dB; 127 as recorded). A take that ends becomes the one selected. Remote UI: the REC page (B / C / D,
   `core/ui/README.md`); console: `play`, `play=start|stop|pause|scan|take:N|ch:N|level:N|start:TAKE/NN|toggle:TAKE`; `/status`'s
-  `"play"`; the web page: a button per channel in the takes list and Stop. Pi only (the Teensy has no recorder).
+  `"play"` (`slot`: the box it plays into). Two boxes: it plays into the box that asked, on that box's own stream (the box
+  whose REC page pushed B; `box=S:play=...` on the console or the web; else the box the touchscreen follows), either slot
+  alike; the web page: a button per channel in the takes list and Stop. Pi only (the Teensy has no recorder).
   The touchscreen's REC page (TAKES) uses `play=toggle:TAKE` (play / pause that take, or switch to it: MASTER if
   the take has one, else its first file) and `play=stop`; `Player::pause()` fades out and keeps the frame, `play()`
   then resumes there (`Status::paused`; a stop, another take, a scan that changes the selection or a recording start
