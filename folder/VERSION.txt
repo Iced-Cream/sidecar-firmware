@@ -1,0 +1,7 @@
+# testbuild-ls7-f53bd3a-ramdisk (2026-11-30): test build for the LS7 SIDECHAIN re-listen. Not a default.
+# = testbuild-ls3-03a1959-ramdisk with only kernel8-rpi4.img and boot.img's engine.img replaced.
+- sidecar-firmware fork branch test-drone-hold @ f53bd3a = 03a1959 + test hook maingain=N (the voices' MAIN sum trimmed by N dB before the -12 dBFS limit). Clean tree, cloud build (xpack gcc 13.3.1), image string "0.5.2 (f53bd3a)".
+- kernel sha256 c9d7692a1e5ba94d11e346cddb7f0f76a86fcdfc3f0540470bfe8f0367f4d823
+- engine.img sha256 91b632fe3f70bb7613824b25291504e0e6ce04f876de45fe3cc6992e523ee37c, written into LS3's boot.img (6d8014f1) with mcopy -o; every other file unchanged.
+- boot.img sha256 19883a5e9122e3e757101b44e07b1f7047873596cac511366072b6d03b3e82ee
+- cmdline (unchanged): sdport=0 usbmidi=os:on usbreboot=1 usb=mirror mirror=a4 mirrorhold=60 relaydelay=10 oboutlead=4 socmaxtemp=78 paircode=0
