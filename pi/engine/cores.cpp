@@ -1033,7 +1033,7 @@ void CEngineCores::Command (const char *p)
 		int n = atoi (p + 9);
 		n = n < -12 ? -12 : n > 18 ? 18 : n;
 		core::MainOut::s_trim = n == 0 ? 1.0f : powf (10.0f, (float) n / 20.0f);
-		L->Write (From, LogNotice, "output: MAIN sum trim %+d dB (test)", n);
+		L->Write (From, LogNotice, "output: MAIN sum trim %s%d dB (test)", n < 0 ? "-" : "+", n < 0 ? -n : n);	// (Circle: no %+d)
 	}
 	else if (strncmp (p, "fifo=", 5) == 0)
 	{
