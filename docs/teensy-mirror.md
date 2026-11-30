@@ -40,7 +40,7 @@ today's mirror (the USB-C mode OVERBRIDGE or `usb=mirror`): a relay alone never 
 - `mirrorfirst=relay` with no relay attached: a lone box is not shown on USB-C (it waits for the relay).
 - The A4's async interrupt pipe is polled at 1 ms at most when its pipes open on the relay (T330); the Rytm's keeps its
   own interval on either route (PA1, T353). A box that moves keeps the interval its pipes were opened with.
-- `/status` `"mirror":{"prefer","first","usbc","relay","relayUp"}`: the box each route shows (`none`: none there).
+- `/status` `"mirror":{"prefer","first","usbc","relay","relayUp","relayShows","midiSlots"}`: the box each route shows (`none`: none there); `relayShows` false in the class mode (a linked relay shows nothing there and takes no box's MIDI).
 - `usbreboot=1`: the reboot SysEx works on either route's MIDI port, whichever box it shows; a driver can send it to the
   first listed of the Rytm's, the A4's or the Sidecar's port.
 
