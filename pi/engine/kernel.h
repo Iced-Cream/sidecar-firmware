@@ -31,6 +31,7 @@
 #include "power_state.h"
 #include "thermal.h"
 #include "cpuclock.h"
+#include "usbnet_cfg.h"		// the USB-C network's keys and the boot's choice (docs/usb-network.md)
 
 class CWifi;				// wifi.h: Wi-Fi (off by default)
 
@@ -72,6 +73,8 @@ private:
 	void StopAndReboot (const char *pWhy, boolean bTryboot = FALSE);
 	void BootStep (unsigned nStep);			// a boot stage (the watchdog fed; bTryboot above: the firmware reads tryboot.txt once)
 	void UseLink (const char *pSpec);			// usb | tcp | tcp:IP:PORT
+	// net=auto at boot (usbnet_pi.h): a computer on USB-C whose network driver starts in time gets the network
+	boolean UsbNetProbe (const usbnet::Options &rOpt, unsigned nGadgetT0, const char **ppWhy);
 	static void WebStatus (CString *pOut, void *pParam);
 	static int WebBox (int nTopic, int nSlot, char *pOut, int nMax, void *pParam);	// the /ws topics boxes, box@S, clock@S (web.h)
 	static void WebHealth (CString *pOut, void *pParam);	// GET /health: the open one (paircode.h's open set)	// the web page's /status (web.h)
