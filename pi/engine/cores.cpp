@@ -976,6 +976,23 @@ void CEngineCores::Command (const char *p)
 			else L->Write (From, LogWarning, "notes: no machine \"%s\" (%s)", p + 11, core::NoteAdapter::Names ());
 		}
 	}
+	else if (strncmp (p, "notep=", 6) == 0 && p[6] >= '0' && p[6] <= '7' && p[7] == ':')
+	{	// notep=V:N:VAL: the note adapter's P<N> (1..16) of voice V, as CC 15+N on its channel (core/notes.h): a 0x03 PARAMS
+		// now and in every later note. GRANULAR's / CHOP's SRC is P1 (a bank A row: notep=V:1:10 = A010); after notemach=,
+		// which sets the machine's defaults again
+		int v = p[6] - '0', n = 0, x = -1;
+		const char *q = p + 8;
+		while (*q >= '0' && *q <= '9') n = n * 10 + (*q++ - '0');
+		if (*q == ':' && q[1] >= '0' && q[1] <= '9') x = atoi (q + 1);
+		if (n < 1 || n > 16 || x < 0 || x > 127)
+			L->Write (From, LogWarning, "notep=V:N:VAL (V 0..7, N 1..16, VAL 0..127)");
+		else
+		{
+			Notes.Channel (0xB0 | v, 15 + n, x);
+			if (s_nCmdSlot >= 0) L->Write (From, LogNotice, "notes: slot %d voice %d P%d = %d", s_nCmdSlot, v, n, x);
+			else L->Write (From, LogNotice, "notes: transport %d voice %d P%d = %d", TransportInHand (), v, n, x);
+		}
+	}
 	else if (strncmp (p, "drone=", 6) == 0)
 	{
 		int d = strcmp (p + 6, "all") == 0 ? 8 : strcmp (p + 6, "off") == 0 ? -1 : atoi (p + 6);
