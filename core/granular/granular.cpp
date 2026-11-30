@@ -96,10 +96,11 @@ constexpr int kPreviewCh = 126;        // its live note's channel tag (no MIDI c
 constexpr uint32_t kPreviewMs = 900, kPreviewWaitMs = 3000;
 float win[kWins][kWin + 1];
 
-// ---- the live capture (one writer: live_in)
-int16_t (*capture)[kLive] = nullptr;   // [kCap][kLive]
-volatile uint32_t cap_w = 0;           // frames written in all
-volatile bool want_live = false;
+// ---- the live captures (one writer each: live_in): one per voice slot, its own box's stream (gap 3, two boxes: slot 0
+// and slot 1 the same); a voice's ring takes its own slot's (slot_of_voice), never the other box's inputs
+int16_t (*capture[kVoiceSlots])[kLive] = {};   // [kCap][kLive] each
+volatile uint32_t cap_w[kVoiceSlots] = {};     // frames written in all
+volatile bool want_live[kVoiceSlots] = {};
 volatile uint32_t g_live_frames = 0;
 
 // ---- notes
@@ -300,9 +301,10 @@ CORE_COLD void set_knobs(int vi) {
   // P12 ANIM: 0 off; its depth grows with the knob, its cycle steps from 8 bars to 1/16 (synced to the clock)
   k.anim = clamp01(p[11] / 127.0f);
   k.anim_beats = anim_beats(p[11]);
-  bool any = false;
-  for (int i = 0; i < kVoices; ++i) any = any || (is_live(slot_of_voice(i), knobs[i].src) && (v[i].gr || force[i]));
-  want_live = any;
+  bool any[kVoiceSlots] = {};
+  for (int i = 0; i < kVoices; ++i)
+    if (is_live(slot_of_voice(i), knobs[i].src) && (v[i].gr || force[i])) any[slot_of_voice(i)] = true;
+  for (int k = 0; k < kVoiceSlots; ++k) want_live[k] = any[k];
 }
 CORE_COLD void select(int vi) {
   int e = knobs[vi].src;
@@ -570,8 +572,10 @@ CORE_COLD void begin(bool card) {
     memset(grains, 0, sizeof(Grain) * kVoices * kMaxGrains);
     rings = (float*)msamp_ram_alloc((uint64_t)kVoices * kRing * sizeof(float));   // the board's high heap (platform.h)
     memset(rings, 0, sizeof(float) * kVoices * kRing);
-    capture = new int16_t[kCap][kLive];
-    memset(capture, 0, sizeof(int16_t) * kCap * kLive);
+    for (int k = 0; k < kVoiceSlots; ++k) {
+      capture[k] = new int16_t[kCap][kLive];
+      memset(capture[k], 0, sizeof(int16_t) * kCap * kLive);
+    }
     float* tmp = new float[kBuiltinFrames];
     for (int b = 0; b < kBuiltins; ++b) {
       srcs[kLive + b].data = new int16_t[kBuiltinFrames];
@@ -813,20 +817,27 @@ CORE_COLD void preview(int vi, int e) {
 }
 CORE_COLD void kit_changed(int) {}
 
-// The IN completion's: the ten live sources into the capture ring
-void live_in(const int32_t* f, int n, int stride) {
-  if (!capture) return;
-  uint32_t w = ld_rlx(&cap_w);
+// The IN completion's: slot's box's ten live sources into its capture ring
+void live_in(int slot, const int32_t* f, int n, int stride) {
+  if (slot < 0 || slot >= kVoiceSlots || !capture[slot]) return;
+  int16_t (*cp)[kLive] = capture[slot];
+  uint32_t w = ld_rlx(&cap_w[slot]);
   for (int i = 0; i < n; ++i, f += stride) {
-    int16_t* c = capture[(w + i) & (kCap - 1)];
+    int16_t* c = cp[(w + i) & (kCap - 1)];
     c[0] = (int16_t)(((f[10] >> 1) + (f[11] >> 1)) >> 16);   // IN: AUDIO IN L + R
     c[1] = (int16_t)(((f[0] >> 1) + (f[1] >> 1)) >> 16);     // MAIN
     for (int k = 0; k < 8; ++k) c[2 + k] = (int16_t)(f[2 + k] >> 16);
   }
-  st_rel(&cap_w, w + (uint32_t)n);
+  st_rel(&cap_w[slot], w + (uint32_t)n);
   st_rlx(&g_live_frames, ld_rlx(&g_live_frames) + (uint32_t)n);
 }
-bool live_wanted() { return want_live; }
+void live_in(const int32_t* f, int n, int stride) { live_in(0, f, n, stride); }
+bool live_wanted(int slot) { return slot >= 0 && slot < kVoiceSlots && want_live[slot]; }
+bool live_wanted() {
+  for (int k = 0; k < kVoiceSlots; ++k)
+    if (want_live[k]) return true;
+  return false;
+}
 
 // ---- the render core's
 namespace {
@@ -852,7 +863,8 @@ void seam(int vi) {
 
 // The voice's ring takes what the capture got since the last block (its source, plus the feedback), unless frozen.
 void fill_ring(int vi, int src, bool frozen, float fb) {
-  uint32_t cw = ld_acq(&cap_w);
+  const int sl = slot_of_voice(vi);   // its own box's capture
+  uint32_t cw = ld_acq(&cap_w[sl]);
   if (ring_src[vi] != src) {   // a new source (or the first block): no backlog
     ring_src[vi] = src;
     cap_rd[vi] = cw;
@@ -870,7 +882,7 @@ void fill_ring(int vi, int src, bool frozen, float fb) {
   float* r = rings + (size_t)vi * kRing;
   uint32_t w = ring_w[vi];
   for (uint32_t j = 0; rd != cw; ++rd, ++j) {
-    float x = capture[rd & (kCap - 1)][src] * (1.0f / 32768.0f);
+    float x = capture[sl][rd & (kCap - 1)][src] * (1.0f / 32768.0f);
     if (fb > 0) x = soft(x + fb * fbb[vi][j % kBlock]);
     if (seam_in[vi]) {
       float u = 1.0f - (float)seam_in[vi] / (float)(kSeam + 1);

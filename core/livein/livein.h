@@ -34,6 +34,12 @@
 #include "machines.h"
 
 namespace core {
+namespace out {
+struct Device;
+}
+}  // namespace core
+
+namespace core {
 namespace livein {
 
 constexpr int kVoices = core::kVoices;   // the engine's voices (machines.h)
@@ -52,10 +58,16 @@ float dec_ms(float p7);       // also REL's (P9)
 void value_text(int k, float p, char* b, int cap);
 const char* label(int k);     // "INPT" "GAIN" "GATE" "HOLD" "MON" "ATK" "DEC" "SUS" "REL"
 
-// ---- the IN side (one writer)
-void in_block(const int32_t* f, int n, int stride);    // n frames, channel c of frame i at f[i * stride + c]
-void in_frames(const float* l, const float* r, int n); // the same from floats -1..1 (tests, demos; r null: l on both)
-bool wanted();                                          // a voice plays LIVE IN (else the IN side may skip in_block)
+// ---- the IN side (one writer a slot)
+// Two boxes (gap 3, slot 0 and slot 1 the same): one ring per voice slot, each written by its own box's stream; a voice
+// plays its own slot's (slot_of_voice), never another box's AUDIO IN.
+// in_block: slot's box's n frames, channel c of frame i at f[i * stride + c]; dev its stream's row (AUDIO IN's channels,
+// its loop for the estimate; null: out::device()).
+void in_block(int slot, const out::Device* dev, const int32_t* f, int n, int stride);
+void in_frames(int slot, const float* l, const float* r, int n);   // the same from floats -1..1 (tests, demos; r null: l on both)
+void in_frames(const float* l, const float* r, int n);             // slot 0's (one-slot tests and demos)
+bool wanted(int slot);                                  // a voice of slot's plays LIVE IN (else its stream may skip in_block)
+bool wanted();                                          // ... of any slot
 
 // ---- the control core
 bool forced(int vi);                 // livein=voice:V
@@ -84,7 +96,7 @@ void render(int vi, const float* p, float* l, float* r, bool stereo, int n);
 void post(int vi, int16_t (*ring)[kVoices], int16_t (*ring_r)[kVoices], const int* row, int n);
 
 struct Stats {
-  uint32_t frames_in;          // frames the IN side wrote (all voices share them)
+  uint32_t frames_in;          // frames the IN side wrote into the voice's slot's ring (its box's; the slot's voices share them)
   uint32_t blocks, underruns, skips, limited, probes, trips;
   int16_t in_db10;             // the input's peak after GAIN over the last ~0.3 s, dBFS x 10 (-1000: silent)
   uint8_t gate_open, muted, stream;   // stream: frames came within the last 0.2 s

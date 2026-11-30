@@ -417,8 +417,8 @@ int core_c_msamp_command(const char* c, char* out, int cap) {
              : 0;
 }
 // LIVE IN (core/livein/livein.h) for sim/poly_live.py: the Rytm's frames (n x 12 int32, the device's channels: AUDIO IN
-// among them) into its ring, as the Pi's IN completion does; the output FIFO the link holds (the latency estimate)
-void core_c_livein_in(const int32_t* frames12, int n) { core::livein::in_block(frames12, n, 12); }
+// among them) into its ring, as the Pi's IN completion does; the output FIFO the link holds (the latency estimate) (the sim's one box: slot 0)
+void core_c_livein_in(const int32_t* frames12, int n) { core::livein::in_block(0, nullptr, frames12, n, 12); }
 void core_c_livein_fifo(int frames) { core::livein::set_fifo(frames); }
 
 // Project bundles (core/bundle) as the Pi's core 0 runs them, for sim/rui_link.py (the Rytm's PROJECT page end to

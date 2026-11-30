@@ -27,6 +27,7 @@ uint32_t g_filled = 0;   // frames of g_gen in g_buf
 uint32_t g_end = 0;      // g_gen's last frame + 1 once loaded whole (0: still loading)
 uint32_t g_inc = 0;      // the file's rate / kOutRate, 16.16
 uint32_t g_stop = 0;     // g_gen to fade out
+uint32_t g_gslot = 0;    // g_gen's box: the voice slot whose browser started it (stored before g_gen; gap 3)
 uint32_t g_done = 0;     // the audio side's: the gen it finished (faded out or ended)
 uint32_t g_seen = 0;     // the audio side's: the gen it has taken up (it reads no older gen's frames from then on)
 Stats g_stats{};
@@ -35,6 +36,7 @@ float g_level = 0.0f;    // PREVIEW LEVEL's gain (set_level_db; the audio side r
 // the audio side's own
 struct Voice {
   uint32_t gen = 0, pos = 0, frac = 0, ramp = 0;
+  int slot = 0;          // the box it plays into (its gen's g_gslot): only that box's stream mixes it
   bool started = false, held = false;
 };
 Voice g_v;
@@ -51,6 +53,7 @@ struct Job {
   cardq::Req rq{};
   bool abort = false;
   bool has_next = false, next_play = false;
+  int next_slot = 0;                 // the box whose browser asked (prj_slot at start: the page's Scope)
   char next[sizeof(Status::path)] = "";
   wavread::Info a{};
   uint32_t want = 0, gen_pub = 0, fade_ms = 0, pub_ms = 0, stop_ms = 0, dur_ms = 0;
@@ -124,7 +127,7 @@ CORE_COLD void stop_gen() {
 CORE_COLD int begin_job(const char* path, bool play) {
   if (!g_buf || !path || path[0] != '/' || strlen(path) >= sizeof j.next) return -1;
   memcpy(j.next, path, strlen(path) + 1);
-  j.has_next = true, j.next_play = play;
+  j.has_next = true, j.next_play = play, j.next_slot = prj_slot();
   if (j.ph != kPIdle && j.ph != kPClose && j.ph != kPFade) j.abort = true;   // (the request in flight finished first)
   stop_gen();
   g_st.st = kOpening, g_st.play = play;   // (the status is the new one's from here)
@@ -174,6 +177,7 @@ CORE_COLD bool headed() {
   st(&g_inc, (uint32_t)(((uint64_t)j.a.rate << 16) / kOutRate));
   j.gen_pub = ++j.counter ? j.counter : ++j.counter;
   j.pub_ms = now_ms(), j.stopped = false;
+  st(&g_gslot, (uint32_t)j.next_slot);   // (before the gen: the audio side reads the gen, then its box)
   st(&g_gen, j.gen_pub);
   ++g_stats.starts;
   g_st.st = kLoading;
@@ -368,14 +372,17 @@ CORE_COLD bool step() {
 const Status& status() { return g_st; }
 const Stats& stats() { return g_stats; }
 
-void mix(int32_t (*out)[12], unsigned n, int left, int right) {
+void mix(int32_t (*out)[12], unsigned n, int left, int right, int slot) {
   if (left < 0 || left >= 12 || right < 0 || right >= 12 || !g_buf) return;   // (a device without the pair: kNoChannel)
   uint32_t gen = ld(&g_gen);
   if (!gen) return;
   Voice& v = g_v;
   if (gen != v.gen) {
-    v = Voice(), v.gen = gen;
+    if ((int)ld(&g_gslot) != slot) return;   // another box's preview: its own stream takes it up
+    v = Voice(), v.gen = gen, v.slot = slot;
     st(&g_seen, gen);
+  } else if (v.slot != slot) {
+    return;
   }
   if (ld(&g_done) == gen) return;
   bool stopping = ld(&g_stop) == gen;
@@ -434,7 +441,7 @@ CORE_COLD void reset_for_tests() {
   new (&j) Job();
   g_st = Status{};
   g_v = Voice();
-  g_gen = g_filled = g_end = g_inc = g_stop = g_done = g_seen = 0;
+  g_gen = g_filled = g_end = g_inc = g_stop = g_done = g_seen = g_gslot = 0;
   g_stats = Stats{};
   g_lvl = -1.0f;
   for (Sl& x : g_sl) x.level_db = kLevelDefDb, x.dirty = false, x.keep.n = 0;

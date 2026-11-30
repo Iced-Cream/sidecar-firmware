@@ -700,13 +700,37 @@ static bool RecBusy (void)
 	g_Rec.status (&s, false);
 	return s.state == rec::Recorder::kRecording || s.state == rec::Recorder::kEnded;
 }
-static bool PlayStart (char *pErr, unsigned nErr)
+// The box playback plays into (gap 3: slot 0 and slot 1 the same): the box that asked for it - the REC page's own box (its
+// B), box=S: on the console and the web, else the box the touchscreen follows (its REC page; the base box's before any).
+// Mixed onto that box's MAIN L / R by its own stream's OUT fill (ob_usb.cpp), primary or side; core 0 writes, reads.
+static volatile int s_nPlaySlot = 0;
+int PlaySlot (void) { return s_nPlaySlot; }
+static void PlayHalt (void)		// what plays fades out (10 ms) and closes
+{
+	g_Play.stop ();
+	for (unsigned t0 = CTimer::GetClockTicks (); g_Play.active () && CTimer::GetClockTicks () - t0 < 50000; )
+		g_Play.poll ();
+	g_Play.poll ();
+}
+static bool PlayStart (char *pErr, unsigned nErr, int nSlot)
 {
 	if (RecBusy ())
 	{
 		strncpy (pErr, "a take is recording", nErr - 1);
 		return false;
 	}
+	if (nSlot < 0 || nSlot > 1) nSlot = bridge::display_slot ();	// (two voice slots on the Pi)
+	if (nSlot != s_nPlaySlot && g_Play.active ())	// playing into the other box: it fades out there (a pause keeps the frame), then goes on here
+	{
+		g_Play.pause ();
+		for (unsigned t0 = CTimer::GetClockTicks (); g_Play.active () && CTimer::GetClockTicks () - t0 < 50000; )
+			g_Play.poll ();
+		g_Play.poll ();
+		if (g_Play.active ()) { strncpy (pErr, "busy: try again", nErr - 1); return false; }
+	}
+	if (nSlot != s_nPlaySlot)
+		CLogger::Get ()->Write ("play", LogNotice, "into slot %d's box (its MAIN L / R)", nSlot);
+	s_nPlaySlot = nSlot;
 	recplay::Status ps;
 	g_Play.status (&ps);
 	if (ps.takes == 0) g_Play.scan ();
@@ -738,8 +762,8 @@ static void RuiPoll (void)
 		}
 		Say ();
 	}
-	int nToggle, nCh, nTake, nLevel;
-	bool bPlayIn = bridge::rui_play_take (&nToggle, &nCh, &nTake, &nLevel);
+	int nToggle, nCh, nTake, nLevel, nPlaySlot;
+	bool bPlayIn = bridge::rui_play_take (&nToggle, &nCh, &nTake, &nLevel, &nPlaySlot);
 	if (bPlayIn)		// B pushed / turned, C, D (core/ui/page_rec.cpp)
 	{
 		char err[64] = "";
@@ -750,7 +774,7 @@ static void RuiPoll (void)
 		if (nToggle)
 		{
 			if (g_Play.active ()) g_Play.stop ();
-			else ok = PlayStart (err, sizeof err);
+			else ok = PlayStart (err, sizeof err, nPlaySlot);	// into the box whose REC page asked
 		}
 		if (!ok) CLogger::Get ()->Write ("play", LogWarning, "remote page: %s", err);
 		strncpy (s_PlayErr, ok ? "" : err, sizeof s_PlayErr - 1);
@@ -802,6 +826,15 @@ void Poll (void)
 	ClockSync ();
 	g_Rec.poll ();
 	g_Play.poll ();
+	if (!bridge::slot_held (s_nPlaySlot))	// the box playback played into left: no stream mixes it there any more; it ends on
+	{					// the box the touchscreen follows (its 10 ms fade), nothing starts there
+		const int nTo = bridge::display_slot ();
+		if (nTo != s_nPlaySlot && bridge::slot_held (nTo))
+		{
+			if (g_Play.active ()) g_Play.stop ();
+			s_nPlaySlot = nTo;
+		}
+	}
 	rec::Status s;
 	g_Rec.status (&s, false);
 	if (s.state == rec::Recorder::kRecording || s.state == rec::Recorder::kEnded)
@@ -905,26 +938,24 @@ static void SayPlay (void)
 }
 
 // take's channel NN (-1: the default, MASTER if recorded) from the start: what plays fades out first (10 ms)
-static bool PlayTake (const char *pTake, int nNN, char *pErr, unsigned nErr)
+static bool PlayTake (const char *pTake, int nNN, char *pErr, unsigned nErr, int nSlot)
 {
-	g_Play.stop ();
-	for (unsigned t0 = CTimer::GetClockTicks (); g_Play.active () && CTimer::GetClockTicks () - t0 < 50000; )
-		g_Play.poll ();
-	g_Play.poll ();
+	PlayHalt ();
 	g_Play.scan ();
 	if (g_Play.active ()) { strncpy (pErr, "busy: try again", nErr - 1); return false; }
 	if (!g_Play.select_by_name (pTake, nNN)) { strncpy (pErr, "no such take", nErr - 1); return false; }
-	return PlayStart (pErr, nErr);
+	return PlayStart (pErr, nErr, nSlot);
 }
 
-static bool PlayCommand (const char *p)
+// nSlot: box=S:'s slot, -1 none (PlayStart: the box the touchscreen follows)
+static bool PlayCommand (const char *p, int nSlot)
 {
 	char err[128] = "";	// (the usage line: 77)
 	bool ok = true;
 	if (p[4] == '=')
 	{
 		const char *v = p + 5;
-		if (strcmp (v, "start") == 0) ok = PlayStart (err, sizeof err);
+		if (strcmp (v, "start") == 0) ok = PlayStart (err, sizeof err, nSlot);
 		else if (strcmp (v, "stop") == 0) g_Play.stop ();
 		else if (strcmp (v, "scan") == 0) g_Play.scan ();
 		else if (strncmp (v, "take:", 5) == 0) g_Play.select_take ((int) Num (v + 5));
@@ -936,8 +967,8 @@ static bool PlayCommand (const char *p)
 			recplay::Status ps;
 			g_Play.status (&ps);
 			if (strcmp (ps.take, v + 7) == 0 && g_Play.active () && ps.state == recplay::kPlaying) g_Play.pause ();
-			else if (strcmp (ps.take, v + 7) == 0 && ps.paused && !g_Play.active ()) ok = PlayStart (err, sizeof err);
-			else ok = PlayTake (v + 7, -1, err, sizeof err);
+			else if (strcmp (ps.take, v + 7) == 0 && ps.paused && !g_Play.active ()) ok = PlayStart (err, sizeof err, nSlot);
+			else ok = PlayTake (v + 7, -1, err, sizeof err, nSlot);
 		}
 		else if (strncmp (v, "start:", 6) == 0)	// start:TAKE/NN - the web page's pick
 		{
@@ -949,7 +980,7 @@ static bool PlayCommand (const char *p)
 			{
 				memcpy (take, v + 6, n);
 				take[n] = 0;
-				ok = PlayTake (take, (int) Num (sl + 1), err, sizeof err);
+				ok = PlayTake (take, (int) Num (sl + 1), err, sizeof err, nSlot);
 			}
 		}
 		else
@@ -970,7 +1001,19 @@ static bool PlayCommand (const char *p)
 
 bool Command (const char *p)
 {
-	if (strncmp (p, "play", 4) == 0 && (p[4] == 0 || p[4] == '=')) return PlayCommand (p);
+	if (strncmp (p, "play", 4) == 0 && (p[4] == 0 || p[4] == '=')) return PlayCommand (p, -1);
+	if (strncmp (p, "box=", 4) == 0)	// box=S:play...: into that box (gap 3); any other box=S: command is the control core's
+	{
+		const char *pRest = p;
+		const int nBox = bridge::box_select (p, &pRest);
+		if (nBox != -1 && nBox != -2 && strncmp (pRest, "play", 4) == 0 && (pRest[4] == 0 || pRest[4] == '='))
+			return PlayCommand (pRest, nBox);
+		if (nBox == -2 && strchr (p, ':') && strncmp (strchr (p, ':') + 1, "play", 4) == 0)
+		{
+			CLogger::Get ()->Write ("play", LogWarning, "%s: %s", p, pRest);
+			return true;
+		}
+	}
 	if (strncmp (p, "rec", 3) != 0 || (p[3] != 0 && p[3] != '=')) return false;
 	CLogger *L = CLogger::Get ();
 	char err[128] = "";	// (the usage line: 92)
@@ -1074,9 +1117,9 @@ void Status (CString *pOut)
 	g_Play.status (&ps);
 	for (char *c = ps.error; *c; c++) if (*c == '"' || *c == '\\') *c = '\'';
 	t.Format (",\"play\":{\"state\":%d,\"take\":\"%s\",\"ch\":\"%s\",\"takeI\":%d,\"takes\":%d,\"chI\":%d,\"chs\":%d,"
-		  "\"posMs\":%u,\"lenMs\":%u,\"level\":%d,\"underruns\":%u,\"error\":\"%s\"}",
+		  "\"posMs\":%u,\"lenMs\":%u,\"level\":%d,\"underruns\":%u,\"slot\":%d,\"error\":\"%s\"}",
 		  ps.state, ps.take, ps.channel, ps.take_i, ps.takes, ps.ch_i, ps.channels, (unsigned) (ps.pos / 48),
-		  (unsigned) (ps.len / 48), ps.level, ps.underruns, ps.error);
+		  (unsigned) (ps.len / 48), ps.level, ps.underruns, (int) s_nPlaySlot, ps.error);
 	pOut->Append (t);
 }
 

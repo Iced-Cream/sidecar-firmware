@@ -153,7 +153,7 @@ struct PlayInfo {
   char take[24], channel[12];
   char error[32];          // "" none
 };
-struct PlayInput { int toggle, channel, take, level; };
+struct PlayInput { int toggle, channel, take, level, slot; };   // slot: the box whose REC page pushed B last (gap 3: playback plays into it)
 void remote_play(const PlayInfo& i);   // the first call: a player exists (the page takes B / C / D from then on)
 bool remote_play_take(PlayInput* in);   // false: nothing since the last call
 extern const ExtraPage kRecPage;

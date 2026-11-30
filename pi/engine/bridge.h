@@ -128,6 +128,11 @@ int box_slot(const char* sel);
 // The output stage slot's voices sound through now: 0 the base box's (g_Output), 1 the side stage (g_OutputSide,
 // side_out.h), -1 neither (no box there). Any core.
 int stage_of_slot(int slot);
+int display_slot();
+bool slot_held(int slot);                                           // a box holds voice slot slot (core::device::held)                                                 // the slot the touchscreen follows (core::ui::remote_display_slot: the base box's before any)
+// box=S:<command> on core 0 (core/device/device.h box_prefix): S's slot and *rest the command; -1 no selector (*rest p);
+// -2 a selector naming no box (*rest the reason)
+int box_select(const char* p, const char** rest);
 // The console's box selector (core/device/device.h box_prefix): "box=S:<command>" runs <command> through run(ctx, command)
 // inside slot S's Scope (S 0..1, or rytm / a4 / dt). False: no selector (p is the base box's, as ever). A selector naming
 // no box attached is logged and taken. The control core (CEngineCores::Command).
@@ -186,15 +191,17 @@ int seqx_json(char* out, int cap);   // seqtop: "\"seqx\":{..}" - the pattern's 
 // f[i * stride + c], the box's 12 channels first) from its IN completion. Either box alike.
 bool tap_on(int slot);
 void tap_in(int slot, const int32_t* f, int n, int stride);
-// GRANULAR's live sources (core/granular/granular.h): gr_live_on() while a voice reads one, then each IN block's frames
-// (as tap_in's) from the IN completion into its capture ring
-bool gr_live_on();
-void gr_live_in(const int32_t* f, int n, int stride);
-// LIVE IN (core/livein/livein.h): livein_on() while a voice plays it, then each IN block's frames (as tap_in's) from the
-// IN completion into its ring (the device's AUDIO IN channels); the output FIFO's target for its latency estimate (core
-// 3, once a second); a LIVE IN voice's STATUS words ("LIVE -18DB"; 0: the voice is not LIVE IN)
-bool livein_on();
-void livein_in(const int32_t* f, int n, int stride);
+// GRANULAR's live sources (core/granular/granular.h): gr_live_on(slot) while a voice of slot's reads one, then each IN
+// block's frames of that slot's box (as tap_in's) from the IN completion into its slot's capture ring (gap 3: each box
+// its own, slot 0 and slot 1 the same)
+bool gr_live_on(int slot);
+void gr_live_in(int slot, const int32_t* f, int n, int stride);
+// LIVE IN (core/livein/livein.h): livein_on(slot) while a voice of slot's plays it, then each IN block's frames of that
+// slot's box (as tap_in's; d its stream's row) from the IN completion into its slot's ring (the box's AUDIO IN channels;
+// gap 3: each box its own); the output FIFO's target for its latency estimate (core 3, once a second); a LIVE IN voice's
+// STATUS words ("LIVE -18DB"; 0: the voice is not LIVE IN)
+bool livein_on(int slot);
+void livein_in(int slot, const core::out::Device* d, const int32_t* f, int n, int stride);
 // 0.5.0 SIDECHAIN (core/fx/sidechain.h): sidechain_on() while an insert chain's stage reads a stem or AUDIO IN, then each IN block's
 // frames (as livein_in's) into the key bus
 bool sidechain_on(int slot);   // (each slot's chains key from their own box's IN)
@@ -233,7 +240,7 @@ struct RuiPlay {
   char take[24], channel[12], error[32];
 };
 void rui_play(const RuiPlay& p);
-bool rui_play_take(int* toggle, int* channel, int* take, int* level);
+bool rui_play_take(int* toggle, int* channel, int* take, int* level, int* slot);   // slot: the box whose REC page pushed B
 void reinit_voices();                  // core::voices_init and every voice back on PLAITS (after the boot self-check)
 // The boot bench (one core at a time, before the render loops start): voice 0 on the machine (the note adapter's
 // defaults, note 48, a retrigger on note 55 halfway), 4000 blocks = 1 s of audio. Returns the render ticks (generic

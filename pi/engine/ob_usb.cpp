@@ -2015,6 +2015,12 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 			}
 			if (s_bActive) loop_pi::OutMix (m_nSlot, F, ob::kFramesPerBlock, nRender);	// its own looper's loop onto its returns, after its master FX (core/loop)
 			spectrum_pi::FromOut ((int) m_nSlot, m_pAudio->post, V, X, F, ob::kFramesPerBlock);	// the spectrum's strip when it is this box's (either box alike; a copy)
+			// gap 3 (slot 0 and slot 1 the same): a take's playback onto its MAIN L / R and the browser's preview on its POST
+			// pair, when this box asked for them (rec_pi.h PlaySlot, core/samp/preview.h), as the primary stream does
+			if (rec_pi::PlaySlot () == (int) m_nSlot) g_Play.mix (F, ob::kFramesPerBlock);
+#if CORE_MSAMP
+			core::preview::mix (F, ob::kFramesPerBlock, m_pAudio->post[0], m_pAudio->post[1], (int) m_nSlot);
+#endif
 			if (bRec && side_out::g_on)
 			{
 				u8 nSt = 0;				// its voices on PRE / POST: their take files stereo
@@ -2054,9 +2060,9 @@ void CObUsb::FillOut (u8 *pBuf, unsigned nBlocks)
 		if (s_bActive) masterfx_pi::Process (nBase, core::out::device (), F, ob::kFramesPerBlock);	// the master chain over all that (masterfx_pi.h)
 		if (s_bActive) loop_pi::OutMix (m_nSlot, F, ob::kFramesPerBlock, nRender);	// this box's looper's loop onto its returns, after the master FX (core/loop, spec-050 3.5)
 		spectrum_pi::FromOut (nBase, core::out::device ().post, V, X, F, ob::kFramesPerBlock);	// the spectrum's strip when it is the base box's, while a reader wants it (a copy)
-		g_Play.mix (F, ob::kFramesPerBlock);		// a take's playback onto MAIN L / R (rec_play.h; idle: nothing)
+		if (rec_pi::PlaySlot () == (int) m_nSlot) g_Play.mix (F, ob::kFramesPerBlock);	// a take's playback onto MAIN L / R, when this box asked for it (rec_play.h, rec_pi.h; idle: nothing)
 #if CORE_MSAMP
-		core::preview::mix (F, ob::kFramesPerBlock, core::out::device ().post[0], core::out::device ().post[1]);	// the browser's preview on POST (core/samp/preview.h; idle: nothing)
+		core::preview::mix (F, ob::kFramesPerBlock, core::out::device ().post[0], core::out::device ().post[1], (int) m_nSlot);	// the browser's preview on POST, when this box's browser started it (core/samp/preview.h; idle: nothing)
 #endif
 		{
 			u8 nSt = 0;					// the voices on PRE / POST: their take files stereo
@@ -2254,6 +2260,17 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 					for (int c = 0; c < ob::kChannels; c++) T[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
 				bridge::tap_in ((int) m_nSlot, &T[0][0], ob::kFramesPerBlock, ob::kChannels);
 			}
+			// GRANULAR's live sources and LIVE IN's AUDIO IN (gap 3: each box its own, slot 0 and slot 1 the same, primary
+			// stream or side): this box's frames into its slot's capture ring (core/granular/granular.h) and ring (core/livein)
+			const boolean bGr = bridge::gr_live_on ((int) m_nSlot), bLi = bridge::livein_on ((int) m_nSlot);
+			if (bGr || bLi)
+			{
+				s32 L[ob::kFramesPerBlock][ob::kChannels];
+				for (int f = 0; f < ob::kFramesPerBlock; f++)
+					for (int c = 0; c < ob::kChannels; c++) L[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
+				if (bGr) bridge::gr_live_in ((int) m_nSlot, &L[0][0], ob::kFramesPerBlock, ob::kChannels);
+				if (bLi) bridge::livein_in ((int) m_nSlot, m_pAudio, &L[0][0], ob::kFramesPerBlock, ob::kChannels);
+			}
 			if (!Primary ())			// a box beside the primary stream: its audio is not the engine's (yet)
 			{
 				int32_t s = ob::block_sample (pBlk, ob::kChannels, 0, 0) >> 8;
@@ -2290,20 +2307,6 @@ void CObUsb::InDone (unsigned i, CUSBRequest *pURB)
 					for (int c = 0; c < ob::kChannels; c++) I[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
 				if (bRecIn) g_Rec.in_block (I, ob::kFramesPerBlock);
 				if (bSampIn) bridge::samp_in (&I[0][0], ob::kFramesPerBlock, ob::kChannels);
-			}
-			if (bridge::gr_live_on ())	// GRANULAR's live sources (core/granular/granular.h): into its capture ring
-			{
-				s32 G[ob::kFramesPerBlock][ob::kChannels];
-				for (int f = 0; f < ob::kFramesPerBlock; f++)
-					for (int c = 0; c < ob::kChannels; c++) G[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
-				bridge::gr_live_in (&G[0][0], ob::kFramesPerBlock, ob::kChannels);
-			}
-			if (bridge::livein_on ())	// LIVE IN's AUDIO IN (core/livein/livein.h): into its ring, as it comes
-			{
-				s32 L[ob::kFramesPerBlock][ob::kChannels];
-				for (int f = 0; f < ob::kFramesPerBlock; f++)
-					for (int c = 0; c < ob::kChannels; c++) L[f][c] = ob::block_sample (pBlk, ob::kChannels, f, c);
-				bridge::livein_in (&L[0][0], ob::kFramesPerBlock, ob::kChannels);
 			}
 			if (core::out::meas::active () && core::out::meas::slot () == core::out::g_base_slot)	// stereo=measure: MAIN L/R read back (core/fx/out_measure.h), the base box's
 				for (int f = 0; f < ob::kFramesPerBlock; f++)
