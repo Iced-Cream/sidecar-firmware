@@ -19,7 +19,8 @@ of both boxes; at t 33 still loaded, owners -1 and 137; at t 40 none loaded; exa
 UART log; no panic / assert.
 
   tools/qemu/code_gate.py KERNEL OUTDIR
-Environment: BLOB (the .scx), NAME (its name, default TGAIN), EMU (the sidecar-emu checkout, default ../sidecar-emu beside
+Environment: BLOB (the .scx), BLOB_NAME (its name, default TGAIN;
+not NAME: WSL sets NAME to the host name, and an OFFER under that name is refused 75 5 after its upload), EMU (the sidecar-emu checkout, default ../sidecar-emu beside
 this repo), QEMU (default $EMU/build/qemu-system-aarch64), CPUS, HTTP_PORT, WORDS (default "sdport=0 display=0 bench=0").
 Needs mtools and sfdisk / mkfs.vfat (sidecar-emu tools/mkcard.sh).
 """
@@ -29,7 +30,7 @@ KERNEL, OUT = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 HERE = os.path.dirname(os.path.abspath(__file__))
 EMU = os.path.abspath(os.environ.get("EMU", os.path.join(HERE, "..", "..", "..", "sidecar-emu")))
 BLOB = os.path.abspath(os.environ.get("BLOB", os.path.join(HERE, "..", "..", "..", "sidecar-core", "blobs", "build", "tgain.scx")))
-NAME = os.environ.get("NAME", "TGAIN")
+NAME = os.environ.get("BLOB_NAME", "TGAIN")   # not $NAME: WSL exports the host name there
 WORDS = os.environ.get("WORDS", "sdport=0 display=0 bench=0")
 os.makedirs(OUT, exist_ok=True)
 LOG = open(os.path.join(OUT, "run.log"), "w")
