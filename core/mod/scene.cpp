@@ -31,7 +31,7 @@ struct M {
 };
 // 3(c) (option A): each voice slot's scenes, fader, morph and file state (the A4's scenes are its project's), the slot
 // in hand's (Sl(): device::cur(), prj_slot); its morph ticks in its own pass of mod::tick. The Rytm's QPERF knob and
-// its own scene are the Rytm's (slot 0's fader).
+// its own scene are the Rytm's (its own slot's fader).
 struct Sl {
   State st;
   // the played fader: from `from` at set_ms to st.fader smooth_ms later, linearly
