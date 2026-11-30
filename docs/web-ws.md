@@ -177,10 +177,11 @@ clients at the default 1 s that is two `/status` builds a second, as the old pag
 The server's first message:
 
 ```json
-{"type":"hello","payload":{"proto":2,"server":"sidecar","version":"0.4.2",
- "topics":["status","log","boxes","box@0","box@1","clock@0","clock@1"],"later":["mods"],"slots":2,"perBox":["box","clock"],
- "caps":["auth","sub","unsub","cmd","ping","ack"],"auth":"token","window":4,"maxMsg":4096,"minMs":250,"maxMs":10000,
- "rates":{"status":[250,1000],"log":[250,500],"boxes":[250,1000],"box":[250,1000],"clock":[33,100]}}}
+{"type":"hello","payload":{"proto":2,"server":"sidecar","version":"0.5.0-dev",
+ "topics":["status","log","boxes","box@0","box@1","clock@0","clock@1","mods@0","mods@1"],"later":[],"slots":2,
+ "perBox":["box","clock","mods"],"caps":["auth","sub","unsub","cmd","ping","ack"],"auth":"token","window":4,"maxMsg":4096,
+ "minMs":250,"maxMs":10000,"rates":{"status":[250,1000],"log":[250,500],"boxes":[250,1000],"box":[250,1000],"clock":[33,100],
+ "mods":[250,1000]}}}
 ```
 
 - `proto` 2 is the generic engine's (per-box topics, `payload.box`); the voice line's web app speaks 1 and stops with

@@ -8,7 +8,7 @@ rytm-a4 (the Rytm at boot, the A4 once the web answers), a4-rytm (the other way 
 Judged, each precondition before what depends on it:
   - the web is up and the engine is the generic one;
   - /ws: an upgrade from another site's Origin is refused (403); ours is taken (101), the hello says proto 2, slots 2,
-    perBox [box, clock] and lists box@0, box@1, clock@0, clock@1, boxes, log;
+    perBox [box, clock, mods], nothing later, and lists box@0, box@1, clock@0, clock@1, mods@0, mods@1, boxes, log;
   - sub ["boxes", "box", "clock", "log"]: the reply lists every instance (the bare names = both slots);
   - both boxes in their slots (/status), the companions go (each box's own 2C clock);
   - from the pushes: "boxes" holds the first box in slot 0 and the second in slot 1 (with UIDs for two Rytms); box@0 and
@@ -226,8 +226,10 @@ try:
     hello = next((m for _, m in ws.msgs if m.get("type") == "hello"), None)
     hp = (hello or {}).get("payload", {})
     log("hello:", json.dumps(hp))
-    want = ["status", "log", "boxes", "box@0", "box@1", "clock@0", "clock@1"]
-    check("hello: proto 2, slots 2, perBox box and clock", hp.get("proto") == 2 and hp.get("slots") == 2 and hp.get("perBox") == ["box", "clock"])
+    # mods@S per box since S8j (#71): the mods' web bundles, served, so no longer under "later"
+    want = ["status", "log", "boxes", "box@0", "box@1", "clock@0", "clock@1", "mods@0", "mods@1"]
+    check("hello: proto 2, slots 2, perBox box, clock and mods", hp.get("proto") == 2 and hp.get("slots") == 2
+          and hp.get("perBox") == ["box", "clock", "mods"] and hp.get("later") == [], json.dumps({k: hp.get(k) for k in ("proto", "slots", "perBox", "later")}))
     check("hello: every instance listed", hp.get("topics") == want, json.dumps(hp.get("topics")))
     ws.send({"type": "auth", "id": 1, "payload": {"token": "0" * 32}})   # paircode=0: the gate is off, any token
     r = ws.reply(1)
