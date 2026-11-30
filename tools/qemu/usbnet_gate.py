@@ -171,7 +171,7 @@ class Ws:
                     if m.get("type") == "pub":
                         self.send({"type": "ack", "seq": m["seq"]})
 
-    def reply(self, id, secs=10):
+    def reply(self, id, secs=30):   # QEMU under load: a reply can queue 10+ s behind pushes
         end = time.time() + secs
         while time.time() < end and not self.dead:
             for _, m in self.msgs:
@@ -365,11 +365,14 @@ try:
             json.dump(st, open(os.path.join(A.outdir, "status-end.json"), "w"), indent=1)
             log("usbNet at the end:", json.dumps(st.get("usbNet")))
 finally:
-    os.killpg(qemu.pid, signal.SIGTERM)
-    try:
-        qemu.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        os.killpg(qemu.pid, signal.SIGKILL); qemu.wait()
+    if qemu.poll() is None:
+        os.killpg(qemu.pid, signal.SIGTERM)
+        try:
+            qemu.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(qemu.pid, signal.SIGKILL); qemu.wait()
+    else:
+        log("QEMU had already exited:", qemu.returncode, open(os.path.join(A.outdir, "qemu.out")).read()[-300:])
     for p in stubs.values():
         try:
             os.killpg(p.pid, signal.SIGTERM)
