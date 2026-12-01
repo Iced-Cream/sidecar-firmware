@@ -21,6 +21,7 @@
 #include "pool/pool.h"
 #include "seq/seq.h"
 #include "store/store.h"
+#include "voices.h"
 
 using namespace core;
 
@@ -169,6 +170,51 @@ int main() {
     CHECK(!arp::on(a4v) && arp::on(0));
   }
   printf("  arp: the Rytm's track 1 read from its own tables in the A4's Scope\n");
+
+  // ---- #81 per box (held: the voice's holds): a real PLAY -> STOP arms only its own box's late-trig grace; a box's CC 120 (all_notes_off(slot), in
+  // its Scope) ends only its own voices' arps; "panic" (-1) ends every box's
+  {
+    device::Scope in(device::g_links[1]);
+    arp::set(0, up);   // the A4's track 1 on again
+  }
+  CHECK(arp::on(0) && arp::on(a4v));
+  g_us += 400000;
+  host_fake_time(true, g_us);
+  transport(1, 1);
+  transport(1, 0);   // the A4: PLAY, STOP: its grace armed, the Rytm's not
+  CHECK(seq::transport_at(0) == seq::kStop && seq::transport_at(1) == seq::kStop);
+  CHECK(arp::trig(0, 60, 100, nullptr) && arp::trig(a4v, 60, 100, nullptr));
+  printf("  grace: after the A4's STOP the Rytm's trig %s, the A4's %s\n", arp::held(0) ? "held" : "swallowed",
+         arp::held(a4v) ? "held" : "swallowed");
+  CHECK(arp::held(0) && !arp::held(a4v));
+  arp::trig_off(0);
+  blocks(4);
+  g_us += 400000;
+  host_fake_time(true, g_us);
+  transport(0, 1);
+  transport(0, 0);   // the Rytm: PLAY, STOP: now the Rytm's grace, the A4's long over
+  CHECK(arp::trig(0, 62, 100, nullptr) && arp::trig(a4v, 62, 100, nullptr));
+  CHECK(!arp::held(0) && arp::held(a4v));
+  arp::trig_off(a4v);
+  blocks(4);
+  printf("  grace: after the Rytm's STOP the mirror image\n");
+
+  g_us += 400000;
+  host_fake_time(true, g_us);
+  CHECK(arp::trig(0, 64, 100, nullptr) && arp::trig(a4v, 64, 100, nullptr));
+  CHECK(arp::held(0) && arp::held(a4v));
+  {
+    device::Scope in(device::g_links[1]);
+    all_notes_off(1);   // the A4's CC 120
+  }
+  CHECK(arp::held(0) && !arp::held(a4v));
+  CHECK(arp::trig(a4v, 64, 100, nullptr) && arp::held(a4v));
+  all_notes_off(0);   // the Rytm's CC 120
+  CHECK(!arp::held(0) && arp::held(a4v));
+  CHECK(arp::trig(0, 64, 100, nullptr) && arp::held(0));
+  all_notes_off();   // "panic": every box's
+  CHECK(!arp::held(0) && !arp::held(a4v));
+  printf("  CC 120: each box's ends its own arps only; panic ends both\n");
 
   hooks.transport = nullptr;
   hooks.transport_box = nullptr;

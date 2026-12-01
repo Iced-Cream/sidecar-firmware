@@ -12,6 +12,7 @@
 #include "machines.h"
 #include "midim/midim.h"
 #include "pool/pool.h"
+#include "device/device.h"
 #if CORE_MSAMP
 #include "nmach.h"
 #endif
@@ -340,6 +341,22 @@ CORE_COLD void midi(int src, uint8_t status, uint8_t d1, uint8_t d2) {
   }
   // the rest (CCs, pitch bend, aftertouch, program changes): the Rytm's, on the routed channel
   forward((uint8_t)(kind | target(src, ch).fwd), d1, d2);
+}
+
+CORE_COLD void all_off(int slot) {
+  for (int i = 0; i < kSrcs; ++i) {
+    Src& s = srcs[i];
+    bool all = true;
+    for (Key& k : s.k) {
+      if (!k.used) continue;
+      // 3(c): slot >= 0 only that box's keys: a Sidecar voice of its own, or a key forwarded to the Rytm with no voice of ours
+      // (the forward goes to the Rytm: CC 120 from another box leaves it)
+      const bool mine = slot < 0 || (k.vi >= 0 ? (kVoiceSlots > 1 ? slot_of_voice(k.vi) : 0) == slot : device::rytm_at(slot));
+      if (mine) release(i, k);
+      else all = false;
+    }
+    if (all) s.sustain = false;   // (a pedal held over another box's keys stays down)
+  }
 }
 
 CORE_COLD void tick(uint32_t ms) {

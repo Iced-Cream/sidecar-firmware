@@ -29,6 +29,7 @@ constexpr double kSwingFrac[kSwings] = {0.0, 0.16, 0.32};                       
 constexpr int kGatePct[kGates] = {25, 50, 100};
 constexpr int kSwingPct[kSwings] = {50, 58, 66};
 constexpr int kMinGate = 96;                    // frames: 2 ms
+constexpr uint32_t kStopGraceMs = 150;         // a trig this soon after a STOP is the sequencer's late report, not a pad
 constexpr int kCatchMax = 384;                  // frames after a grid point that still count as on it (8 ms, plus the latency)
 
 struct Held {
@@ -73,8 +74,11 @@ struct Sl {
   uint32_t rnd = 0x2545F491u;
   uint32_t check_ms = 0;
   uint16_t pins_sent = 0xFFFF;
+  uint32_t stop_ms = 0;   // its transport's last real PLAY -> STOP / pause (|1; 0 none): a trig report that trails its step lands just after it
 };
 Sl g_sl[kVoiceSlots];
+struct Late { bool on; uint8_t note, vel; uint32_t ms; float p[16]; };
+Late late[kVoices];   // a trig swallowed in its slot's grace: re-held when that slot's PLAY report follows it
 inline int vslot(int vi) { return kVoiceSlots > 1 && vi >= 0 && vi < kVoices ? slot_of_voice(vi) : 0; }
 // the slot in hand (prj_slot, read inline as seq's sq_slot: cfg_at runs a block's every voice)
 inline int cur_slot() {
@@ -358,6 +362,16 @@ CORE_COLD bool live_off(int vi, int ch, int key) {
 CORE_COLD bool trig(int vi, int note, int vel, const float* p) {
   vi = voice_wrap(vi);
   if (!on(vi)) return false;
+  // a sequencer trig's report trails its step: one that lands just after the STOP (its 0x11 never comes, the Rytm is stopped)
+  // would be held for ever. Nothing plays it: the STOP ended the notes. A pad or a key is never this soon after a STOP.
+  // 3(c): the voice's own slot's STOP and transport (the other box's PLAY / STOP does not touch it)
+  if (const uint32_t sm = SV(vi).stop_ms; sm && seq::transport_at(vslot(vi)) != seq::kPlay && (int32_t)(now_ms() - sm) <= (int32_t)kStopGraceMs) {   // (signed: sm is now | 1, one ms ahead on an even ms)
+    Late& l = late[vi];   // (a PLAY's first trig can come before its report: play_began brings it back)
+    l.on = true, l.note = (uint8_t)note, l.vel = (uint8_t)vel, l.ms = now_ms();
+    if (p) memcpy(l.p, p, sizeof l.p);
+    else memset(l.p, 0, sizeof l.p);
+    return true;
+  }
   drop(vi, kLiveTrig, -1, -1);   // mono on the voice, as a trig is
   if (!vo[vi].n) vo[vi].seq_cfg = false;
   const V& x = v[vi];
@@ -453,6 +467,20 @@ void block(int64_t h, int slot) {
   if (us > l.st.worst_us) l.st.worst_us = us;
 }
 
+CORE_COLD void arm_grace(bool on, int slot) {
+  if (slot < 0 || slot >= kVoiceSlots) return;
+  g_sl[slot].stop_ms = on ? (now_ms() | 1) : 0;
+}
+CORE_COLD void play_began(int slot) {
+  if (slot < 0 || slot >= kVoiceSlots) return;
+  g_sl[slot].stop_ms = 0;
+  for (int vi = 0; vi < kVoices; ++vi) {
+    if (vslot(vi) != slot) continue;
+    Late& l = late[vi];
+    if (l.on && now_ms() - l.ms <= kStopGraceMs) trig(vi, l.note, l.vel, l.p);
+    l.on = false;
+  }
+}
 CORE_COLD void stop(int slot) {
   for (int vi = 0; vi < kVoices; ++vi) {
     Vo& x = vo[vi];
@@ -463,6 +491,9 @@ CORE_COLD void stop(int slot) {
     x.started = false;   // what stays (keys, pads) runs on free
     x.seq_cfg = false;
   }
+}
+CORE_COLD void stop_repeat(int transport, int slot) {
+  if (transport != seq::kPlay) stop(slot);
 }
 CORE_COLD void end(int vi) {
   if (vi < 0 || vi >= kVoices) return;
@@ -566,6 +597,7 @@ CORE_COLD void reset() {
   memset(lk, 0, sizeof lk);
   for (Vo& x : vo) x.note = -1;
   for (Sl& l : g_sl) l = Sl{};
+  memset(late, 0, sizeof late);
   running = 0;
 }
 

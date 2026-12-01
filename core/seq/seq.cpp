@@ -154,6 +154,8 @@ void set_transport(int t) {
   if (t != kPlay) midim::stop(s);   // MIDI: what the sequencers hold ends here, whatever 0x11s come
 #endif
   if (t != kPlay) arp::stop(s);     // the arpeggiator: a trig's and the sequencer's notes end, keys run on free
+  if (t != kPlay) arp::arm_grace(was == kPlay, s);   // only a real PLAY -> STOP / pause arms the slot's late-trig grace
+  else arp::play_began(s);
   const uint8_t rt = t == kPlay ? (was == kPause ? 0xFB : 0xFA) : 0xFC;
   if (device::rytm_at(s) && hooks.transport) hooks.transport(rt);
   if (hooks.transport_box) hooks.transport_box(s, rt);
@@ -2199,6 +2201,7 @@ CORE_COLD void on_state(const uint8_t* a, int n) {
       int s = a[1];
       if (s == kStop) {
         if (transport() != kStop) on_stop();
+        else arp::stop_repeat(kStop, sq_slot());   // STOP said again (a resync's report): the arp's trig holds the stopped box will not end
         set_transport(kStop);
       } else if (s == kPause) {
         if (transport() == kPlay) {
@@ -2256,7 +2259,13 @@ CORE_COLD void on_state(const uint8_t* a, int n) {
       uint16_t now_muted = (uint16_t)(silenced_now() & ~was);
       out::set_mutes(sq_slot(), silenced_now());   // the slot's PRE / POST voices' mute gates (core/fx/out.h)
       for (int r = 0; r < kRytmTracks; ++r)
-        if (now_muted >> r & 1) release(r);
+        if (now_muted >> r & 1) {
+          release(r);
+          int vi = voice_of(r);   // the arp's hold of the Rytm's own trig (release ends only the sequencer's notes): a voice no other heard track plays
+          bool other = false;
+          for (int t = 0; vi >= 0 && t < kRytmTracks; ++t) other |= t != r && voice_of(t) == vi && !(silenced_now() >> t & 1);
+          if (vi >= 0 && !other) arp::trig_off(vi);
+        }
       return;
     }
     case kRec:
@@ -2929,6 +2938,8 @@ CORE_COLD void init() {
   }
 }
 
+CORE_COLD void release_all() { release(-1); }
+
 CORE_COLD void reset() {
   if (!cur()) cur() = new Pattern, nxt() = new Pattern, sav() = new Pattern, clip_p() = new Pattern, undo_p() = new Pattern;
   clear(*cur(), 0), clear(*nxt(), -1), clear(*sav(), -1), clear(*clip_p(), -1), clear(*undo_p(), -1);
@@ -2951,6 +2962,7 @@ CORE_COLD void reset() {
   for (int r = 0; r < kRytmTracks; ++r)
     clk()[r].reset(), restart()[r] = true, planned()[r] = 0, play_abs()[r] = -1, voff()[r] = 0, vq()[r] = Ratio{0, 1};
   set_transport(kStop);   // a take recording through a project load / hello ends (FC), as at the Rytm's STOP
+  arp::arm_grace(false, sq_slot());   // (a hello's or a project load's STOP is no late-report case)
   hframes() = 0, transport_frame() = INT64_MIN, bpm() = 0, mask() = 0, legacy_mask() = 0, clock_now() = 0, mask_sent() = -1, hello_due() = true, mutes() = 0, solos() = 0;
   out::set_mutes(sq_slot(), 0);   // (the slot's own mute gate)
   rec_live() = rec_grid() = false;
@@ -4558,6 +4570,7 @@ double play_pos(int r) {
 
 CORE_COLD int pattern_now() { Pattern* p = cur(); return p ? p->index : -1; }
 CORE_COLD int transport_now() { return transport(); }
+CORE_COLD int transport_at(int s) { return s >= 0 && s < kVoiceSlots ? transport.at(s) : kStop; }
 
 CORE_COLD NoteEdit note_edit() {
   if (!cur()) reset();

@@ -18,6 +18,8 @@
 #include "fx/out.h"      // the OUT route (CORE_POLY builds): PRE / POST voices render stereo
 #include "poly.h"
 #include "arp/arp.h"
+#include "keys.h"
+#include "midim/midim.h"
 #include "inst.h"     // E0: the sequencer's instances (CORE_POLY builds)
 #include "seq/seq.h"
 #include "user/um.h"
@@ -845,6 +847,39 @@ CORE_COLD void voice_silence(int vi) {
   }
 #endif
   silenced[voice_wrap(vi)] = true;
+}
+
+CORE_COLD void all_notes_off(int slot) {
+  auto mine = [slot](int vi) { return slot < 0 || (kVoiceSlots > 1 ? slot_of_voice(vi) : 0) == slot; };
+#if CORE_POLY
+  for (int vi = 0; vi < kVoices; ++vi)
+    if (mine(vi)) arp::end(vi);   // the arps first: each ends its sounding note and drops every hold (trig, sequencer, keys, pads)
+  // the sequencer's notes and the ones waiting for their off: the slot in hand's (a box's CC 120 comes in its Scope); every
+  // live box's for -1
+  if (slot >= 0 || kVoiceSlots < 2) {
+    seq::release_all();
+  } else {
+    for (int s = 0; s < kVoiceSlots; ++s)
+      if (device::live(s) || s == device::g_cur->index) {
+        device::Scope in(device::g_links[s]);
+        seq::release_all();
+      }
+  }
+  keys::all_off(slot);   // the keyboards' notes (forwarded ones to the Rytm too)
+#endif
+#if CORE_MSAMP
+  for (int vi = 0; vi < kVoices; ++vi)
+    if (mine(vi)) midim::silence(vi);   // the MIDI machines' notes: a note off each, on every destination
+#endif
+  for (int vi = 0; vi < kVoices; ++vi)
+    if (mine(vi)) voice_silence(vi);
+}
+
+CORE_COLD bool panic_command(const char* p, char* out, int cap) {
+  if (strcmp(p, "panic")) return false;
+  all_notes_off();
+  sniprintf(out, cap, "panic: all notes off");
+  return true;
 }
 
 CORE_COLD void voice_note_off(int vi) {

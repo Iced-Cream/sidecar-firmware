@@ -79,6 +79,9 @@ int locked(int vi);                         // the mask in force, 0 none
 // its own pass, its transport's STOP. A box's codes come from the ARP page or the console (no box but the Rytm stores them yet).
 void block(int64_t h, int slot = 0);        // seq::pre_block, each render block of slot's pass: h its first frame, slot's voices
 void stop(int slot = -1);                   // slot's transport left PLAY (-1: every slot's)
+void arm_grace(bool on, int slot);          // seq.cpp: slot's real PLAY -> STOP / pause arms the 150 ms in which a trailing trig report on its voices is not held; a hello's STOP does not
+void play_began(int slot);                  // slot's transport went to PLAY: a trig on its voices swallowed in the grace just before it is held now
+void stop_repeat(int transport, int slot);  // slot's transport said STOP / pause again (it did not change): a trig's and the sequencer's holds on its voices end as at stop(slot); keys and pads run on. PLAY: nothing
 void kit_changed(int slot = -1);            // slot >= 0: that box's voices only (-1 every voice). Another active kit: every voice's notes end, but a trig of the last kFreshMs (the new kit's own: its 3B comes after it)
 void link_lost();                           // the Rytm's USB gone: every note ends, no 0x11 will come
 void end(int vi);                           // vi's notes end now (a machine change, a silence)

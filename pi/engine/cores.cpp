@@ -216,12 +216,24 @@ static void FromRytm (const u8 *pData, int nLength)
 	s_Rx.on_sysex (TicksToUs (Ticks ()), pData, nLength);	// the arrival, before the handling below takes its time
 	ToCore (pData, nLength);
 }
+// A box's CC 120 (All Sound Off, any channel: the Rytm's STOP STOP) on transport t: its own slot's notes end, every source's
+// (voices, arps, its sequencer, its keys: core::all_notes_off(slot), #81), the other box plays on (3(c), slots symmetric).
+// bFx: its send FX fade out and clear here too (transport 1's FX come through link1's AllSoundOffIn). No box yet: nothing.
+static void StopStop (int nTransport, boolean bFx)
+{
+	const int nSlot = bridge::transport_slot (nTransport);
+	if (nSlot < 0) return;
+	bridge::all_notes_off (nSlot);
+	if (bFx) sendfx_pi::AllSoundOff (nSlot);
+}
+static void StopStop0 (void) { StopStop (0, TRUE); }
+static void StopStop1 (void) { StopStop (1, FALSE); }
 static void OnChannel (u8 s, u8 a, u8 b)
 {
 	if ((s & 0xF0) == 0x90 && b) { s_nNotes++; s_nNoteChans |= 1u << (s & 0x0F); }
 	bridge::rytm_channel (0, s, a, b);	// the Rytm's (if this transport's box is it): its LFO TRIGs, SIDECHAIN track trigs, poly FM pads
-	if (s_bNotes && !s_bModded[0]) s_Notes[0].Channel (s, a, b);
-	else if ((s & 0xF0) == 0xB0 && a == 120) sendfx_pi::AllSoundOff (bridge::transport_slot (0));	// the send FX hear it with the notes off too: this transport's box's (3(c))
+	if (s_bNotes && !s_bModded[0]) s_Notes[0].Channel (s, a, b);	// (its CC 120: StopStop0, below)
+	else if ((s & 0xF0) == 0xB0 && a == 120) StopStop (0, TRUE);	// a modded box's STOP STOP: its notes end (its running arps too), its send FX hear it as well
 }
 // A box's realtime bytes, transport t's (0 the host link's g_MidiIn, 1 the second box's, link1.h): its own slot's clock
 // first, its LFOs' and its send FX's STUTTER grid (bridge::realtime_link, 3(c) step 10). Then the Pi-wide jobs, each
@@ -276,7 +288,8 @@ static void OnChannel1 (u8 s, u8 a, u8 b)
 {
 	if ((s & 0xF0) == 0x90 && b) { s_nNotes++; s_nNoteChans |= 1u << (s & 0x0F); }
 	bridge::rytm_channel (1, s, a, b);	// a Rytm on the second transport (the Teensy relay): its note-out, as on the host link
-	if (s_bNotes && !s_bModded[1]) s_Notes[1].Channel (s, a, b);
+	if (s_bNotes && !s_bModded[1]) s_Notes[1].Channel (s, a, b);	// (its CC 120: StopStop1)
+	else if ((s & 0xF0) == 0xB0 && a == 120) StopStop (1, FALSE);	// a modded box's STOP STOP (its send FX: AllSoundOffIn)
 }
 static MidiIn s_Midi1 (Sysex1, OnChannel1);
 static void Byte1 (uint8_t b) { s_Midi1.Feed (b); }
@@ -770,6 +783,7 @@ void CEngineCores::Control (void)
 	// silence (docs/pi-engine.md "FIFO target").
 	EventStream ();
 	bridge::keys_set_forward (KeysToRytm);
+	s_Notes[0].SetAllOff (StopStop0), s_Notes[1].SetAllOff (StopStop1);	// each adapter's CC 120: its own box's (not every box's)
 	bridge::asamp_set_midi_out (AsampMidiOut);
 	bridge::midim_set_out (MidimOut);
 	CLogger::Get ()->Write (From, LogNotice, "core 3 up: control (fifo target %u frames, MIDI notes %s)", s_nTarget,

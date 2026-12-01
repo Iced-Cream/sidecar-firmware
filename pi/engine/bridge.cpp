@@ -236,6 +236,15 @@ void seq_block() {
   um::pre_block();   // API 3: the block's transport snapshot for the user machines (core/user/um.h)
 }
 void seq_block_side(int slot) { core::seq::pre_block_side(slot); }   // (3(c): um's snapshot stays once a base block)
+// a box's CC 120 (slot >= 0, in its Scope: that box's notes only) or the console's "panic" (-1: every box's)
+void all_notes_off(int slot) {
+  if (slot >= 0 && slot < core::kVoiceSlots && core::kVoiceSlots > 1) {
+    core::device::Scope in(core::device::g_links[slot]);
+    core::all_notes_off(slot);
+    return;
+  }
+  core::all_notes_off(slot);
+}
 void poly_midi(uint8_t st, uint8_t d1, uint8_t d2) {
   core::poly::midi(st, d1, d2);           // (and through its note sink the sequencer's recording and step entry)
 }
@@ -282,7 +291,8 @@ int samp_json(char* out, int cap) {
   return k;
 }
 bool poly_command(const char* p, char* out, int cap) {
-  return core::poly::command(p, out, cap) || core::msamp::command(p, out, cap) || core::nm::command(p, out, cap) ||   // wt / gr
+  return core::panic_command(p, out, cap) ||   // "panic": every note off, every arp ended (core/voices.h)
+         core::poly::command(p, out, cap) || core::msamp::command(p, out, cap) || core::nm::command(p, out, cap) ||   // wt / gr
          core::seq::command(p, out, cap) || core::keys::command(p, out, cap) || core::rytm_dump::command(p, out, cap) || core::ui::fill_command(p, out, cap) ||
          core::song::command(p, out, cap) || core::inst::command(p, out, cap) ||
          core::ins::command(p, out, cap) ||   // fx-ins: "ins", "ins=..." (core/fx/insert.h)

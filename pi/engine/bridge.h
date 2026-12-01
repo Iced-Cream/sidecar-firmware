@@ -106,6 +106,7 @@ uint64_t render_frames(int slot);   // slot s's own pass's count (seq::frames(s)
 // Poly FM (core/poly.h): the Rytm's channel messages (its pads' notes: live chords), the console's `poly` (its stats;
 // false: not a poly command)
 void poly_midi(uint8_t st, uint8_t d1, uint8_t d2);
+void all_notes_off(int slot = -1);   // slot s's CC 120 (STOP STOP, in its Scope): that box's notes and arps; -1 (the console's "panic"): every box's (core/voices.h)
 bool poly_command(const char* p, char* out, int cap);   // (and the keyboards' `keys`, core/keys.h)
 // The Pi's own keyboards (core/keys.h; src 0..3 the USB-A keyboards, 4 the computer on USB-C), on the control core:
 // a channel message, a source plugged in / out, the Rytm-bound notes' sender (set once at begin). keys_computer_on and
