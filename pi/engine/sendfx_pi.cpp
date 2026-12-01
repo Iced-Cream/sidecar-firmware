@@ -187,7 +187,7 @@ void Render(int box) {
   }
   Fx(x).Process(st, (int)k, o, core::fx::control_of(box), m, sl, anyv ? vs : nullptr);
   float b3o[core::fx::SendFx::kMaxFrames];   // bus 3's chain output (silence while off), for the spectrum (spectrum_pi.h)
-  const bool spec = box == 0 && spectrum_pi::WantBus3();   // (the spectrum: box 0's)
+  const bool spec = spectrum_pi::WantBus3(box);   // (the spectrum's B3 when it is this box's: either box alike)
   if (spec) memset(b3o, 0, sizeof(float) * k);
   core::ins::bus3(box, b3, (int)k, o, m, spec ? b3o : nullptr);   // bus 3: the dry bus's chain onto its pair (nothing while off)
   if (spec) spectrum_pi::FromBus3(b3o, k);
