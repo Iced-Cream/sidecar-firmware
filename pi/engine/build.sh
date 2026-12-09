@@ -319,6 +319,18 @@ make -C lib/usb -j$J >/dev/null
 # own link power saving: with it on, the whole periodic schedule stopped for one MFINDEX wrap, 2.048 s, PW1; lib/, so
 # libcircle.a again; idempotent)
 grep -q circle-pcie-config include/circle/bcmpciehostbridge.h || patch -p1 < /repo/pi/circle/circle-pcie-config.patch
+# then the whole USB controller restarted in place (pi/circle/circle-xhci-restart.patch: CXHCIDevice::RestartController, the
+# VL805 through PERST# and its firmware loaded again, every device enumerated again; ob_usb.cpp RestartUsb when the Pi'"'"'s hub
+# does not answer, obhubreset=2: a root-port reset did not bring a wedged hub back, HM1 T623). CUSBHostController grows a
+# virtual and CXHCIDevice members, so lib/usb and the gadget library are rebuilt; the bridge is in lib/; after
+# circle-pcie-config, idempotent
+if ! grep -q circle-xhci-restart include/circle/usb/xhcidevice.h; then
+  patch -p1 < /repo/pi/circle/circle-xhci-restart.patch
+  G=; [ -f lib/usb/gadget/libusbgadget.a ] && G=1
+  rm -f lib/usb/*.o lib/usb/libusb.a lib/usb/gadget/*.o lib/usb/gadget/libusbgadget.a
+  [ -z "$G" ] || make -C lib/usb/gadget -j$J >/dev/null
+  make -C lib/usb -j$J >/dev/null
+fi
 make -C lib -j$J >/dev/null
 # the WLAN driver (the Plan 9 ether4330 port) and wpa_supplicant, once (libwlan.a, libwpa_supplicant.a)
 [ -f addon/wlan/libwlan.a ] || make -C addon/wlan -j$J >/dev/null

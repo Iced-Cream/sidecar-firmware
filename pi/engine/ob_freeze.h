@@ -37,6 +37,12 @@
 // test of the teardown and the re-enumeration, the hub answering or not). Not known: whether that reset brings a hub
 // in RL1's state back (RL1 needed two Pi power cycles).
 //
+// HM1 (T623, 2026-12-09): on a real wedge the root-port reset did not bring the hub back: Address Device and Disable Slot
+// then timed out, so the xHC itself had stopped answering, and only a Pi power cycle cured it. Since then the default is
+// obhubreset=2: the whole controller is restarted instead (CObUsb::RestartUsb, circle-xhci-restart.patch: the VL805
+// through PERST#, its firmware loaded again, every device enumerated again), on the same budget below; obhubreset=1 keeps
+// the root-port reset, obusbrestart! runs the controller restart at once (a test, outside the budget).
+//
 // Freestanding C++ (stdint.h only), so the timeline can be replayed on the Mac.
 #ifndef SIDECAR_OB_FREEZE_H
 #define SIDECAR_OB_FREEZE_H

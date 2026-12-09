@@ -1,0 +1,451 @@
+diff --git a/include/circle/bcmpciehostbridge.h b/include/circle/bcmpciehostbridge.h
+--- a/include/circle/bcmpciehostbridge.h
++++ b/include/circle/bcmpciehostbridge.h
+@@ -90,6 +90,15 @@ public:
+ 	// the offset of a capability in that config space (0: none)
+ 	static unsigned FindCapability (unsigned nBus, unsigned nSlot, unsigned nFunc, unsigned nCapID);
+ 
++	// circle-xhci-restart: the fundamental reset of the link again (PERST# asserted and released, the link trained), the
++	// bridge set up as at Initialize; the device behind it needs EnableDevice again afterwards. Main loop only, with
++	// nothing using the device (its interrupt disconnected, no MMIO access until EnableDevice).
++	boolean Restart (void);
++	// the link is up (data link active and PHY link up): the device's memory space may be accessed
++	boolean IsLinkUp (void);
++	// an extended capability's offset in a config space (0x100 and up; 0: none)
++	static unsigned FindExtCapability (unsigned nBus, unsigned nSlot, unsigned nFunc, unsigned nCapID);
++
+ private:
+ 	int pcie_probe(void);
+ 	int pcie_setup(void);
+diff --git a/include/circle/usb/usbhostcontroller.h b/include/circle/usb/usbhostcontroller.h
+--- a/include/circle/usb/usbhostcontroller.h
++++ b/include/circle/usb/usbhostcontroller.h
+@@ -71,6 +71,12 @@ public:
+ 
+ 	virtual void CancelDeviceTransactions (CUSBDevice *pUSBDevice) {}
+ 
++	// circle-xhci-restart: the controller reset and started again with every device enumerated anew (FALSE: not
++	// supported or it did not come back). Main loop only.
++	virtual boolean RestartController (void) { return FALSE; }
++	// one line of the controller's state in the log (nothing where not supported)
++	virtual void LogState (const char *pWhy) {}
++
+ public:
+ 	boolean IsPlugAndPlay (void) const;
+ 
+@@ -89,6 +95,7 @@ public:
+ 
+ protected:
+ 	void PortStatusChanged (CUSBHCIRootPort *pRootPort);
++	void RemoveAllPortStatusEvents (void);	// circle-xhci-restart: before the root ports are deleted
+ 	friend class CXHCIRootPort;
+ 
+ private:
+diff --git a/include/circle/usb/xhcidevice.h b/include/circle/usb/xhcidevice.h
+--- a/include/circle/usb/xhcidevice.h
++++ b/include/circle/usb/xhcidevice.h
+@@ -47,6 +47,18 @@ public:
+ 
+ 	void ReScanDevices (void);
+ 
++	// circle-xhci-restart: the whole controller reset and started again, as at boot: every device on it deleted (no
++	// command or request goes to the controller meanwhile), on the Pi 4 the VL805's PCIe link reset (PERST#) and its
++	// firmware loaded again, then the root hub initialized and every device enumerated again. Main loop only.
++	// FALSE: the controller did not come back (nothing on USB-A until a power cycle).
++	boolean RestartController (void) override;
++	boolean IsRestarting (void) const { return m_bRestarting; }
++	unsigned GetRestarts (void) const { return m_nRestarts; }
++	// the controller's memory space may be read (Pi 4: the PCIe link is up)
++	boolean IsMMIOSafe (void);
++	// one line of its state: USBSTS, each root port's PORTSC, on the Pi 4 the link and AER status of both ends
++	void LogState (const char *pWhy) override;
++
+ 	boolean SubmitBlockingRequest (CUSBRequest *pURB, unsigned nTimeoutMs = USB_TIMEOUT_NONE);
+ 	boolean SubmitAsyncRequest (CUSBRequest *pURB, unsigned nTimeoutMs = USB_TIMEOUT_NONE);
+ 
+@@ -70,6 +82,7 @@ private:
+ 	static void InterruptStub (void *pParam);
+ 
+ 	boolean HWReset (void);
++	boolean InitController (boolean bScanDevices);	// circle-xhci-restart: Initialize after the PCIe part
+ 
+ private:
+ 	CInterruptSystem *m_pInterruptSystem;
+@@ -96,6 +109,9 @@ private:
+ 	CXHCIRootHub *m_pRootHub;
+ 
+ 	boolean m_bShutdown;
++	boolean m_bRestarting;		// circle-xhci-restart
++	unsigned m_nRestarts;
++	unsigned m_nMaxScratchpadBufs;
+ };
+ 
+ #endif
+diff --git a/lib/bcmpciehostbridge.cpp b/lib/bcmpciehostbridge.cpp
+--- a/lib/bcmpciehostbridge.cpp
++++ b/lib/bcmpciehostbridge.cpp
+@@ -344,6 +344,47 @@ boolean CBcmPCIeHostBridge::Initialize (void)
+ 	return TRUE;
+ }
+ 
++// circle-xhci-restart: as Initialize without pcie_set_pci_ranges/pcie_set_dma_ranges (their tables are kept); pcie_setup
++// starts with the bridge's software reset and PERST# asserted, as Linux's brcm_pcie_resume does
++boolean CBcmPCIeHostBridge::Restart (void)
++{
++	int ret = pcie_setup ();
++	if (ret)
++	{
++		CLogger::Get ()->Write (FromPCIeHost, LogError, "Cannot restart PCIe bridge (%d)", ret);
++
++		return FALSE;
++	}
++
++	ret = enable_bridge ();
++	if (ret)
++	{
++		CLogger::Get ()->Write (FromPCIeHost, LogError, "Cannot enable PCIe bridge again (%d)", ret);
++
++		return FALSE;
++	}
++
++	return TRUE;
++}
++
++boolean CBcmPCIeHostBridge::IsLinkUp (void)
++{
++	return pcie_link_up () ? TRUE : FALSE;
++}
++
++unsigned CBcmPCIeHostBridge::FindExtCapability (unsigned nBus, unsigned nSlot, unsigned nFunc, unsigned nCapID)
++{
++	unsigned nPtr = 0x100;
++	for (unsigned n = 0; nPtr >= 0x100 && nPtr <= 0xffc && n < 64; n++)
++	{
++		const u32 nHead = ConfigRead (nBus, nSlot, nFunc, nPtr);
++		if (nHead == 0 || nHead == ~0U) return 0;
++		if ((nHead & 0xffff) == nCapID) return nPtr;
++		nPtr = (nHead >> 20) & 0xffc;
++	}
++	return 0;
++}
++
+ boolean CBcmPCIeHostBridge::EnableDevice (u32 nClassCode, unsigned nSlot, unsigned nFunc)
+ {
+ 	const boolean bOK = !enable_device (nClassCode, nSlot, nFunc);
+diff --git a/lib/usb/usbhostcontroller.cpp b/lib/usb/usbhostcontroller.cpp
+--- a/lib/usb/usbhostcontroller.cpp
++++ b/lib/usb/usbhostcontroller.cpp
+@@ -281,3 +281,25 @@ CUSBHostController *CUSBHostController::Get (void)
+ }
+ 
+ #endif
++
++// circle-xhci-restart: every queued port status event dropped (a controller restart deletes the root ports and hubs
++// they name)
++void CUSBHostController::RemoveAllPortStatusEvents (void)
++{
++	if (!m_bPlugAndPlay)
++	{
++		return;
++	}
++
++	m_SpinLock.Acquire ();
++
++	TPtrListElement *pElement;
++	while ((pElement = m_HubList.GetFirst ()) != 0)
++	{
++		TPortStatusEvent *pEvent = (TPortStatusEvent *) m_HubList.GetPtr (pElement);
++		m_HubList.Remove (pElement);
++		delete pEvent;
++	}
++
++	m_SpinLock.Release ();
++}
+diff --git a/lib/usb/xhcicommandmanager.cpp b/lib/usb/xhcicommandmanager.cpp
+--- a/lib/usb/xhcicommandmanager.cpp
++++ b/lib/usb/xhcicommandmanager.cpp
+@@ -198,6 +198,11 @@ int CXHCICommandManager::DoCommand (u32 nControl, u32 nParameter1, u32 nParamete
+ 
+ 	assert (m_bCommandCompleted);
+ 
++	if (m_pXHCIDevice->IsRestarting ())	// circle-xhci-restart: the controller is being torn down: nothing is sent
++	{
++		return XHCI_PRIV_COMPLETION_CODE_ERROR;
++	}
++
+ 	TXHCITRB *pCmdTRB = m_CmdRing.GetEnqueueTRB ();
+ 	if (pCmdTRB == 0)
+ 	{
+diff --git a/lib/usb/xhcidevice.cpp b/lib/usb/xhcidevice.cpp
+--- a/lib/usb/xhcidevice.cpp
++++ b/lib/usb/xhcidevice.cpp
+@@ -23,6 +23,7 @@
+ #include <circle/logger.h>
+ #include <circle/memory.h>
+ #include <circle/util.h>
++#include <circle/string.h>
+ #include <circle/bcmpropertytags.h>
+ #include <circle/machineinfo.h>
+ #include <circle/rp1int.h>
+@@ -58,7 +59,10 @@ CXHCIDevice::CXHCIDevice (CInterruptSystem *pInterruptSystem, CTimer *pTimer, bo
+ 	m_pScratchpadBuffers (0),
+ 	m_pScratchpadBufferArray (0),
+ 	m_pRootHub (0),
+-	m_bShutdown (FALSE)
++	m_bShutdown (FALSE),
++	m_bRestarting (FALSE),
++	m_nRestarts (0),
++	m_nMaxScratchpadBufs (0)
+ {
+ 	if (m_pSharedMemAllocator == 0)
+ 	{
+@@ -157,6 +161,11 @@ boolean CXHCIDevice::Initialize (boolean bScanDevices)
+ 	}
+ #endif
+ 
++	return InitController (bScanDevices);
++}
++
++boolean CXHCIDevice::InitController (boolean bScanDevices)
++{
+ 	uintptr nBaseAddress = ARM_XHCI0_BASE;
+ #if RASPPI == 4
+ 	assert (m_nDevice == 0);
+@@ -241,11 +250,22 @@ boolean CXHCIDevice::Initialize (boolean bScanDevices)
+ 		return FALSE;
+ 	}
+ 
+-	// init scratchpad
++	// init scratchpad (circle-xhci-restart: once; a restart keeps the buffers, the same size again)
+ 	assert (nMaxScratchpadBufs > 0);
+-	m_pScratchpadBuffers = AllocateSharedMem (XHCI_PAGE_SIZE * nMaxScratchpadBufs,
+-						  XHCI_PAGE_SIZE);
+-	m_pScratchpadBufferArray = (u64 *) AllocateSharedMem (sizeof (u64) * nMaxScratchpadBufs);
++	if (m_pScratchpadBuffers == 0)
++	{
++		m_nMaxScratchpadBufs = nMaxScratchpadBufs;
++		m_pScratchpadBuffers = AllocateSharedMem (XHCI_PAGE_SIZE * nMaxScratchpadBufs,
++							  XHCI_PAGE_SIZE);
++		m_pScratchpadBufferArray = (u64 *) AllocateSharedMem (sizeof (u64) * nMaxScratchpadBufs);
++	}
++	else if (nMaxScratchpadBufs > m_nMaxScratchpadBufs)
++	{
++		CLogger::Get ()->Write (From, LogError, "Scratchpad grew after restart (%u > %u)",
++					nMaxScratchpadBufs, m_nMaxScratchpadBufs);
++
++		return FALSE;
++	}
+ 	if (   m_pScratchpadBuffers == 0
+ 	    || m_pScratchpadBufferArray == 0)
+ 	{
+@@ -293,6 +313,159 @@ boolean CXHCIDevice::Initialize (boolean bScanDevices)
+ 	return TRUE;
+ }
+ 
++// circle-xhci-restart (sidecar-firmware docs: the hub wedge, HM1 T623): a reset of the hub at its root port did not
++// bring the VL805's USB 2 hub back (Address Device and Disable Slot timed out: the xHC itself stopped answering), and only
++// a power cycle did. This is the next step down short of the power: the controller is torn down as Circle's own unplug
++// path would (each device deleted, commands and requests refused at once while m_bRestarting, so nothing waits on the
++// dead controller), the VL805 is put through PERST# (its whole chip, the USB 2 hub inside included), its firmware is
++// loaded again by the VPU (the same mailbox call as at boot), and the controller is initialized and its root hub
++// enumerated as at boot. The scratchpad stays (one allocation); the managers and rings are allocated again.
++boolean CXHCIDevice::RestartController (void)
++{
++	if (m_bShutdown || m_bRestarting || m_pMMIO == 0)
++	{
++		return FALSE;
++	}
++
++	m_nRestarts++;
++	m_bRestarting = TRUE;
++
++	const boolean bMMIO = IsMMIOSafe ();
++	if (bMMIO)
++	{
++		m_pMMIO->op_write32 (XHCI_REG_OP_USBCMD,   m_pMMIO->op_read32 (XHCI_REG_OP_USBCMD)
++							 & ~(XHCI_REG_OP_USBCMD_RUN_STOP | XHCI_REG_OP_USBCMD_INTE));
++	}
++
++	if (m_bInterruptConnected)
++	{
++		assert (m_pInterruptSystem != 0);
++		m_pInterruptSystem->DisconnectIRQ (ARM_IRQ_XHCI);
++		m_bInterruptConnected = FALSE;
++	}
++
++	RemoveAllPortStatusEvents ();		// (they name root ports and hubs deleted below)
++
++	delete m_pRootHub;			// every device on it, as an unplug: no command reaches the controller
++	m_pRootHub = 0;
++
++	delete m_pCommandManager;
++	m_pCommandManager = 0;
++
++	delete m_pEventManager;			// (its IMAN write only where the controller can be read: IsMMIOSafe)
++	m_pEventManager = 0;
++
++	delete m_pSlotManager;
++	m_pSlotManager = 0;
++
++	delete m_pMMIO;
++	m_pMMIO = 0;
++
++#if RASPPI == 4 && !defined (USE_XHCI_INTERNAL)
++	if (!m_PCIeHostBridge.Restart ())
++	{
++		CLogger::Get ()->Write (From, LogError, "Restart: the PCIe link did not come up");
++
++		m_bRestarting = FALSE;
++		m_bShutdown = TRUE;		// nothing more goes to it
++
++		return FALSE;
++	}
++
++	CBcmPropertyTags Tags;
++	TPropertyTagSimple NotifyXHCIReset;
++	NotifyXHCIReset.nValue =   XHCI_PCIE_BUS  << 20
++				 | XHCI_PCIE_SLOT << 15
++				 | XHCI_PCIE_FUNC << 12;
++	if (!Tags.GetTag (PROPTAG_NOTIFY_XHCI_RESET, &NotifyXHCIReset, sizeof NotifyXHCIReset, 4))
++	{
++		CLogger::Get ()->Write (From, LogWarning, "Restart: the firmware did not take the VL805 reset notice");
++	}
++
++	if (!m_PCIeHostBridge.EnableDevice (XHCI_PCI_CLASS_CODE, XHCI_PCIE_SLOT, XHCI_PCIE_FUNC))
++	{
++		CLogger::Get ()->Write (From, LogError, "Restart: cannot enable xHCI device");
++
++		m_bRestarting = FALSE;
++		m_bShutdown = TRUE;
++
++		return FALSE;
++	}
++#else
++	CLogger::Get ()->Write (From, LogWarning, "Restart: no PCIe reset on this board (xHC reset only)");
++#endif
++
++	m_bRestarting = FALSE;
++
++	if (!InitController (TRUE))
++	{
++		CLogger::Get ()->Write (From, LogError, "Restart: the controller did not start again");
++
++		m_bShutdown = TRUE;
++
++		return FALSE;
++	}
++
++	return TRUE;
++}
++
++boolean CXHCIDevice::IsMMIOSafe (void)
++{
++	if (m_pMMIO == 0)
++	{
++		return FALSE;
++	}
++
++#if RASPPI == 4 && !defined (USE_XHCI_INTERNAL)
++	return m_PCIeHostBridge.IsLinkUp ();
++#else
++	return TRUE;
++#endif
++}
++
++void CXHCIDevice::LogState (const char *pWhy)
++{
++	CString Line;
++	if (!IsMMIOSafe ())
++	{
++		Line.Format ("controller not readable");
++	}
++	else
++	{
++		Line.Format ("USBCMD %X USBSTS %X ports", m_pMMIO->op_read32 (XHCI_REG_OP_USBCMD),
++			     m_pMMIO->op_read32 (XHCI_REG_OP_USBSTS));
++		unsigned nPorts =   (m_pMMIO->cap_read32 (XHCI_REG_CAP_HCSPARAMS1)
++				   & XHCI_REG_CAP_HCSPARAMS1_MAX_PORTS__MASK)
++				>> XHCI_REG_CAP_HCSPARAMS1_MAX_PORTS__SHIFT;
++		for (unsigned nPort = 0; nPort < nPorts && nPort < 8; nPort++)
++		{
++			CString Port;
++			Port.Format (" %X", m_pMMIO->pt_read32 (nPort, XHCI_REG_OP_PORTS_PORTSC));
++			Line.Append (Port);
++		}
++	}
++
++#if RASPPI == 4 && !defined (USE_XHCI_INTERNAL)
++	// both ends' PCIe Link Status (Link Control in the low half) and AER uncorrectable / correctable status
++	for (unsigned nBus = 0; nBus <= 1; nBus++)
++	{
++		CString Part;
++		const unsigned nExp = CBcmPCIeHostBridge::FindCapability (nBus, 0, 0, 0x10);
++		const unsigned nAER = CBcmPCIeHostBridge::FindExtCapability (nBus, 0, 0, 0x01);
++		Part.Format ("; %s link %08X AER %08X/%08X", nBus == 0 ? "RC" : "VL805",
++			     nExp != 0 ? CBcmPCIeHostBridge::ConfigRead (nBus, 0, 0, nExp + 0x10) : ~0U,
++			     nAER != 0 ? CBcmPCIeHostBridge::ConfigRead (nBus, 0, 0, nAER + 0x04) : ~0U,
++			     nAER != 0 ? CBcmPCIeHostBridge::ConfigRead (nBus, 0, 0, nAER + 0x10) : ~0U);
++		Line.Append (Part);
++	}
++	CString Link;
++	Link.Format ("; link %s", m_PCIeHostBridge.IsLinkUp () ? "up" : "DOWN");
++	Line.Append (Link);
++#endif
++
++	CLogger::Get ()->Write (From, LogNotice, "%s: %s (restarts %u)", pWhy, (const char *) Line, m_nRestarts);
++}
++
+ void CXHCIDevice::ReScanDevices (void)
+ {
+ 	assert (m_pRootHub != 0);
+@@ -301,7 +474,7 @@ void CXHCIDevice::ReScanDevices (void)
+ 
+ boolean CXHCIDevice::SubmitBlockingRequest (CUSBRequest *pURB, unsigned nTimeoutMs)
+ {
+-	if (m_bShutdown)
++	if (m_bShutdown || m_bRestarting)
+ 	{
+ 		return FALSE;
+ 	}
+@@ -315,7 +488,7 @@ boolean CXHCIDevice::SubmitBlockingRequest (CUSBRequest *pURB, unsigned nTimeout
+ 
+ boolean CXHCIDevice::SubmitAsyncRequest (CUSBRequest *pURB, unsigned nTimeoutMs)
+ {
+-	if (m_bShutdown)
++	if (m_bShutdown || m_bRestarting)
+ 	{
+ 		return FALSE;
+ 	}
+diff --git a/lib/usb/xhcieventmanager.cpp b/lib/usb/xhcieventmanager.cpp
+--- a/lib/usb/xhcieventmanager.cpp
++++ b/lib/usb/xhcieventmanager.cpp
+@@ -60,9 +60,13 @@ CXHCIEventManager::~CXHCIEventManager (void)
+ 	if (m_pERST != 0)
+ 	{
+ 		assert (m_pMMIO != 0);
+-		m_pMMIO->rt_write32 (0, XHCI_REG_RT_IR_IMAN,
+-				       m_pMMIO->rt_read32 (0, XHCI_REG_RT_IR_IMAN)
+-				     & ~XHCI_REG_RT_IR_IMAN_IE);
++		assert (m_pXHCIDevice != 0);
++		if (m_pXHCIDevice->IsMMIOSafe ())	// circle-xhci-restart: not through a PCIe link that is down
++		{
++			m_pMMIO->rt_write32 (0, XHCI_REG_RT_IR_IMAN,
++					       m_pMMIO->rt_read32 (0, XHCI_REG_RT_IR_IMAN)
++					     & ~XHCI_REG_RT_IR_IMAN_IE);
++		}
+ 
+ 		assert (m_pXHCIDevice != 0);
+ 		m_pXHCIDevice->FreeSharedMem (m_pERST);
+diff --git a/lib/usb/xhciusbdevice.cpp b/lib/usb/xhciusbdevice.cpp
+--- a/lib/usb/xhciusbdevice.cpp
++++ b/lib/usb/xhciusbdevice.cpp
+@@ -86,7 +86,8 @@ CXHCIUSBDevice::~CXHCIUSBDevice (void)
+ 		// means it is already gone: freed as usual.
+ 		int nResult = m_pXHCIDevice->GetCommandManager ()->DisableSlot (m_uchSlotID);
+ 		if (   XHCI_CMD_SUCCESS (nResult)
+-		    || nResult == XHCI_TRB_COMPLETION_CODE_SLOT_NOT_ENABLED_ERROR)
++		    || nResult == XHCI_TRB_COMPLETION_CODE_SLOT_NOT_ENABLED_ERROR
++		    || m_pXHCIDevice->IsRestarting ())	// circle-xhci-restart: the controller is reset next: freed
+ 		{
+ 			m_pXHCIDevice->GetSlotManager ()->FreeSlot (m_uchSlotID);
+ 		}

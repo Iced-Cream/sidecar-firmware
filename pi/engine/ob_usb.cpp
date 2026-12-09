@@ -772,28 +772,78 @@ obfreeze::Hub CObUsb::s_Hub;
 namespace teensy_flash { void HubGone (void) __attribute__ ((weak)); }	// a Teensy write's hub pointer (teensy_flash.cpp)
 
 // The Pi's own hub (BuiltInHub) did not answer a port disable (nTookUs: the request's 3 s timeout). Nothing more is sent
-// to it: its root port is reset instead (obhubreset=1, the default; ob_freeze.h Hub), which the xHC does by itself and
-// Circle takes as an unplug and a replug of the hub: the hub, every device behind it (this box, the other one, the relay)
-// deleted, then the hub enumerated again with all of them. TRUE: done (this object is gone); FALSE: not now (nothing
-// goes to that hub for obfreeze::kDeadMs).
+// to it. obhubreset=2 (the default since HM1): the whole USB controller is restarted (RestartUsb: the VL805 through
+// PERST#, its firmware loaded again, every device enumerated again). obhubreset=1: its root port is reset instead (the
+// xHC does that by itself, Circle takes it as an unplug and a replug of the hub); on a real wedge (HM1, T623, 2026-12-09)
+// that did not bring the hub back: Address Device and Disable Slot then timed out, so the controller itself had stopped
+// answering. obhubreset=0: neither. Either way the hub and every device behind it (this box, the other one, the relay) are
+// deleted and enumerated again. TRUE: done (this object is gone); FALSE: not now (nothing goes to that hub for
+// obfreeze::kDeadMs).
 boolean CObUsb::HubNoAnswer (CUSBStandardHub *pHub, const char *pName, unsigned nSlot, unsigned nTookUs)
 {
 	CUSBDevice *pHubDevice = pHub->GetDevice ();
 	CUSBHCIRootPort *pRoot = pHubDevice != 0 ? pHubDevice->GetParentRootPort () : 0;	// (BuiltInHub: on one)
-	const boolean bAllowed = pRoot != 0 && CKernelOptions::Get ()->GetAppOptionDecimal ("obhubreset", 1) != 0;
+	const unsigned nMode = CKernelOptions::Get ()->GetAppOptionDecimal ("obhubreset", 2);
+	const boolean bAllowed = nMode == 2 ? TRUE : nMode == 1 && pRoot != 0;
 	if (!obfreeze::dead_now (s_Hub, NowMs (), bAllowed))
 	{
 		CLogger::Get ()->Write (From, LogError, "%s (slot %u): the Pi's USB hub did not answer (the port disable waited %u ms): "
 					"nothing removed, nothing sent to the hub for %u s (%s); unplug the box and plug it in again, "
 					"or power the Pi off and on", pName, nSlot, nTookUs / 1000, (unsigned) (obfreeze::kDeadMs / 1000),
-					!bAllowed ? "obhubreset=0" : s_Hub.resets >= obfreeze::kHubResets ? "its resets for this boot "
-					"spent" : "its last reset was less than a minute ago");
+					!bAllowed ? (nMode == 0 ? "obhubreset=0" : "no root port") : s_Hub.resets >= obfreeze::kHubResets ?
+					"its resets for this boot spent" : "its last reset was less than a minute ago");
 		return FALSE;
+	}
+	if (nMode == 2)
+	{
+		CLogger::Get ()->Write (From, LogError, "%s (slot %u): the Pi's USB hub did not answer (the port disable waited %u ms): "
+					"restarting the Pi's USB controller (reset %u of %u since boot): every box and the relay on it "
+					"leave and are enumerated again", pName, nSlot, nTookUs / 1000, s_Hub.resets,
+					obfreeze::kHubResets);
+		RestartUsb ();
+		return TRUE;
 	}
 	CLogger::Get ()->Write (From, LogError, "%s (slot %u): the Pi's USB hub did not answer (the port disable waited %u ms): "
 				"resetting it at its root port (reset %u of %u since boot): every box and the relay on it leave and "
 				"are enumerated again", pName, nSlot, nTookUs / 1000, s_Hub.resets, obfreeze::kHubResets);
 	ResetHub (pRoot);
+	return TRUE;
+}
+
+// The Pi's whole USB host controller restarted (circle-xhci-restart.patch, CXHCIDevice::RestartController): every device
+// on it deleted with no command or request sent, on the Pi 4 the VL805 put through PERST# (the chip, its USB 2 hub
+// inside included) and its firmware loaded again by the VPU, the controller started and its root hub enumerated as at
+// boot. The controller's state is logged before and after (USBSTS, PORTSC, both ends' PCIe link and AER status): whether
+// the link was still up says whether the VL805 was reachable at all. Main loop only; every CObUsb is gone afterwards.
+// TRUE: the controller is back (the boxes come back by plug-and-play, each held its 5 s slot).
+unsigned CObUsb::s_nUsbRestarts;
+
+boolean CObUsb::RestartUsb (void)
+{
+	s_pRetryPort = 0, s_pRetryHub = 0;		// a full-speed retry's hub goes with it (PollReEnum: nothing due)
+	if (teensy_flash::HubGone != 0) teensy_flash::HubGone ();
+#if !defined (RASPPI) || RASPPI <= 4
+	CUSBHostController *pHost = CUSBHostController::Get ();
+#else
+	CUSBHostController *pHost = 0;			// (no static accessor on the Pi 5)
+#endif
+	if (pHost == 0)
+	{
+		CLogger::Get ()->Write (From, LogError, "the Pi's USB controller cannot be restarted on this board: power the Pi off and on");
+		return FALSE;
+	}
+	s_nUsbRestarts++;
+	pHost->LogState ("xhci before the restart");
+	const unsigned nStartUs = CTimer::GetClockTicks ();
+	if (!pHost->RestartController ())
+	{
+		CLogger::Get ()->Write (From, LogError, "the Pi's USB controller did not come back after its restart (%u ms): power the "
+					"Pi off and on", (CTimer::GetClockTicks () - nStartUs) / 1000);
+		return FALSE;
+	}
+	CLogger::Get ()->Write (From, LogNotice, "the Pi's USB controller is back after its restart (%u ms, %u since boot)",
+				(CTimer::GetClockTicks () - nStartUs) / 1000, s_nUsbRestarts);
+	pHost->LogState ("xhci after the restart");
 	return TRUE;
 }
 
@@ -822,8 +872,17 @@ int CObUsb::s_nForceNoAnswer = -1;
 int CObUsb::s_nForceFs = -1;
 unsigned CObUsb::s_nForcedHubResets;
 
+boolean CObUsb::s_bForceUsbRestart;
+
 boolean CObUsb::PollForcedHubReset (void)
 {
+	if (s_bForceUsbRestart)			// obusbrestart! (a test, outside the hub's budget): the whole controller
+	{
+		s_bForceUsbRestart = FALSE;
+		CLogger::Get ()->Write (From, LogWarning, "obusbrestart!: restarting the Pi's USB controller (asked)");
+		RestartUsb ();
+		return TRUE;
+	}
 	if (!s_bForceHubReset) return FALSE;
 	s_bForceHubReset = FALSE;
 	for (unsigned k = 0; k < Slots && k < 2; k++)
@@ -1045,6 +1104,12 @@ boolean CObUsb::Command (const char *pText)
 					"enumerated again; obreenum=%d to replug it now", s_nForceFs, s_nForceFs);
 		return TRUE;
 	}
+	if (strcmp (pText, "obusbrestart!") == 0)
+	{
+		s_bForceUsbRestart = TRUE;
+		CLogger::Get ()->Write (From, LogNotice, "obusbrestart!: the Pi's USB controller at the next pass");
+		return TRUE;
+	}
 	if (strcmp (pText, "obhubreset!") == 0)
 	{
 		s_bForceHubReset = TRUE;
@@ -1060,9 +1125,10 @@ boolean CObUsb::Command (const char *pText)
 	else
 	{
 		CLogger::Get ()->Write (From, LogNotice, "obreenum=0|1 (re-enumerate that slot's box; frozen-stream re-enumerations "
-					"since boot %u, budget slot 0 %u/%u, slot 1 %u/%u; the Pi's hub reset %u/%u%s)", s_nFreezeReEnums,
-					s_FreezeBudget[0].tries, obfreeze::kTries, s_FreezeBudget[1].tries, obfreeze::kTries,
-					s_Hub.resets, obfreeze::kHubResets, s_Hub.dead ? ", it did not answer" : "");
+					"since boot %u, budget slot 0 %u/%u, slot 1 %u/%u; the Pi's hub reset %u/%u%s; USB controller restarts %u)",
+					s_nFreezeReEnums, s_FreezeBudget[0].tries, obfreeze::kTries, s_FreezeBudget[1].tries,
+					obfreeze::kTries, s_Hub.resets, obfreeze::kHubResets, s_Hub.dead ? ", it did not answer" : "",
+					s_nUsbRestarts);
 	}
 	return TRUE;
 }

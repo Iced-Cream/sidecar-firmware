@@ -27,4 +27,12 @@ class CUSBHostController {
   std::function<int(u8, u8, u16, u8*, unsigned)> get_string;
   std::function<int(u8, u8*, unsigned)> vendor_in;   // null: the box STALLs it (no UID)
   bool refuse = false;
+  // circle-xhci-restart: the whole controller (RestartUsb); restart() runs as the teardown and enumeration would
+  static inline CUSBHostController* s_pThis = nullptr;
+  static CUSBHostController* Get() { return s_pThis; }
+  boolean RestartController() { ++restarts; if (restart) restart(); return restart_ok; }
+  void LogState(const char*) { ++states; }
+  int restarts = 0, states = 0;
+  bool restart_ok = true;
+  std::function<void()> restart;
 };
