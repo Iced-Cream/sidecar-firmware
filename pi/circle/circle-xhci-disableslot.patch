@@ -1,0 +1,117 @@
+diff -ruN a/include/circle/usb/xhcislotmanager.h b/include/circle/usb/xhcislotmanager.h
+--- a/include/circle/usb/xhcislotmanager.h
++++ b/include/circle/usb/xhcislotmanager.h
+@@ -37,6 +37,9 @@
+ 
+ 	void AssignDevice (u8 uchSlotID, CXHCIUSBDevice *pUSBDevice);
+ 	void FreeSlot (u8 uchSlotID);
++	// circle-xhci-disableslot: the device is detached from a slot the xHC did not disable; the DCBAA entry and the
++	// device context stay. AssignDevice takes the slot over if the xHC hands it out again.
++	void OrphanSlot (u8 uchSlotID);
+ 
+ 	void AssignScratchpadBufferArray (u64 *pScratchpadBufferArray);
+ 
+@@ -56,6 +59,7 @@
+ 	u64 *m_pDCBAA;
+ 
+ 	CXHCIUSBDevice	*m_pUSBDevice[XHCI_CONFIG_MAX_SLOTS];
++	boolean		 m_bOrphan[XHCI_CONFIG_MAX_SLOTS];	// circle-xhci-disableslot
+ };
+ 
+ #endif
+diff -ruN a/lib/usb/xhcislotmanager.cpp b/lib/usb/xhcislotmanager.cpp
+--- a/lib/usb/xhcislotmanager.cpp
++++ b/lib/usb/xhcislotmanager.cpp
+@@ -20,6 +20,7 @@
+ #include <circle/usb/xhcislotmanager.h>
+ #include <circle/usb/xhcidevice.h>
+ #include <circle/debug.h>
++#include <circle/logger.h>
+ #include <assert.h>
+ 
+ CXHCISlotManager::CXHCISlotManager (CXHCIDevice *pXHCIDevice)
+@@ -30,6 +31,7 @@
+ 	for (unsigned nSlotIndex = 0; nSlotIndex < XHCI_CONFIG_MAX_SLOTS; nSlotIndex++)
+ 	{
+ 		m_pUSBDevice[nSlotIndex] = 0;
++		m_bOrphan[nSlotIndex] = FALSE;		// circle-xhci-disableslot
+ 	}
+ 
+ 	m_pMMIO->op_write32 (XHCI_REG_OP_CONFIG,   (m_pMMIO->op_read32 (XHCI_REG_OP_CONFIG)
+@@ -80,6 +82,13 @@
+ 	TXHCIDeviceContext *pDeviceContext = pUSBDevice->GetDeviceContext ();
+ 	assert (pDeviceContext != 0);
+ 	assert (m_pDCBAA != 0);
++	if (m_bOrphan[uchSlotID-1])		// circle-xhci-disableslot: the xHC disabled it after all (its context stays leaked)
++	{
++		CLogger::Get ()->Write ("xhcislot", LogNotice, "Slot %u in use again", (unsigned) uchSlotID);
++
++		m_bOrphan[uchSlotID-1] = FALSE;
++		m_pDCBAA[uchSlotID] = 0;
++	}
+ 	assert (m_pDCBAA[uchSlotID] == 0);
+ 	m_pDCBAA[uchSlotID] = XHCI_TO_DMA (pDeviceContext);
+ }
+@@ -93,6 +102,13 @@
+ 	m_pDCBAA[uchSlotID] = 0;
+ }
+ 
++void CXHCISlotManager::OrphanSlot (u8 uchSlotID)	// circle-xhci-disableslot
++{
++	assert (XHCI_IS_SLOTID (uchSlotID));
++	m_pUSBDevice[uchSlotID-1] = 0;		// its events are dropped (TransferEvent)
++	m_bOrphan[uchSlotID-1] = TRUE;
++}
++
+ void CXHCISlotManager::AssignScratchpadBufferArray (u64 *pScratchpadBufferArray)
+ {
+ 	assert (pScratchpadBufferArray != 0);
+diff -ruN a/lib/usb/xhciusbdevice.cpp b/lib/usb/xhciusbdevice.cpp
+--- a/lib/usb/xhciusbdevice.cpp
++++ b/lib/usb/xhciusbdevice.cpp
+@@ -29,6 +29,10 @@
+ 
+ static const char From[] = "xhcidev";
+ 
++#ifndef XHCI_TRB_COMPLETION_CODE_SLOT_NOT_ENABLED_ERROR
++#define XHCI_TRB_COMPLETION_CODE_SLOT_NOT_ENABLED_ERROR	11	// circle-xhci-disableslot (xHCI 6.4.5)
++#endif
++
+ CXHCIUSBDevice::CXHCIUSBDevice (CXHCIDevice *pXHCIDevice, TUSBSpeed Speed, CXHCIRootPort *pRootPort)
+ :	CUSBDevice (pXHCIDevice, Speed, pRootPort),
+ 	m_pXHCIDevice (pXHCIDevice),
+@@ -74,13 +78,28 @@
+ 
+ 	if (m_uchSlotID != 0)
+ 	{
+-#ifndef NDEBUG
+-		int nResult =
+-#endif
+-			m_pXHCIDevice->GetCommandManager ()->DisableSlot (m_uchSlotID);
+-		assert (XHCI_CMD_SUCCESS (nResult));
++		// circle-xhci-disableslot: a Disable Slot the xHC fails or does not answer is logged, not asserted. Asserting
++		// here halted core 0 when a Rytm came back after its restart (2026-12-09 16:24:50) and the 15 s watchdog
++		// rebooted the Pi; a hub reset at its root port deletes every device behind the hub through here too. The slot
++		// may still be enabled then, so the xHC may still write its device context: the context stays allocated and in
++		// the DCBAA, and only this device is detached from the slot (CXHCISlotManager::OrphanSlot). "Slot Not Enabled"
++		// means it is already gone: freed as usual.
++		int nResult = m_pXHCIDevice->GetCommandManager ()->DisableSlot (m_uchSlotID);
++		if (   XHCI_CMD_SUCCESS (nResult)
++		    || nResult == XHCI_TRB_COMPLETION_CODE_SLOT_NOT_ENABLED_ERROR)
++		{
++			m_pXHCIDevice->GetSlotManager ()->FreeSlot (m_uchSlotID);
++		}
++		else
++		{
++			CLogger::Get ()->Write (From, LogWarning,
++						"Cannot disable slot %u (%d): left to the xHC, its context kept",
++						(unsigned) m_uchSlotID, nResult);
++
++			m_pXHCIDevice->GetSlotManager ()->OrphanSlot (m_uchSlotID);
+ 
+-		m_pXHCIDevice->GetSlotManager ()->FreeSlot (m_uchSlotID);
++			m_pDeviceContext = 0;		// (kept on purpose, see above)
++		}
+ 
+ 		m_uchSlotID = 0;
+ 	}
