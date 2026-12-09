@@ -299,6 +299,11 @@ grep -q circle-xhci-slotgone lib/usb/xhciusbdevice.cpp || patch -p1 < /repo/pi/c
 # CObUsb::RestartStream, attach_gate.h - a box the VL805 starves gets its endpoints added again; after
 # circle-xhci-slotgone, idempotent)
 grep -q circle-xhci-stopep include/circle/usb/xhciendpoint.h || patch -p1 < /repo/pi/circle/circle-xhci-stopep.patch
+# then a Disable Slot that the xHC fails or does not answer is logged, not asserted (pi/circle/circle-xhci-disableslot.patch:
+# the assert in ~CXHCIUSBDevice halted core 0 when a Rytm re-enumerated, 2026-12-09 16:24:50, and the watchdog rebooted
+# the Pi; the hub reset at its root port deletes every device behind the hub through it. The slot stays with the xHC, its
+# context kept; the slot manager grows a member, so its users are rebuilt; after circle-xhci-slotgone, idempotent)
+grep -q circle-xhci-disableslot lib/usb/xhciusbdevice.cpp || { patch -p1 < /repo/pi/circle/circle-xhci-disableslot.patch && rm -f lib/usb/xhci*.o lib/usb/libusb.a; }
 make -C lib/usb -j$J >/dev/null
 # then PCIe config access for the VL805 (pi/circle/circle-pcie-config.patch: ob_usb.cpp keeps the VL805 ASPM bits off, its
 # own link power saving: with it on, the whole periodic schedule stopped for one MFINDEX wrap, 2.048 s, PW1; lib/, so
