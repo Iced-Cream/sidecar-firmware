@@ -130,7 +130,8 @@ public:
 	// again, as a replug would (PollHalt's first step); obreenum=<slot> asks for it at once (a test)
 	static boolean Command (const char *pText);
 	static unsigned FreezeReEnums (void)	{ return s_nFreezeReEnums; }
-	static unsigned HubResets (void)	{ return s_Hub.resets; }	// the Pi's hub reset at its root port (ob_freeze.h Hub)
+	static unsigned HubResets (void)	{ return s_Hub.resets; }	// the Pi's hub reset (its root port or the controller)
+	static unsigned UsbRestarts (void)	{ return s_nUsbRestarts; }	// the whole controller restarted (RestartUsb)
 #ifdef OB_USB_TEST
 	static void ForgetHub (void)		{ s_Hub = obfreeze::Hub (); }	// a fresh boot's hub state (the unit test)
 #endif
@@ -358,6 +359,10 @@ private:
 	static obfreeze::Hub s_Hub;			// the Pi 4's own hub (BuiltInHub): did it answer, its root-port resets
 	static boolean HubNoAnswer (CUSBStandardHub *pHub, const char *pName, unsigned nSlot, unsigned nTookUs);
 	static void ResetHub (CUSBHCIRootPort *pRoot);	// the hub on that root port reset and enumerated again
+	static boolean RestartUsb (void);		// the whole USB controller restarted (VL805 PERST#), every device enumerated
+							// again; TRUE: back
+	static unsigned s_nUsbRestarts;			// since boot (forced ones included)
+	static boolean s_bForceUsbRestart;		// obusbrestart!: at the next pass (a test)
 	static boolean s_bForceHubReset;		// obhubreset!: at the next pass (a test)
 	static int s_nForceNoAnswer;			// obhubnoanswer=<slot>: that slot's next re-enumeration takes the hub as
 							// not answering, nothing sent to it (a test of HubNoAnswer); -1 none

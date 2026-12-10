@@ -1212,16 +1212,21 @@ int main() {
       for (int t = 0; t < 60 && dev.removes == n0; ++t) CTimer::s_now += 100000, CObUsb::PollHalt();
       return dev.removes - n0;
     };
-    {  // 1: no answer (3 s): the hub reset at its root port, once (a try: the box is enumerated again with the hub)
+    {  // 1: no answer (3 s), obhubreset=2 (the default since HM1): the whole USB controller restarted, once (a try: the box
+       // is enumerated again with the hub); nothing goes to the hub or its root port, the state logged before and after
       Bus r(g_rytm, 0x0b48);
+      CUSBHostController::s_pThis = &r.host;
       r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
       CHECK(r.ob && r.ob->Configure());
       CHECK(freeze(r.dev, r) == 1);
-      CHECK(vl805.rescans == 0 && port.removes == 1 && port.rescans == 1 && CObUsb::HubResets() == 1);
-      CHECK(count_lines("the Pi's USB hub did not answer (the port disable waited 3000 ms): resetting it at its root "
-                        "port (reset 1 of 2 since boot)", l0) == 1);
-      CHECK(count_lines("the Pi's USB hub is back after its reset", l0) == 1);
-      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2)", l0) == 1);
+      CHECK(vl805.rescans == 0 && port.removes == 0 && port.rescans == 0 && CObUsb::HubResets() == 1);
+      CHECK(r.host.restarts == 1 && r.host.states == 2 && CObUsb::UsbRestarts() == 1);
+      CHECK(count_lines("the Pi's USB hub did not answer (the port disable waited 3000 ms): restarting the Pi's USB "
+                        "controller (reset 1 of 2 since boot)", l0) == 1);
+      CHECK(count_lines("the Pi's USB controller is back after its restart", l0) == 1);
+      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2; USB controller "
+                                                       "restarts 1)", l0) == 1);
+      CUSBHostController::s_pThis = nullptr;
     }   // (the Bus deletes the function, as the hub's removal would)
     {  // 2: again 10 s later: no second reset within the minute; nothing sent to the hub for a minute after
       CTimer::s_now += 10000000;
@@ -1229,13 +1234,14 @@ int main() {
       r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
       CHECK(r.ob && r.ob->Configure());
       CHECK(freeze(r.dev, r) == 1);
-      CHECK(port.removes == 1 && vl805.rescans == 0 && CObUsb::HubResets() == 1);
+      CHECK(port.removes == 0 && vl805.rescans == 0 && CObUsb::HubResets() == 1 && CObUsb::UsbRestarts() == 1);
       CHECK(count_lines("nothing removed, nothing sent to the hub for 60 s (its last reset was less than a minute ago)", l0) == 1);
       // still frozen: the watch asks again every kHoldMs, but no request goes out, and the budget is untouched (its 1:
       // the reset's try 10 s ago)
       for (int t = 0; t < 200; ++t) CTimer::s_now += 100000, CObUsb::PollHalt();
-      CHECK(r.dev.removes == 1 && port.removes == 1);
-      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2, it did not answer)", l0) == 1);
+      CHECK(r.dev.removes == 1 && port.removes == 0);
+      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2, it did not "
+                                                       "answer; USB controller restarts 1)", l0) == 1);
     }
     {  // a minute on, the hub may be asked again: it answers no at once (a refusal): a try spent, no rescan, no reset
       CTimer::s_now += 60000000;
@@ -1243,10 +1249,11 @@ int main() {
       r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 1000;
       CHECK(r.ob && r.ob->Configure());
       CHECK(freeze(r.dev, r) == 1);
-      CHECK(vl805.rescans == 0 && port.removes == 1);
+      CHECK(vl805.rescans == 0 && port.removes == 0);
       CHECK(count_lines("its hub refused to disable the port (1 ms): nothing removed, not enumerated again", l0) == 1);
       size_t l1 = CLogger::Get()->lines.size();
-      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2)", l1) == 1);
+      CHECK(CObUsb::Command("obreenum") && count_lines("budget slot 0 1/3, slot 1 0/3; the Pi's hub reset 1/2; USB "
+                                                       "controller restarts 1)", l1) == 1);
     }
     {  // 3: obhubreset=0: no reset, said so
       CTimer::s_now += 120000000;
@@ -1255,29 +1262,36 @@ int main() {
       r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
       CHECK(r.ob && r.ob->Configure());
       CHECK(freeze(r.dev, r) == 1);
-      CHECK(port.removes == 1 && CObUsb::HubResets() == 1 && count_lines("(obhubreset=0)", l0) == 1);
+      CHECK(port.removes == 0 && CObUsb::HubResets() == 1 && count_lines("(obhubreset=0)", l0) == 1);
       opt->num.erase("obhubreset");
     }
-    {  // 4: the second and last reset of the boot, then spent
+    {  // 4: obhubreset=1 (the root-port reset of #51): the second and last reset of the boot, then spent
       CTimer::s_now += 120000000;
+      opt->num["obhubreset"] = 1;
       Bus r(g_rytm, 0x0b48);
       r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
       CHECK(r.ob && r.ob->Configure());
-      CHECK(freeze(r.dev, r) == 1 && port.removes == 2 && CObUsb::HubResets() == 2);
+      CHECK(freeze(r.dev, r) == 1 && port.removes == 1 && port.rescans == 1 && CObUsb::HubResets() == 2);
+      CHECK(CObUsb::UsbRestarts() == 1);
+      CHECK(count_lines("the Pi's USB hub did not answer (the port disable waited 3000 ms): resetting it at its root "
+                        "port (reset 2 of 2 since boot)", l0) == 1);
+      CHECK(count_lines("the Pi's USB hub is back after its reset", l0) == 1);
+      opt->num.erase("obhubreset");
     }
     {
       CTimer::s_now += 120000000;
       Bus r(g_rytm, 0x0b48);
       r.dev.hub = &vl805, r.dev.remove_ok = FALSE, r.dev.remove_us = 3000000;
       CHECK(r.ob && r.ob->Configure());
-      CHECK(freeze(r.dev, r) == 1 && port.removes == 2 && count_lines("(its resets for this boot spent)", l0) == 1);
+      CHECK(freeze(r.dev, r) == 1 && port.removes == 1 && CObUsb::UsbRestarts() == 1);
+      CHECK(count_lines("(its resets for this boot spent)", l0) == 1);
     }
     {  // 5: a hub that answers: removed and rescanned as before (the SR1 path), no reset
       CTimer::s_now += 120000000;
       Bus r(g_rytm, 0x0b48);
       r.dev.hub = &vl805;
       CHECK(r.ob && r.ob->Configure());
-      CHECK(freeze(r.dev, r) == 1 && vl805.rescans == 1 && port.removes == 2);
+      CHECK(freeze(r.dev, r) == 1 && vl805.rescans == 1 && port.removes == 1);
     }
     {  // 6: obhubreset!: the root-port reset at the next pass, the hub answering; outside the hub's budget
       CTimer::s_now += 120000000;
@@ -1289,7 +1303,7 @@ int main() {
       size_t l1 = CLogger::Get()->lines.size();
       CHECK(CObUsb::Command("obhubreset!"));
       CObUsb::PollHalt();
-      CHECK(port.removes == 3 && port.rescans == 3 && CObUsb::HubResets() == 2 && r.dev.removes == 0);
+      CHECK(port.removes == 2 && port.rescans == 2 && CObUsb::HubResets() == 2 && r.dev.removes == 0);
       CHECK(count_lines("obhubreset!: resetting the Pi's USB hub at its root port (Analog Rytm MKII in slot 0 on it; 1 asked", l1) == 1);
       CHECK(count_lines("the Pi's USB hub is back after its reset", l1) == 1);
     }
@@ -1338,6 +1352,34 @@ int main() {
       CHECK(CObUsb::Command("obreenum=0"));
       CObUsb::PollHalt();
       CHECK(r.dev.removes == 1 && vl805.rescans == vr + 1 && port.removes == pr);   // asked as usual: answered, rescanned
+    }
+    {  // 9: obusbrestart! (a test, outside the hub's budget): the controller restarted at the next pass, the hub answering;
+       // one that does not come back says so (power the Pi off and on); with no host controller, nothing but the line
+      CTimer::s_now += 120000000;
+      Bus r(g_rytm, 0x0b48);
+      CUSBHostController::s_pThis = &r.host;
+      r.dev.hub = &vl805;
+      CHECK(r.ob && r.ob->Configure());
+      uint16_t c = 0;
+      r.in(1, c), r.out_done();
+      size_t l1 = CLogger::Get()->lines.size();
+      const int pr = port.removes;
+      const unsigned hr = CObUsb::HubResets(), ur = CObUsb::UsbRestarts();
+      CHECK(CObUsb::Command("obusbrestart!"));
+      CObUsb::PollHalt();
+      CHECK(r.host.restarts == 1 && r.host.states == 2 && port.removes == pr && r.dev.removes == 0);
+      CHECK(CObUsb::HubResets() == hr && CObUsb::UsbRestarts() == ur + 1);
+      CHECK(count_lines("obusbrestart!: restarting the Pi's USB controller (asked)", l1) == 1);
+      CHECK(count_lines("the Pi's USB controller is back after its restart", l1) == 1);
+      r.host.restart_ok = false;
+      CHECK(CObUsb::Command("obusbrestart!"));
+      CObUsb::PollHalt();
+      CHECK(r.host.restarts == 2 && r.host.states == 3);   // (no "after" state when it did not come back)
+      CHECK(count_lines("the Pi's USB controller did not come back after its restart", l1) == 1);
+      CUSBHostController::s_pThis = nullptr;
+      CHECK(CObUsb::Command("obusbrestart!"));
+      CObUsb::PollHalt();
+      CHECK(count_lines("the Pi's USB controller cannot be restarted on this board", l1) == 1);
     }
     CTimer::s_now = 0;
   }
@@ -1416,12 +1458,15 @@ int main() {
       CHECK(vl805.removes == 1 && vl805.removed_at == 2 && vl805.rescans == 0);
       CHECK(CLogger::Get()->lines.back().find("its hub refused to disable the port (0 ms): the box stays as it is") != std::string::npos);
     }
-    {  // the hub does not answer the port disable (its 3 s timeout): #51's no-answer handling, the hub reset at its root
-       // port (that enumerates the box again with the rest); with the boot's resets spent, nothing more sent to it
+    {  // the hub does not answer the port disable (its 3 s timeout): #51's no-answer handling, now the whole USB controller
+       // restarted (obhubreset=2: that enumerates the box again with the rest); with the boot's resets spent, nothing
+       // more sent to it
       struct RPort : CUSBHCIRootPort {
         int rescans = 0;
         boolean ReScanDevices() override { ++rescans; return TRUE; }
       } rport;
+      CUSBHostController host;
+      CUSBHostController::s_pThis = &host;
       CUSBDevice hd;
       hd.desc.idVendor = 0x2109, hd.desc.idProduct = 0x3431;
       hd.root = &rport;
@@ -1436,21 +1481,22 @@ int main() {
         CHECK(b.ob && !b.ob->Configure());
         CTimer::s_now64 += 2000000, CObUsb::PollReEnum();
         CHECK(vl805.removes == k + 1 && vl805.rescans == 0);
-        CHECK(rport.removes == (k < 2 ? k + 1 : 2) && rport.rescans == (k < 2 ? k + 1 : 2));
+        CHECK(rport.removes == 0 && host.restarts == (k < 2 ? k + 1 : 2));
       }
       CHECK(CObUsb::HubResets() == 2);
-      CHECK(count_lines("Analog Rytm MKII (slot 0): the Pi's USB hub did not answer (the port disable waited 3000 ms): resetting "
-                        "it at its root port", l1) == 2);
+      CHECK(count_lines("Analog Rytm MKII (slot 0): the Pi's USB hub did not answer (the port disable waited 3000 ms): restarting "
+                        "the Pi's USB controller", l1) == 2);
       CHECK(count_lines("nothing sent to the hub for 60 s (its resets for this boot spent)", l1) == 1);
       {  // inside the quiet spell the next retry sends nothing to it
         Bus b(g_rytm, 0x0b48);
         b.dev.speed = USBSpeedFull, b.dev.hub = &vl805, b.dev.hub_port = 1;
         CHECK(b.ob && !b.ob->Configure());
         CTimer::s_now64 += 5000000, CObUsb::PollReEnum();   // (try 2 of this plug: 5 s)
-        CHECK(vl805.removes == 3 && rport.removes == 2);
+        CHECK(vl805.removes == 3 && rport.removes == 0 && host.restarts == 2);
         CHECK(count_lines("the Pi's USB hub did not answer 5 s ago: nothing sent to it, the box stays off", l1) == 1);
       }
       CObUsb::ForgetHub();
+      CUSBHostController::s_pThis = nullptr;
     }
     {  // obfsnext=<slot> (a test): a box at high speed in that slot refused once as if at full speed, then enumerated again
        // as SR4's needs (removed, rescanned); it comes back at high speed and streams. Used once; another slot untouched.
@@ -1490,6 +1536,7 @@ int main() {
         CHECK(b.ob && b.ob->Configure());
       }
       CHECK(CObUsb::Command("obfsnext=0") && CObUsb::Command("obhubnoanswer=0"));   // (slot 1's overwritten)
+      opt->num["obhubreset"] = 1;   // (#51's root-port reset; the default's controller restart: the block above)
       CTimer::s_now64 += 60000000;
       {
         Bus b(g_rytm, 0x0b48);
@@ -1499,6 +1546,7 @@ int main() {
       CTimer::s_now64 += 2000000, CObUsb::PollReEnum();
       CHECK(vl805.removes == 1 && rport.removes == 1 && rport.rescans == 1 && CObUsb::HubResets() == 1);
       CHECK(count_lines("obhubnoanswer: slot 0's port disable not sent, taken as not answered (a test)", l1) == 1);
+      opt->num.erase("obhubreset");
       CObUsb::ForgetHub();
     }
     CTimer::s_now64 = 0;
