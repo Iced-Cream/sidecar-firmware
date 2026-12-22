@@ -10,6 +10,7 @@ pair 0x82/0x02 and a second pair 0x81/0x01, all bulk 512), plus a BOS / MS OS 2.
     python relay_bench.py --info              # link descriptors, stats, log
     python relay_bench.py --seconds 15 --json run.json   # staged: ctl, each stream alone, then all at once
     python relay_bench.py --paths audio_pc --seconds 60
+    python relay_bench.py --silence --json silence.json   # the box leaves when the "Pi" goes silent, and only then
     python relay_bench.py --bootloader        # reboot the Teensy into its bootloader for the next flash
     python relay_bench.py --computer-only --paths engine --late 2 --seconds 30   # the Overbridge Engine's pattern (TR2)
 
@@ -56,6 +57,9 @@ STATS_FIELDS += ["hist_to_pc%d" % i for i in range(16)] + ["hist_to_pi%d" % i fo
 STATS_FIELDS += "worst_to_pc_us worst_to_pi_us isr1 isr2".split()
 STATS_FIELDS += "isr1_max_us isr2_max_us link_gap_max_us".split() + ["link_gap_hist%d" % i for i in range(16)]
 STATS_FIELDS += "link_dry link_nak_polls pc_audio_err".split()
+STATS_FIELDS += ["pc_in_gap%d" % i for i in range(8)] + ["pc_out_gap%d" % i for i in range(8)]
+STATS_FIELDS += "pc_in_gap_max_us pc_out_gap_max_us pc_idle_enter pc_idle_leave pace_primed pace_held pace_empty".split()
+STATS_FIELDS += "link_silent link_back".split()        # 0 with an older firmware
 STATS_FMT = "<%dI" % len(STATS_FIELDS)
 
 
@@ -429,9 +433,8 @@ def open_dev(ctx, vp, wait=5.0, link=None):
 STAGES = [("ctl",), ("audio_pc",), ("audio_pi",), ("pipes",), ("ctl", "audio_pc", "audio_pi", "pipes")]
 
 
-def one_stage(ctx, link, paths, seconds):
-    if link is None:
-        return computer_stage(ctx, paths, seconds)
+def show_box(link):
+    """The "Pi" uploads the made-up box and shows it."""
     dev, cfg, strings, bos, msos, code = made_up_device()
     link.controlWrite(0x40, REQ["Connect"], 0, 0, b"", timeout=1000)
     time.sleep(0.3)
@@ -443,6 +446,12 @@ def one_stage(ctx, link, paths, seconds):
     link.controlWrite(0x40, REQ["SetExtra"], 0xEE, code, msos, timeout=1000)
     link.controlWrite(0x40, REQ["StatsReset"], 0, 0, b"", timeout=1000)
     link.controlWrite(0x40, REQ["Connect"], 1, 0, b"", timeout=1000)
+
+
+def one_stage(ctx, link, paths, seconds):
+    if link is None:
+        return computer_stage(ctx, paths, seconds)
+    show_box(link)
     t0 = time.time()
     mirr = open_dev(ctx, MIRR, 15, link)
     if not mirr:
@@ -562,6 +571,112 @@ def computer_stage(ctx, paths, seconds, opts=None):
     return res
 
 
+class Polls:
+    """IN transfers left queued on the link, as the Pi's: with nothing to say they are its only sign of life."""
+    def __init__(self, ctx, link):
+        self.ctx, self.link, self.live, self.stopping, self.events = ctx, link, [], False, []
+
+    def start(self, ep):
+        self.stopping = False
+
+        def done(t):
+            if t.getStatus() == usb1.TRANSFER_COMPLETED and ep == EV_EP and t.getActualLength() >= 16:
+                e = bytes(t.getBuffer()[:16])
+                self.events.append((EV.get(e[0], e[0]), e[1]))
+            if self.stopping or t.getStatus() != usb1.TRANSFER_COMPLETED:
+                self.live.remove(t)
+                return
+            t.submit()
+        for _ in range(2):
+            t = self.link.getTransfer()
+            t.setBulk(ep, 512, callback=done, timeout=0)
+            t.submit()
+            self.live.append(t)
+
+    def cancel(self):
+        self.stopping = True
+        for t in list(self.live):
+            try:
+                t.cancel()
+            except usb1.USBError:
+                pass
+        end = time.time() + 1
+        while self.live and time.time() < end:
+            self.ctx.handleEventsTimeout(0.02)
+        if self.live:
+            raise RuntimeError("a transfer on the link did not end: the link is not silent")
+
+
+def there(ctx):
+    return any((d.getVendorID(), d.getProductID()) == MIRR for d in ctx.getDeviceIterator(skip_on_error=True))
+
+
+def silence_stage(ctx, link, idle):
+    """The box must stay while the "Pi" only polls, leave some 2 s after the polls stop, stay away, and come back with them.
+    Nothing is asked over EP0 while a step runs: a request is a sign of life too."""
+    polls, steps = Polls(ctx, link), []
+
+    def watch(seconds, until=None):
+        """until None: seconds the box was seen without a break (all of them: seconds); else the time it took to get there"""
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            ctx.handleEventsTimeout(0.02)
+            if there(ctx) != (until is None or not until):
+                return time.time() - t0
+        return seconds if until is None else None
+
+    def step(name, ok, **d):
+        steps.append(dict(step=name, ok=bool(ok), **d))
+        print("%-4s %s %s" % ("ok" if ok else "FAIL", name, d))
+        return ok
+
+    def shown():
+        show_box(link)
+        polls.start(EV_EP)
+        return watch(10, True) is not None
+
+    def result():
+        polls.cancel()
+        link.controlWrite(0x40, REQ["Connect"], 0, 0, b"", timeout=1000)
+        print(read_log(link), end="")
+        return dict(paths=["silence"], steps=steps, verdict="PASS" if all(x["ok"] for x in steps) else "FAIL")
+
+    if not step("shown", shown()):
+        return result()
+    for name, ep in (("event pipe", EV_EP), ("audio pipe", A_TO_PI)):
+        if ep != EV_EP:
+            polls.start(ep)             # before the other's end: no gap
+            for t in list(polls.live)[:2]:
+                t.cancel()
+        s = watch(idle)
+        if not step("stays while only the %s is polled" % name, s == idle, seconds=round(s, 2)):
+            return result()
+    st = read_stats(link)
+    step("no silence counted", st["link_silent"] == 0, link_silent=st["link_silent"])
+    polls.cancel()
+    t = watch(10, False)
+    # the last sign of life is the cancel; Windows takes some tenths more to list the device as gone
+    if not step("leaves about 2 s after the polls stop", t is not None and 1.7 <= t <= 3.5, seconds=t and round(t, 2)):
+        return result()
+    step("stays away while silent", watch(10, True) is None)
+    polls.events.clear()
+    polls.start(EV_EP)
+    t = watch(10, True)
+    step("comes back with the polls", t is not None and t >= 0.4, seconds=t and round(t, 2))
+    watch(3)
+    step("the Pi is told: bus off, then hello", ("bus", 4) in polls.events and ("hello", 1) in polls.events, events=polls.events[:8])
+    st = read_stats(link)
+    step("one silence and one return counted", (st["link_silent"], st["link_back"]) == (1, 1), link_silent=st["link_silent"], link_back=st["link_back"])
+    polls.cancel()
+    step("leaves again", watch(10, False) is not None)
+    link.controlWrite(0x40, REQ["Connect"], 0, 0, b"", timeout=1000)
+    polls.start(EV_EP)
+    step("stays off when the Pi hid it meanwhile", watch(5, True) is None)
+    polls.cancel()
+    step("shown again by the Pi", shown())
+    return result()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=15, help="per stage")
@@ -569,6 +684,7 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--info", action="store_true")
     ap.add_argument("--bootloader", action="store_true", help="reboot the Teensy into its bootloader (to reflash)")
+    ap.add_argument("--silence", action="store_true", help="the box leaves when the link is silent, and only then")
     ap.add_argument("--computer-only", action="store_true", help="the link is on a Pi with relaytest=1: check USB2 only")
     ap.add_argument("--read-blocks", type=int, default=8, help="--computer-only: blocks per 0x83 read")
     ap.add_argument("--read-depth", type=int, default=8, help="--computer-only: 0x83 reads kept queued")
@@ -603,7 +719,7 @@ def main():
         print(json.dumps(st, indent=1))
         return
     stages = [tuple(a.paths.split(","))] if a.paths else STAGES
-    results = [one_stage(ctx, link, s, a.seconds) for s in stages]
+    results = [silence_stage(ctx, link, 60)] if a.silence else [one_stage(ctx, link, s, a.seconds) for s in stages]
     link.controlWrite(0x40, REQ["Connect"], 0, 0, b"", timeout=1000)
     print(chr(10).join("%-32s %s" % ("+".join(r["paths"]), r["verdict"]) for r in results))
     if a.json:
