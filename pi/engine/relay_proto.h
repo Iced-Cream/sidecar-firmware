@@ -35,6 +35,11 @@
 //     credits with kReqCredit (a pipe: one per packet the box took; MIDI: as its queue drains). Credits drop to 0 at the
 //     computer's bus reset and at kReqConnect.
 //   - audio: no flow control. Each side keeps a short queue and drops the oldest block when it is full (counted).
+//
+// Silence: a Pi that shows a box keeps IN transfers queued on the link, so its controller polls the Teensy all the time.
+// No poll, packet or request for kLinkSilentMs (a dead hub in between: the Pi cannot send kReqConnect 0) and the Teensy
+// takes the box off the computer's bus by itself. It keeps the descriptors: with the event pipe polled again for
+// kLinkBackMs, and no reset or new upload of the link in between, it shows the box again.
 #ifndef _relay_proto_h
 #define _relay_proto_h
 
@@ -56,6 +61,8 @@ constexpr uint8_t kChanFirstEp = 3;			// channel c: IN 0x80 | (3 + c), OUT 3 + c
 constexpr unsigned kLinkMps = 512, kEvMps = 64;		// kEvMps: the buffer for one event packet (an Event is 16 B)
 constexpr unsigned kChanDepth = 4;			// link buffers per channel and direction on the Teensy
 constexpr unsigned kMaxCredits = kChanDepth;
+constexpr uint32_t kLinkSilentMs = 2000;		// under the 5 s a computer gives a request, and the Pi's 3 s for its hub's answer
+constexpr uint32_t kLinkBackMs = 500, kLinkPollGapMs = 200;	// polled this long, with no gap over the second
 
 inline uint8_t chan_in_ep (unsigned c)  { return (uint8_t) (0x80 | (kChanFirstEp + c)); }
 inline uint8_t chan_out_ep (unsigned c) { return (uint8_t) (kChanFirstEp + c); }
@@ -142,6 +149,7 @@ struct Stats
 	uint32_t pc_in_gap[8], pc_out_gap[8], pc_in_gap_max_us, pc_out_gap_max_us;
 	uint32_t pc_idle_enter, pc_idle_leave;	// the computer stopped / started again taking the box's IN (stale blocks not kept)
 	uint32_t pace_primed, pace_held, pace_empty;	// paced IN: blocks handed out at SOFs; SOFs due but 2 primed; due but none queued
+	uint32_t link_silent, link_back;	// the box taken off the computer's bus because the Pi went silent; shown again by itself
 };
 
 inline unsigned gap_bin (uint32_t us)

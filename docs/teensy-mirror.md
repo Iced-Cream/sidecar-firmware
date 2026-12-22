@@ -51,7 +51,7 @@ today's mirror (the USB-C mode OVERBRIDGE or `usb=mirror`): a relay alone never 
 | link protocol | `pi/engine/relay_proto.h` | fixed link layout, vendor requests, events, channel map, control slot; `tests/test_relay_proto.cpp` |
 | audio for a second port | `pi/engine/mirror_stream.h` | the gadget's mirror audio steps (alternate -> channels, IN cut, OUT ring, per-block bytes) for any port; `tests/test_mirror_stream.cpp` |
 | Pi target | `pi/engine/teensy_target.{h,cpp}` | claims 1209:0002 (`circle-usbdevicefactory3.patch`), registers as the other slot's `IMirrorTarget` |
-| Teensy firmware | `teensy/mirror_relay/` | own ChipIdea device driver (`ci_dev.*`) on both ports; the relay (`relay.cpp`); `build.ps1` |
+| Teensy firmware | `teensy/mirror_relay/` | own ChipIdea device driver (`ci_dev.*`) on both ports; the relay (`relay.cpp`); `build.ps1`; `tests/test_relay_link.cpp` |
 | bench | `teensy/mirror_relay/bench/relay_bench.py` | the PC plays the Pi on USB1 and the computer on USB2, with a made-up device |
 
 ## The link (relay_proto.h)
@@ -64,6 +64,14 @@ today's mirror (the USB-C mode OVERBRIDGE or `usb=mirror`): a relay alone never 
   showing the relay: "relay event pipe silent", the event endpoint reset and its URBs resubmitted if it halted; still none
   5 s later: the relay is shown again (kReqConnect 0, then 1), so the computer enumerates it from the start; at most 3
   times per upload. The relay line counts both (`silent N reshow N`).
+- A silent Pi: a hub that dies between the Pi and the Teensy leaves the Pi no way to say kReqConnect 0, and the link need not
+  see a reset, so the computer went on seeing a box that answered nothing. The Pi keeps IN transfers queued on the link, so
+  its controller polls the Teensy all the time; with no poll, packet or request for 2 s (`kLinkSilentMs`) the Teensy takes
+  the box off its computer's bus by itself (`link_watch` in relay.cpp). SOFs do not count. When the event pipe is polled
+  again for half a second without a reset or a new upload in between, the Teensy sends `kEvBus`/`kBusOff` and shows the box again;
+  a link that was reset waits for the Pi's upload, as before. `Stats` counts both (`link_silent`, `link_back`), and the
+  Teensy's log has a line for each. Tested on the build host (`tests/test_relay_link.cpp`, the firmware's own relay.cpp on a
+  made-up USB driver); not run on a Teensy yet. A Pi whose program stopped while its USB controller still polls is not noticed.
 - Both sides derive the channel map from the box's configuration descriptor (`mirror::parse`), so nothing about it is sent.
 - EP0 on the Teensy: standard requests answered there (descriptors as uploaded, SET_ADDRESS, SET_CONFIGURATION,
   SET_INTERFACE kept local as the gadget keeps it, GET_STATUS, endpoint halt); every class and vendor request goes to the

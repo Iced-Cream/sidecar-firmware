@@ -413,12 +413,15 @@ class Bench:
             self.ctx.handleEventsTimeout(0.05)
 
 
-def open_dev(ctx, vp, wait=5.0):
+def open_dev(ctx, vp, wait=5.0, link=None):
+    """link: asked for its counters meanwhile, since the relay takes the box off the bus when its link is silent for 2 s."""
     end = time.time() + wait
     while time.time() < end:
         h = ctx.openByVendorIDAndProductID(*vp)
         if h:
             return h
+        if link:
+            read_stats(link)
         time.sleep(0.2)
     return None
 
@@ -441,7 +444,7 @@ def one_stage(ctx, link, paths, seconds):
     link.controlWrite(0x40, REQ["StatsReset"], 0, 0, b"", timeout=1000)
     link.controlWrite(0x40, REQ["Connect"], 1, 0, b"", timeout=1000)
     t0 = time.time()
-    mirr = open_dev(ctx, MIRR, 15)
+    mirr = open_dev(ctx, MIRR, 15, link)
     if not mirr:
         print(read_log(link), end="")
         return dict(paths=list(paths), verdict="FAIL: the mirrored device 1209:0003 did not come up on USB2",
