@@ -1,7 +1,8 @@
 // teensy/mirror_relay/relay.cpp - the Teensy side of usb=mirror through a Teensy (pi/engine/relay_proto.h,
 // docs/teensy-mirror.md): USB1 is the link to the Pi, USB2 shows the box the Pi mirrors to the computer.
 //
-// All of it runs in the two ports' interrupts (same priority: never one inside the other). loop() only blinks.
+// Nearly all of it runs in the two ports' interrupts (same priority: never one inside the other). loop() blinks and
+// watches the clock (relay_poll): when the box goes on the bus, and whether the Pi is still there (link_watch).
 #include "relay.h"
 #include "ci_dev.h"
 #include "imxrt.h"
@@ -44,6 +45,10 @@ static Map map;
 static bool shown;
 static volatile bool connect_due;		// kReqConnect(1) taken: loop() raises the pull-up once 300 ms have passed since it dropped
 static volatile uint32_t pc_off_at;		// millis() when USB2 left the bus (0: never on it)
+static volatile bool link_lost;			// the box left the computer because the Pi went silent (link_watch)
+static uint32_t link_heard_at, link_ev_at, link_back_at;	// millis(): anything from the Pi; its last poll of the event pipe; polled since
+static uint32_t link_traffic, link_ev_seen;	// L.traffic and ev_taken as last read
+static volatile uint32_t ev_taken;		// events the Pi took
 static uint8_t pc_config;
 static uint8_t pc_alt[mirror::kMaxIfaces];
 
@@ -150,6 +155,7 @@ static void ev_post (uint8_t type, uint8_t a, uint8_t b = 0, const uint8_t *data
 static void ev_done (ci_dev *, uint8_t, ci_td *t, uint32_t, uint32_t)
 {
 	ev_busy[t->param] = 0;
+	ev_taken++;
 	ev_pump ();
 }
 
@@ -612,6 +618,7 @@ static void pc_show (bool on)
 
 static void forget_box (void)
 {
+	link_lost = false;
 	pc_show (false);
 	have_dev = false;
 	cfg_len = 0;
@@ -736,12 +743,14 @@ static void l_vendor_out_arrived (ci_dev *d, uint32_t len)
 	{
 	case kReqSetDevice:
 		if (len != 18 || l_ep0[0] != 18 || l_ep0[1] != 1 || l_ep0[7] != 64) { ok = false; break; }
+		link_lost = false;		// what was shown is no longer what we hold
 		if (shown) pc_show (false);
 		memcpy (dev_desc, l_ep0, 18);
 		have_dev = true;
 		break;
 	case kReqSetConfig:
 		if (len < 9 || len > sizeof cfg_desc) { ok = false; break; }
+		link_lost = false;
 		if (shown) pc_show (false);
 		memcpy (cfg_desc, l_ep0, len);
 		cfg_len = len;
@@ -797,6 +806,7 @@ static void l_setup_fn (ci_dev *d, const uint8_t *s)
 			ci_ep0_recv (d, l_ep0, wLength, l_vendor_out_arrived);
 			return;
 		case kReqConnect:
+			link_lost = false;		// the Pi decides again
 			if (wValue == 0) { pc_show (false); ci_ep0_status_in (d); return; }
 			if (!have_dev || !cfg_len || !make_map (cfg_desc, cfg_len, kAudioInEp, kAudioOutEp, &map))
 			{
@@ -1012,8 +1022,50 @@ void relay_begin (void)
 	rlog ("mirror relay up, protocol %u.%02u, build %s", kVersion >> 8, kVersion & 0xFF, RELAY_BUILD);
 }
 
+// The Pi gone silent behind a hub that died: it cannot tell us to leave, and the link sees no reset. SOFs do not count as
+// hearing it (a hub can go on repeating them); its polls do, NAKed or not: with nothing to say it still polls every IN pipe.
+static void link_watch (void)
+{
+	int what = 0;
+	__disable_irq ();
+	uint32_t now = millis (), naks = ci_naks_take (&L);
+	if (L.ep[kAudioFromPiEp & 7][0].open && (naks & ci_nak_bit (kAudioFromPiEp))) st.link_nak_polls++;
+	if (naks || L.traffic != link_traffic) link_heard_at = now;
+	link_traffic = L.traffic;
+	const bool ev = (naks & ci_nak_bit (kEvEp)) || ev_taken != link_ev_seen;
+	link_ev_seen = ev_taken;
+	if (link_lost)
+	{
+		if (ev)
+		{
+			if (now - link_ev_at > kLinkPollGapMs) link_back_at = now;
+			link_ev_at = now;
+			if (now - link_back_at >= kLinkBackMs)
+			{
+				link_lost = false;
+				connect_due = true;	// relay_poll shows it, as after kReqConnect
+				st.link_back++;
+				what = 2;
+			}
+		}
+	}
+	else if ((shown || connect_due) && now - link_heard_at >= kLinkSilentMs)
+	{
+		link_lost = true;			// before pc_show: closing the endpoints can let an interrupt in
+		link_ev_at = now - kLinkPollGapMs - 1;
+		st.link_silent++;
+		pc_show (false);
+		ev_post (kEvBus, kBusOff);		// for the Pi when it is back: its computer is gone
+		what = 1;
+	}
+	__enable_irq ();
+	if (what == 1) rlog ("the Pi is silent for %u ms: the box is off the computer's bus", (unsigned) kLinkSilentMs);
+	if (what == 2) rlog ("the Pi is back: the box is shown again");
+}
+
 void relay_poll (void)
 {
+	link_watch ();
 	if (pc_in_idle && P.ep[kAudioInEp & 7][1].open && ci_nak_take (&P, kAudioInEp))	// the computer polls again
 	{
 		__disable_irq ();
@@ -1024,7 +1076,6 @@ void relay_poll (void)
 		a_to_pc_pump ();
 		__enable_irq ();
 	}
-	if (L.ep[kAudioFromPiEp & 7][0].open && ci_nak_take (&L, kAudioFromPiEp)) st.link_nak_polls++;
 	if (connect_due && (pc_off_at == 0 || millis () - pc_off_at >= 300))
 	{
 		__disable_irq ();
@@ -1045,5 +1096,5 @@ void relay_poll (void)
 	}
 }
 
-bool relay_link_up (void) { return st.link_configured != 0; }
+bool relay_link_up (void) { return st.link_configured != 0 && !link_lost; }
 bool relay_shown (void) { return shown && pc_config != 0; }

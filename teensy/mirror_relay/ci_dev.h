@@ -61,6 +61,7 @@ struct ci_dev
 	uint8_t *ep0_rx_buf;
 	uint32_t ep0_rx_want;
 	uint32_t isr_count, resets, suspends;
+	uint32_t traffic;		// interrupts that brought a SETUP or a finished dTD: the host talked to us
 	uint32_t fr_last, fr_ext;		// FRINDEX extended (microframes)
 };
 
@@ -78,6 +79,8 @@ uint32_t ci_queued (ci_dev *d, uint8_t addr);
 void ci_sof_irq (ci_dev *d, bool on);		// the SOF interrupt (8000 a second at high speed) on or off
 void ci_ep_flush (ci_dev *d, uint8_t addr);	// drop every dTD primed on an open endpoint (no completions), keep it open
 bool ci_nak_take (ci_dev *d, uint8_t addr);	// the endpoint NAKed since the last call (ENDPTNAK, cleared)
+uint32_t ci_naks_take (ci_dev *d);		// every endpoint that NAKed since the last call (bit: ci_nak_bit), cleared
+static inline uint32_t ci_nak_bit (uint8_t addr) { return (addr & 0x80) ? (1u << (16 + (addr & 7))) : (1u << (addr & 7)); }
 void ci_stall (ci_dev *d, uint8_t addr, bool on);	// on = FALSE also resets the data toggle
 bool ci_stalled (ci_dev *d, uint8_t addr);
 void ci_reset_toggle (ci_dev *d, uint8_t addr);

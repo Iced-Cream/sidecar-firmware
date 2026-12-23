@@ -40,6 +40,11 @@ build/test_mirror_stream: test_mirror_stream.cpp ../mirror_stream.h ../mirror_de
 build/test_relay_proto: test_relay_proto.cpp ../relay_proto.h ../mirror_desc.h ../ob_block.h check.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $<
+# the Teensy relay's own code leaving its computer when the Pi goes silent (teensy/mirror_relay/relay.cpp on shim_teensy/)
+RELAY := ../../../teensy/mirror_relay
+build/test_relay_link: test_relay_link.cpp $(RELAY)/relay.cpp $(RELAY)/ci_dev.h $(RELAY)/relay.h ../relay_proto.h ../mirror_desc.h $(wildcard shim_teensy/*.h) check.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -Wno-unused-function -Wno-missing-field-initializers -Ishim_teensy -o $@ $<
 # the Teensy relay's program for its bootloader (teensy_hex.h, docs/teensy-flash.md)
 build/test_teensy_hex: test_teensy_hex.cpp ../teensy_hex.h check.h
 	@mkdir -p build

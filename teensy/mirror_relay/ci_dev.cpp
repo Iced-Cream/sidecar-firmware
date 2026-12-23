@@ -200,6 +200,13 @@ bool ci_nak_take (ci_dev *d, uint8_t addr)
 	return nak;
 }
 
+uint32_t ci_naks_take (ci_dev *d)
+{
+	uint32_t naks = R (0x178);
+	if (naks) R (0x178) = naks;
+	return naks;
+}
+
 void ci_stall (ci_dev *d, uint8_t addr, bool on)
 {
 	unsigned n = addr & 7;
@@ -317,6 +324,7 @@ void ci_isr (ci_dev *d)
 	if (status & USB_USBSTS_UI)
 	{
 		uint32_t setupstatus = SETUPSTAT;
+		const bool setup = setupstatus != 0;
 		while (setupstatus)
 		{
 			SETUPSTAT = setupstatus;
@@ -335,6 +343,7 @@ void ci_isr (ci_dev *d)
 			setupstatus = SETUPSTAT;
 		}
 		uint32_t complete = COMPLETE;
+		if (setup || complete) d->traffic++;
 		if (complete)
 		{
 			COMPLETE = complete;
