@@ -71,7 +71,9 @@ today's mirror (the USB-C mode OVERBRIDGE or `usb=mirror`): a relay alone never 
   again for half a second without a reset or a new upload in between, the Teensy sends `kEvBus`/`kBusOff` and shows the box again;
   a link that was reset waits for the Pi's upload, as before. `Stats` counts both (`link_silent`, `link_back`), and the
   Teensy's log has a line for each. Tested on the build host (`tests/test_relay_link.cpp`, the firmware's own relay.cpp on a
-  made-up USB driver); not run on a Teensy yet. A Pi whose program stopped while its USB controller still polls is not noticed.
+  made-up USB driver) and on a bench (build 034914ec, 2026-12-23): with the Pi's polling stopped for 10 s, twice, the box
+  left its computer after 2.0 s and was back 0.7 s after the polling resumed; idle boxes stayed. The USB bus ran on in that
+  test: a hub that really dies has not been tried. A Pi whose program stopped while its USB controller still polls is not noticed.
 - Both sides derive the channel map from the box's configuration descriptor (`mirror::parse`), so nothing about it is sent.
 - EP0 on the Teensy: standard requests answered there (descriptors as uploaded, SET_ADDRESS, SET_CONFIGURATION,
   SET_INTERFACE kept local as the gadget keeps it, GET_STATUS, endpoint halt); every class and vendor request goes to the
